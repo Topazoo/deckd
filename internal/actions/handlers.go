@@ -309,16 +309,18 @@ func awsCLI() string {
 }
 
 // CheckSSO asks AWS whether the sign-in still works, with read-only calls (sts get-caller-identity) through the
-// profiles on the deck's SSO session. A working sign-in renews the cached access token as it answers, so the deck's
+// deck's own roles (ssoCheckProfiles). A working sign-in renews the cached access token as it answers, so the deck's
 // watcher sees the new expiry. signedIn false with a nil error: AWS said the session ended. An error: it could not
-// tell (no network, no CLI, no profile on the session).
+// tell (AWS off, no network, no CLI, no role on the session).
 func CheckSSO(ctx context.Context, cfg *config.Config) (signedIn bool, err error) {
-	aws, profiles := awsCLI(), cfg.SSOProfiles()
+	aws, profiles := awsCLI(), ssoCheckProfiles(cfg)
 	switch {
+	case !cfg.ToolOn("aws"):
+		return false, errors.New("aws is off")
 	case aws == "":
 		return false, errors.New("no aws cli")
 	case len(profiles) == 0:
-		return false, errors.New("no profile in ~/.aws/config uses the sso session")
+		return false, errors.New("no role of the deck's is on the sso session")
 	}
 	home, _ := os.UserHomeDir()
 	run := func(profile string) (string, error) {
@@ -330,6 +332,17 @@ func CheckSSO(ctx context.Context, cfg *config.Config) (signedIn bool, err error
 		return t
 	}
 	return askProfiles(ctx, profiles, run, ends)
+}
+
+// ssoCheckProfiles are the profiles the sign-in check may ask through: the roles the AWS page lists, never another
+// profile on the session. A profile without cached keys fetches new ones when asked, which starts a role session in
+// AWS; through every profile on the session that reached an administrator role the deck never shows (audit
+// 2026-12-08). None while AWS is off.
+func ssoCheckProfiles(cfg *config.Config) []string {
+	if !cfg.ToolOn("aws") {
+		return nil
+	}
+	return cfg.AWSRoleProfiles()
 }
 
 // askProfiles is CheckSSO's reasoning. A profile whose role keys are still cached answers without the sign-in, so

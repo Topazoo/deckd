@@ -191,7 +191,7 @@ func frame(args []string) int {
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
 	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
 	cfg := setup(logf)
-	h, err := live.New(live.Config{Log: logf, SSOCheck: func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }})
+	h, err := live.New(live.Config{Log: logf, SSOCheck: ssoCheck(cfg)})
 	if err != nil {
 		logf("%v", err)
 		return 1
@@ -252,7 +252,7 @@ func previewCmd(args []string) int {
 			r.Kick()
 		}
 	}
-	hub, err := live.New(live.Config{Log: logf, OnChange: kick, SSOCheck: func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }})
+	hub, err := live.New(live.Config{Log: logf, OnChange: kick, SSOCheck: ssoCheck(cfg)})
 	if err != nil {
 		logf("hub: %v", err)
 		return 1
@@ -569,7 +569,7 @@ func plugin(args []string) int {
 	defer cancel()
 
 	var rt atomic.Pointer[deck.Runtime]
-	hub, err := live.New(live.Config{Log: logf, SSOCheck: func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }, OnChange: func() {
+	hub, err := live.New(live.Config{Log: logf, SSOCheck: ssoCheck(cfg), OnChange: func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()
 		}
@@ -774,4 +774,13 @@ func approvalLog(r *actions.Receipts) auto.Log {
 		_ = r.Write(actions.Receipt{At: time.Now(), Phase: phase, Kind: "autoApprove", Effect: "do", Label: "auto-approve",
 			Target: target, Cmd: cmd, OK: ok, Word: word, Out: out})
 	}
+}
+
+// ssoCheck is the hub's AWS sign-in check: nil while AWS is off, so the deck asks AWS nothing for someone who does
+// not use it (note 63).
+func ssoCheck(cfg *config.Config) func(context.Context) (bool, error) {
+	if !cfg.ToolOn("aws") {
+		return nil
+	}
+	return func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }
 }
