@@ -193,13 +193,16 @@ func frame(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), *wait)
 	defer cancel()
 	go h.Run(ctx)
+	// Auto-approve's saved state and their pull requests, read only: the deck's own process is the one that acts.
+	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), nil, nil).ReadOnly()
+	go approver.Check(ctx)
 	<-ctx.Done()
 	v := layout.View{Name: *view, Entered: time.Now()}
 	if name, id, ok := strings.Cut(*view, ":"); ok {
 		v = layout.View{Name: name, ID: id, Entered: time.Now()}
 	}
 	mem := layout.Load(filepath.Join(stateDir(), "spots.json"))
-	keys := layout.Layout(layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg})
+	keys := layout.Layout(layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg, Auto: approver.State()})
 	faces := make([]face.Key, len(keys))
 	for i, k := range keys {
 		faces[i] = k.Face
@@ -251,8 +254,8 @@ func previewCmd(args []string) int {
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
 	desk.SetCalls(calls)
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
-	// The preview shows auto-approve's state but never runs it: the deck's own process does.
-	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), approvalLog(receipts), kick)
+	// The preview reads auto-approve but never acts on it: the deck's own process does.
+	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), nil, kick).ReadOnly()
 	env := &actions.Env{Cfg: cfg, Receipts: receipts, Hub: hub, Snap: hub.Snapshot,
 		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(), DryRun: !*live_,
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
@@ -305,6 +308,7 @@ func previewCmd(args []string) int {
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
 	go desk.Run(ctx)
+	go approver.Run(ctx)
 	go func() {
 		if err := calls.Serve(ctx, bridge.Port); err != nil {
 			logf("calls bridge: %v", err)

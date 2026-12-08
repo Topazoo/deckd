@@ -77,6 +77,7 @@ type State struct {
 	Stopped  string     // why it turned itself off early, if it did
 	Err      string     // the last read failed: a word for the key
 	At       time.Time  // the last read
+	Search   string     // the GitHub search for their pull requests, for a link to all of them
 }
 
 // Runner runs a program without a shell and returns its standard output.
@@ -102,6 +103,8 @@ type Watcher struct {
 	kick func()
 	now  func() time.Time
 
+	readOnly bool // a preview or a one-shot picture: it reads, never approves or writes
+
 	mu    sync.Mutex
 	sv    saved
 	prs   []PR
@@ -116,6 +119,14 @@ func New(cfg config.AutoApprove, gh string, run Runner, path string, log Log, ki
 	return &Watcher{cfg: cfg, gh: gh, run: run, path: path, log: log, kick: kick, now: time.Now, wake: make(chan struct{}, 1)}
 }
 
+// ReadOnly makes w only read: it shows the saved on or off and their pull requests, but never approves, turns on or
+// off, or writes the file. The preview and the frame command use it, so the deck's own process is the only one that
+// acts.
+func (w *Watcher) ReadOnly() *Watcher {
+	w.readOnly = true
+	return w
+}
+
 // State is a copy of what the deck shows.
 func (w *Watcher) State() State {
 	w.mu.Lock()
@@ -124,6 +135,9 @@ func (w *Watcher) State() State {
 	now := w.now()
 	st := State{Enabled: w.cfg.Author != "", Name: w.cfg.Name, Hours: w.cfg.Hours, PRs: append([]PR(nil), w.prs...),
 		Err: w.err, At: w.at, Stopped: w.sv.Stopped}
+	if st.Enabled {
+		st.Search = w.search()
+	}
 	if now.Before(w.sv.Until) {
 		st.On, st.Until = true, w.sv.Until
 		st.Approved = append([]Approval(nil), w.sv.Approved...)
@@ -135,6 +149,9 @@ func (w *Watcher) State() State {
 func (w *Watcher) TurnOn() (time.Time, error) {
 	if w.cfg.Author == "" {
 		return time.Time{}, errors.New("NOT SET UP")
+	}
+	if w.readOnly {
+		return time.Time{}, errors.New("PREVIEW ONLY")
 	}
 	w.mu.Lock()
 	w.loadLocked()
@@ -151,6 +168,9 @@ func (w *Watcher) TurnOn() (time.Time, error) {
 
 // TurnOff turns it off now.
 func (w *Watcher) TurnOff() error {
+	if w.readOnly {
+		return errors.New("PREVIEW ONLY")
+	}
 	w.mu.Lock()
 	w.loadLocked()
 	w.sv.Until, w.sv.Stopped = time.Time{}, ""
@@ -211,6 +231,10 @@ func (w *Watcher) Check(ctx context.Context) {
 	}
 	w.err, w.prs = "", append([]PR(nil), prs...)
 	w.mu.Unlock()
+	if w.readOnly {
+		w.changed()
+		return
+	}
 	for i := range prs {
 		if prs[i].Status != Approve {
 			continue
@@ -568,7 +592,7 @@ func (w *Watcher) loadLocked() {
 }
 
 func (w *Watcher) saveLocked() error {
-	if w.path == "" {
+	if w.path == "" || w.readOnly {
 		return nil
 	}
 	b, err := json.MarshalIndent(file{AutoApprove: w.sv}, "", "  ")

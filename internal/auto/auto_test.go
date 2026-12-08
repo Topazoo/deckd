@@ -337,3 +337,23 @@ func TestTheVerdictMustFollowThePush(t *testing.T) {
 		t.Fatalf("an unreadable activity log: %s", st.PRs[0].Status)
 	}
 }
+
+// A read-only watcher (the preview, the frame command) shows the saved state and the pull requests, and never acts.
+func TestReadOnlyNeverActs(t *testing.T) {
+	f := &fake{prs: []map[string]any{pr("acme/api", 1, headA, "✅ Approve", time.Minute)}, heads: map[string]string{"acme/api#1": headA + " open false"}}
+	w, _ := newWatcher(t, f)
+	w.TurnOn() // the deck's own process turned it on
+	ro := New(cfg, "gh", f.run, w.path, nil, nil).ReadOnly()
+	ro.now = w.now
+	ro.Check(context.Background())
+	st := ro.State()
+	if !st.On || len(st.PRs) != 1 || st.PRs[0].Status != Approve || len(f.approvals()) != 0 {
+		t.Fatalf("read-only: %+v, approvals %v", st, f.approvals())
+	}
+	if _, err := ro.TurnOn(); err == nil || ro.TurnOff() == nil {
+		t.Fatal("a read-only watcher turned it on or off")
+	}
+	if !w.State().On {
+		t.Fatal("the read-only watcher changed the saved state")
+	}
+}

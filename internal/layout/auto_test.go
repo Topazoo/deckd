@@ -21,7 +21,9 @@ func TestAutoApprovePage(t *testing.T) {
 	x.Auto = auto.State{Enabled: true, Name: "SAM", Hours: 5, At: x.Now, PRs: []auto.PR{
 		{Key: "acme/service-api#7", Repo: "acme/service-api", Number: 7, URL: "https://github.com/acme/service-api/pull/7", Status: auto.Approve},
 		{Key: "acme/web#9", Repo: "acme/web", Number: 9, URL: "https://github.com/acme/web/pull/9", Status: auto.Comment},
-	}}
+		{Key: "acme/web#3", Repo: "acme/web", Number: 3, Status: auto.Approved},
+		{Key: "acme/web#4", Repo: "acme/web", Number: 4, Status: auto.Mine},
+	}, Search: "is:pr is:open author:sam-dev org:acme"}
 	var more Key
 	for _, k := range Layout(x) {
 		if k.Ident == "more:auto" {
@@ -44,6 +46,9 @@ func TestAutoApprovePage(t *testing.T) {
 	}
 	if p := k[4]; p.Face.State != "BOT: COMMENT" {
 		t.Fatalf("a PR the bot commented on: %+v", p.Face)
+	}
+	if d := k[5]; d.Face.Name != "2 ALREADY APPROVED" || d.Tap == nil || d.Tap.URL != "https://github.com/pulls?q=is%3Apr+is%3Aopen+author%3Asam-dev+org%3Aacme" {
+		t.Fatalf("approved ones fold into one key that opens them all: %+v %+v", d.Face, d.Tap)
 	}
 
 	// On: the page says till when and how many; the switch turns it off; home's MORE key says it is on.

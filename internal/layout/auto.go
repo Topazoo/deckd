@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/topazoo/deckd/internal/auto"
@@ -32,6 +33,9 @@ func autoKey(in Input) (Key, bool) {
 // autoPage: the switch, then their pull requests, the ones it would approve first.
 func autoPage(in Input) (title, state string, keys []Key) {
 	a := in.Auto
+	if !a.Enabled {
+		return "AUTO-APPROVE", "NOT SET UP", []Key{flatKey("gear", "NOT SET UP", "SETTINGS: AUTOAPPROVE", face.Quiet, "auto:unset")}
+	}
 	title, state = "AUTO-APPROVE "+a.Name, "OFF"
 	h := itoa(a.Hours)
 	sw := Key{Face: face.Key{Kind: face.Tile, Icon: "shield-check", Name: "TURN ON FOR " + h + " HOURS", State: "HOLD 1 SECOND", Lane: face.Quiet},
@@ -57,10 +61,21 @@ func autoPage(in Input) (title, state string, keys []Key) {
 	if a.At.IsZero() && a.Err == "" {
 		keys = append(keys, flatKey("hourglass-medium", "READING GITHUB", "", face.Quiet, "auto:reading"))
 	}
+	done := 0
 	for _, p := range a.PRs {
+		if p.Status == auto.Mine || p.Status == auto.Approved {
+			done++ // approved already: one key for all of them, so the ones that need something come first
+			continue
+		}
 		word, lane := autoWord(p.Status, a.On)
 		keys = append(keys, Key{Face: face.Key{Kind: face.Tile, Icon: "git-pull-request", Name: strings.ToUpper(ShortRepo(p.Repo)) + " #" + itoa(p.Number), State: word, Lane: lane, Mark: face.MarkOut},
 			Tap: &Action{Kind: "url", URL: p.URL, Label: "open " + p.Key}, Ident: "auto:pr:" + p.Key})
+	}
+	if done > 0 {
+		k := flatKey("check-circle", itoa(done)+" ALREADY APPROVED", "OPEN ON GITHUB", face.Quiet, "auto:done")
+		k.Face.Kind, k.Face.Mark = face.Tile, face.MarkOut
+		k.Tap = &Action{Kind: "url", URL: "https://github.com/pulls?q=" + url.QueryEscape(a.Search), Label: "open " + a.Name + "'s pull requests"}
+		keys = append(keys, k)
 	}
 	if len(a.PRs) == 0 && !a.At.IsZero() && a.Err == "" {
 		keys = append(keys, flatKey("check-circle", "NO OPEN PRS", "FROM "+a.Name, face.Quiet, "auto:none"))
