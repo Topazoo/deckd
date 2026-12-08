@@ -31,7 +31,8 @@ Only the latest release is supported.
 Every action has one of three reaches, enforced in `internal/actions`:
 
 - **Look** stays inside the deck: views, flashes, refreshes.
-- **Go** brings something forward or puts text on your clipboard: a Terminal tab, a web page, a file, an app.
+- **Go** brings something forward or puts text on your clipboard: a Terminal tab, a web page, a file, an app. Its
+  receipt is written when it can be; a Go still runs when it cannot (a full disk), unlike a Do.
 - **Do** changes something outside: a merge, an apply, a sign-in, a new session, a script's own command.
 
 A tap can only Look or Go. A **Do** runs only from a completed hold, and these checks all apply:
