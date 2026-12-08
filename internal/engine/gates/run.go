@@ -12,6 +12,16 @@ import (
 // Fresh is how recent the PR data must be for a gate to run without reading it again.
 const Fresh = 30 * time.Second
 
+// CIStartWait is how long a head with no checks waits for CI to start before the deck takes it that none will: CI
+// reports within seconds to a minute of a push, so this leaves room for a slow queue.
+const CIStartWait = 10 * time.Minute
+
+// NoCI reports whether pr has no checks and has waited CIStartWait for them: a repo without CI, or a PR stacked on a
+// branch CI does not run for. It merges then as far as GitHub's own rules allow, and its keys say NO CI.
+func NoCI(pr *github.PR, now time.Time) bool {
+	return pr.Checks == "none" && !pr.HeadSince.IsZero() && now.Sub(pr.HeadSince) >= CIStartWait
+}
+
 // CheckWait is how long a hold waits before reading a PR again while GitHub still says CHECKING; it reads at most
 // CheckReads more times, then shows CHECKING and runs nothing.
 var (
@@ -87,9 +97,11 @@ func Preflight(g Gate, pr *github.PR, now time.Time) Check {
 		word = atl // before CI: a failed plan also fails CI, and PLAN FAILED says more
 	case pr.Checks == "fail":
 		word = "CI FAILS"
-	case pr.Checks == "none":
+	case pr.Checks == "none" && !NoCI(pr, now):
+		// CI may not have started yet. A PR no CI runs on read NO CHECKS for good and was merged by hand (4 of 242
+		// merges in a week, audit 2026-12-08); past CIStartWait it goes on to GitHub's own rules below.
 		word = "NO CHECKS"
-	case pr.Checks != "pass":
+	case pr.Checks != "pass" && pr.Checks != "none": // "none" here is NoCI
 		word = "CI RUNNING"
 	case pr.Review == "REVIEW_REQUIRED" || pr.Review == "CHANGES_REQUESTED":
 		// A review blocks only when GitHub says this repo needs one or a reviewer asked for changes. A repo with no

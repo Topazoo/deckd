@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -52,9 +53,12 @@ type PR struct {
 	MergedAt       time.Time `json:"mergedAt"`
 	PushedAt       time.Time `json:"pushedAt"`
 	HeadOid        string    `json:"headOid"`
-	Atlantis       *Atlantis `json:"atlantis,omitempty"` // what Atlantis says about the head commit; nil when it said nothing
-	Base           string    `json:"base"`
-	ReadAt         time.Time `json:"readAt"`
+	// HeadSince is when this process first read HeadOid: GitHub keeps no push time, and a commit's date is when it was
+	// made. Zero when unknown.
+	HeadSince time.Time `json:"headSince"`
+	Atlantis  *Atlantis `json:"atlantis,omitempty"` // what Atlantis says about the head commit; nil when it said nothing
+	Base      string    `json:"base"`
+	ReadAt    time.Time `json:"readAt"`
 }
 
 // GH is the gh binary. The Stream Deck app starts plugins with a short PATH, so it is found by absolute path.
@@ -168,7 +172,9 @@ func Fetch(ctx context.Context, run Runner, keys []string, now time.Time) (map[s
 	res := map[string]PR{}
 	for i, k := range uniq {
 		if d := resp.Data[fmt.Sprintf("p%d", i)]; d != nil && d.PullRequest != nil {
-			res[k] = Summarize(k, d.PullRequest, now)
+			pr := Summarize(k, d.PullRequest, now)
+			pr.HeadSince = headSince(k, pr.HeadOid, now)
+			res[k] = pr
 		}
 	}
 	if len(res) == 0 && len(resp.Errors) > 0 {
@@ -303,6 +309,29 @@ func isAtlantis(login, typename string) bool {
 }
 
 // Summarize turns GitHub's answer into the deck's PR.
+// headsSeen is, for each PR this process has read, its head and when it first read it: one entry per PR, a new head
+// replacing the old. The live reads and a hold's own read both go through Fetch, so they agree.
+var headsSeen = struct {
+	sync.Mutex
+	m map[string]headSeen
+}{m: map[string]headSeen{}}
+
+type headSeen struct {
+	oid string
+	at  time.Time
+}
+
+// headSince is when this process first read oid as key's head: now, unless an earlier read saw the same head.
+func headSince(key, oid string, now time.Time) time.Time {
+	headsSeen.Lock()
+	defer headsSeen.Unlock()
+	if h, ok := headsSeen.m[key]; ok && h.oid == oid {
+		return h.at
+	}
+	headsSeen.m[key] = headSeen{oid: oid, at: now}
+	return now
+}
+
 func Summarize(key string, pr *rawPR, now time.Time) PR {
 	out := PR{Key: key, Number: pr.Number, Title: pr.Title, URL: pr.URL, State: pr.State, Draft: pr.IsDraft,
 		Mergeable: pr.Mergeable, MergeState: pr.MergeStateStatus, Review: pr.ReviewDecision, HeadOid: pr.HeadRefOid,

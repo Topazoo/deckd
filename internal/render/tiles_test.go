@@ -86,7 +86,7 @@ func mockScreens() map[string][15]face.Key {
 		"prs": {
 			back, flat("MY PRS", "15 OPEN"), pr("SPROUT", "#52", "READY", face.Turn),
 			pr("BANKING", "#563", "CHECKS FAIL", face.Stall), pr("API DOCS", "#652", "BEHIND MAIN", face.None),
-			pr("API DOCS", "#758", "BEHIND MAIN", face.None), pr("WAREHOUSE", "#241", "NO CHECKS", face.None),
+			pr("API DOCS", "#758", "BEHIND MAIN", face.None), pr("WAREHOUSE", "#241", "NO CHECKS YET", face.None),
 			pr("CARD SDK", "#397", "IN REVIEW", face.None), pr("JAVA SDK", "#170", "IN REVIEW", face.None),
 			pr("PYTHON SDK", "#188", "IN REVIEW", face.None), pr("TS SDK", "#200", "IN REVIEW", face.None),
 			pr("PHP SDK", "#11", "IN REVIEW", face.None), pr("PHP SDK", "#12", "IN REVIEW", face.None),
