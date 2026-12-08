@@ -272,7 +272,7 @@ func (h *Hub) registryEvent(pid int, path string) bool {
 	if err != nil {
 		return false // half written; the next event or the safety scan reads it
 	}
-	if !Alive(pid) {
+	if !Alive(pid) || headless(r) {
 		return h.dropPid(pid)
 	}
 	if t, ok := h.gone[r.SessionID]; ok && h.cfg.Now().Sub(t) < time.Minute {
