@@ -19,7 +19,13 @@ func TestMirrorWritesWhatWasSent(t *testing.T) {
 	m.Key(5, b)
 	m.Key(6, []byte("not a png")) // ignored
 	m.Key(99, b)                  // ignored
-	time.Sleep(200 * time.Millisecond)
+	// The picture is written shortly after the last key; wait for it (a loaded CI runner can take a while).
+	for i := 0; i < 500; i++ {
+		if _, err := os.Stat(path); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)

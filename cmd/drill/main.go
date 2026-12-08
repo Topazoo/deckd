@@ -141,7 +141,7 @@ func raiseDrill() {
 			continue
 		}
 		total++
-		tty := strings.TrimSpace(string(must(exec.Command("/bin/ps", "-o", "tty=", "-p", strconv.Itoa(a.Pid)).Output())))
+		tty := strings.TrimSpace(string(must(exec.Command("/bin/ps", "-o", "tty=", "-p", strconv.Itoa(a.Pid)).Output()))) // #nosec G204 -- a fixed program and an integer pid
 		o := e.Perform(context.Background(), layout.Action{Kind: "raise", Tty: tty, Label: "drill raise " + a.Name, Session: a.SessionID}, false)
 		time.Sleep(700 * time.Millisecond)
 		app, sel := front()
@@ -218,7 +218,7 @@ func startDrill(args []string) {
 		must(0, json.Unmarshal(must(exec.Command("claude", "agents", "--json", "--all").Output()), &list))
 		for _, a := range list {
 			if a.Kind == "interactive" && a.Pid != 0 && !before[a.Pid] {
-				tty := strings.TrimSpace(string(must(exec.Command("/bin/ps", "-o", "tty=", "-p", strconv.Itoa(a.Pid)).Output())))
+				tty := strings.TrimSpace(string(must(exec.Command("/bin/ps", "-o", "tty=", "-p", strconv.Itoa(a.Pid)).Output()))) // #nosec G204 -- a fixed program and an integer pid
 				app, sel := front()
 				fmt.Printf("new chat: pid=%d tty=%s status=%s front=%s selected=%s\n", a.Pid, tty, a.Status, app, sel)
 				return

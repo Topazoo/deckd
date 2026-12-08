@@ -11,7 +11,20 @@ permissions:
   contents: read
 
 jobs:
+  # Code scanning takes results only from a public repository (or one with GitHub Advanced Security), so this
+  # workflow skips itself while the repository is private.
+  visibility:
+    runs-on: ubuntu-latest
+    outputs:
+      public: ${{ steps.v.outputs.public }}
+    steps:
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "public=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.private == false')" >> "$GITHUB_OUTPUT"
   analyze:
+    needs: visibility
+    if: needs.visibility.outputs.public == 'true'
     runs-on: macos-latest
     permissions:
       contents: read

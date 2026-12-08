@@ -106,9 +106,7 @@ func listPage(in Input, title, state string, items []Key, fixed *Key) [N]Key {
 	}
 	start := p * per
 	end := min(start+per, len(items))
-	for j, it := range items[start:end] {
-		k[2+j] = it
-	}
+	copy(k[2:], items[start:end])
 	last := N - 1
 	if fixed != nil {
 		k[last] = *fixed
