@@ -697,6 +697,9 @@ func (d *drawer) flat(k face.Key) {
 			if len(lines) > 0 {
 				d.drawLines(lines[:1], []float64{144 - 42 - 0.95*sz + 0.687*sz}, sz, wordCol, "words")
 			}
+			if len(lines) > 1 { // one line fits between the icon and the state: the rest was left out unseen
+				d.overflow("words", strings.Join(lines[1:], " "), sz, 0)
+			}
 			if Advance(state, 21, fontLabel) <= stateW {
 				d.center(state, 109+0.712*21, 21, stateCol, fontLabel, stateW, "state")
 			} else {
