@@ -182,13 +182,16 @@ func localSlashSystem(d time.Duration) map[string]any {
 func TestBangOrLocalSlashAnswersAFinishedTurn(t *testing.T) {
 	now := t0.Add(10 * time.Minute)
 	ended := []map[string]any{prompt(0, "ship it"), reply(time.Minute, "Ready:\n\n! gh pr merge 12 --repo acme/app --squash\n! gh pr merge 13 --repo acme/app --squash")}
+	// The key goes quiet, and the commands not run still wait on COMMANDS: a bang drops only the one it ran (3 of 9
+	// bangs that ran one of several offered commands lost the others, audit 2026-12-08).
 	cases := []struct {
-		name string
-		then []map[string]any
+		name   string
+		then   []map[string]any
+		offers int
 	}{
-		{"a bang", []map[string]any{bang(2*time.Minute, "gh pr merge 12 --repo acme/app --squash"), bangOutput(2*time.Minute + time.Second)}},
-		{"a local slash command", []map[string]any{localSlash(2 * time.Minute)}},
-		{"a local slash command written as a system line", []map[string]any{localSlashSystem(2 * time.Minute)}},
+		{"a bang", []map[string]any{bang(2*time.Minute, "gh pr merge 12 --repo acme/app --squash"), bangOutput(2*time.Minute + time.Second)}, 1},
+		{"a local slash command", []map[string]any{localSlash(2 * time.Minute)}, 2},
+		{"a local slash command written as a system line", []map[string]any{localSlashSystem(2 * time.Minute)}, 2},
 	}
 	for _, c := range cases {
 		s := New("x")
@@ -198,8 +201,8 @@ func TestBangOrLocalSlashAnswersAFinishedTurn(t *testing.T) {
 		}
 		feedAll(t, s, c.then...)
 		v := s.View("idle", now)
-		if v.Lane != LaneQuiet || v.State != "IDLE" || len(s.Offers) != 0 {
-			t.Errorf("%s: %s %s with %d offers, want IDLE and none", c.name, v.Lane, v.State, len(s.Offers))
+		if v.Lane != LaneQuiet || v.State != "IDLE" || len(s.Offers) != c.offers {
+			t.Errorf("%s: %s %s with %d offers, want IDLE and %d", c.name, v.Lane, v.State, len(s.Offers), c.offers)
 		}
 		// The next turn you start lights again when it ends.
 		feedAll(t, s, prompt(3*time.Minute, "next"), reply(4*time.Minute, "Done."))

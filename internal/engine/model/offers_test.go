@@ -69,3 +69,35 @@ func TestOffersInListsEachCommandOnce(t *testing.T) {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}
 }
+
+// Claude Code writes a final reply as two records, the thinking and then the text, and both carry stop_reason
+// end_turn. The commands are in the second: reading them at the first lost 86 of 296 offered commands in 7 days and
+// showed the previous reply's 56 times (audit 2026-12-08).
+func TestOffersInTheReplysTextRecordCount(t *testing.T) {
+	s := New("x")
+	s.Feed([]byte(`{"type":"user","timestamp":"2026-12-02T07:23:35Z","message":{"role":"user","content":"merge it when ready"}}`))
+	s.Feed([]byte(`{"type":"assistant","timestamp":"2026-12-02T07:23:51.522Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"checking the PR"}]}}`))
+	s.Feed([]byte(`{"type":"assistant","timestamp":"2026-12-02T07:23:51.530Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Ready:\n\n! gh pr merge 745 --repo acme/payments-api --squash"}]}}`))
+	if len(s.Offers) != 1 || s.Offers[0].Kind != "merge" || s.Offers[0].Ref != "745" {
+		t.Fatalf("offers after the text record: %+v, want the merge of 745", s.Offers)
+	}
+}
+
+// The other way round: a reply that offers nothing leaves no offer, not even for the moment between its two records.
+func TestAReplyThatOffersNothingLeavesNoOldOffer(t *testing.T) {
+	s := New("x")
+	s.Feed([]byte(`{"type":"user","timestamp":"2026-12-08T09:20:00Z","message":{"role":"user","content":"first"}}`))
+	s.Feed([]byte(`{"type":"assistant","timestamp":"2026-12-08T09:23:14Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Merge when ready:\n\n! gh pr merge 652 -R acme/docs-site --squash"}]}}`))
+	if len(s.Offers) != 1 {
+		t.Fatalf("setup: %+v", s.Offers)
+	}
+	s.Feed([]byte(`{"type":"user","timestamp":"2026-12-08T09:23:20Z","message":{"role":"user","content":"what changed?"}}`))
+	s.Feed([]byte(`{"type":"assistant","timestamp":"2026-12-08T09:23:34.100Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"answer"}]}}`))
+	if len(s.Offers) != 0 {
+		t.Fatalf("offers between the thinking and the text: %+v, want none", s.Offers)
+	}
+	s.Feed([]byte(`{"type":"assistant","timestamp":"2026-12-08T09:23:34.110Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Only the docs page changed. Nothing to run."}]}}`))
+	if len(s.Offers) != 0 {
+		t.Fatalf("offers after a reply that offers nothing: %+v, want none", s.Offers)
+	}
+}

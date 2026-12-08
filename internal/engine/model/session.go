@@ -104,7 +104,8 @@ type Offer struct {
 	Ref   string // PR number, workflow, tag or profile, as the line gave it
 	Repo  string
 	Extra string
-	Cmd   string // the line without "! "
+	Cmd   string    // the line without "! "
+	At    time.Time // when a reply first offered it
 }
 
 type PRRef struct {
@@ -593,12 +594,13 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 	s.LastPromptAt = at
 	if origin == Person {
 		s.LastPersonPromptAt = at
-		s.Error, s.Offers, s.Recap = nil, nil, nil
+		s.Error, s.Recap = nil, nil
 		// The output of a bang comes next to the bang, tagged as your prompt: Claude Code hands it to Claude, which
 		// replies in a turn of yours (2026-10-20 to 12-07: 1,278 of 1,293 such lines were followed by Claude's output, a
-		// median 3.5 s later). It is not a request to go on, so a usage limit waits for Claude's next real output.
+		// median 3.5 s later). It is not a request to go on, so a usage limit waits for Claude's next real output, and
+		// the commands the chat offered still wait too. A prompt you type moves the chat on: they are done with.
 		if !strings.HasPrefix(t, "<bash-stdout>") && !strings.HasPrefix(t, "<bash-stderr>") {
-			s.Limit = nil
+			s.Limit, s.Offers = nil, nil
 		}
 	}
 }
@@ -607,7 +609,7 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 // that turn: the offered commands and Claude Code's recap of what it needed are done with, and the key stops asking.
 func (s *Session) answer(at time.Time) {
 	if s.Turn == nil && !s.EndedAt.IsZero() && at.After(s.EndedAt) {
-		s.AnsweredAt, s.Offers, s.Recap = at, nil, nil
+		s.AnsweredAt, s.Recap = at, nil // a bang drops only the command it ran (above); the others still wait
 	}
 }
 
@@ -617,15 +619,48 @@ func (s *Session) Answered() bool { return !s.AnsweredAt.IsZero() && s.AnsweredA
 
 func (s *Session) endTurn(at time.Time, reason string) {
 	if reason == "done" && s.EndReason == "done" && s.Turn == nil {
+		// Claude Code writes a final reply as two records, the thinking and then the text, and both end the turn:
+		// the commands are in the second (86 of 296 offered commands in 7 days were lost reading only the first).
+		if !s.Answered() {
+			s.addOffers(OffersIn(s.LastText), at)
+		}
 		s.EndedAt = at
 		return
 	}
+	// Text from before this turn began is the last reply's: its commands are not this reply's to offer.
+	fresh := s.Turn == nil || !s.LastTextAt.Before(s.Turn.StartedAt)
 	s.Turn = nil
 	s.EndedAt = at
 	s.EndReason = reason
-	if reason == "done" {
-		s.Offers = OffersIn(s.LastText)
+	if reason == "done" && fresh {
+		s.addOffers(OffersIn(s.LastText), at)
 	}
+}
+
+// offerKeep is how long an offered command waits when nothing else ends it: your prompt, its PR merging or closing,
+// or a bang that runs it.
+const offerKeep = 24 * time.Hour
+
+// addOffers adds a reply's commands to those still waiting. A turn you did not start (a Stop hook's follow-up, a
+// task report, a /loop fire, a peer) often does not repeat what an earlier reply offered, and that command still
+// waits for you: 20 of 137 turns in 7 days lost theirs when each reply replaced the last (audit 2026-12-08).
+func (s *Session) addOffers(more []Offer, at time.Time) {
+	kept := s.Offers[:0:0]
+	seen := map[string]bool{}
+	for _, o := range s.Offers {
+		if at.Sub(o.At) < offerKeep {
+			kept = append(kept, o)
+			seen[normSpace(o.Cmd)] = true
+		}
+	}
+	for _, o := range more {
+		if !seen[normSpace(o.Cmd)] {
+			seen[normSpace(o.Cmd)] = true
+			o.At = at
+			kept = append(kept, o)
+		}
+	}
+	s.Offers = kept
 }
 
 // offerKinds are the "! " lines the deck offers on a key. Only merge and apply run from the deck (gates package);
