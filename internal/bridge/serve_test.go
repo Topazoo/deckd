@@ -25,6 +25,7 @@ func TestServeWaitsForABusyPort(t *testing.T) {
 	}
 	port := held.Addr().(*net.TCPAddr).Port
 	b := New(ExtensionID, func() {})
+	b.Key = testKey
 	var mu sync.Mutex
 	var logs []string
 	b.Log = func(format string, a ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(format, a...)); mu.Unlock() }
@@ -42,7 +43,7 @@ func TestServeWaitsForABusyPort(t *testing.T) {
 	u := fmt.Sprintf("ws://127.0.0.1:%d/meet", port)
 	var c *websocket.Conn
 	waitFor(t, func() bool {
-		c, err = dial(ctx, u, "chrome-extension://"+ExtensionID)
+		c, err = pairAs(ctx, u, testKey)
 		return err == nil
 	})
 	defer c.CloseNow()

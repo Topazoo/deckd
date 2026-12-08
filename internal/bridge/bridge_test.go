@@ -41,6 +41,7 @@ func waitFor(t *testing.T, ok func() bool) {
 func TestTheExtensionReportsAndPresses(t *testing.T) {
 	var kicks atomic.Int32
 	b := New(ExtensionID, func() { kicks.Add(1) })
+	b.Key = testKey
 	b.now = func() time.Time { return t0 }
 	srv := httptest.NewServer(b)
 	defer srv.Close()
@@ -55,7 +56,7 @@ func TestTheExtensionReportsAndPresses(t *testing.T) {
 	if _, err := dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/other", "chrome-extension://"+ExtensionID); err == nil {
 		t.Fatal("connected on another path")
 	}
-	c, err := dial(ctx, u, "chrome-extension://"+ExtensionID)
+	c, err := pairAs(ctx, u, testKey)
 	if err != nil {
 		t.Fatal(err)
 	}

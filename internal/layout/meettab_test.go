@@ -26,7 +26,11 @@ func TestAMeetTabWithoutTheExtensionShowsGoToMeet(t *testing.T) {
 	if k := Layout(x)[14]; k.Ident != "call:meettab" || k.Face.State != "DECK CAN'T READ IT" {
 		t.Fatalf("with the extension connected: %s %+v", k.Ident, k.Face)
 	}
-	x.Apps.Extension = false
+	x.Apps.Extension, x.Apps.ExtensionRefused = false, true // a copy without the pairing key keeps trying
+	if k := Layout(x)[14]; k.Ident != "call:meettab" || k.Face.State != "OLD DECK EXTENSION" {
+		t.Fatalf("with an extension that did not pair: %s %+v", k.Ident, k.Face)
+	}
+	x.Apps.ExtensionRefused = false
 	x.Calendar = calendar.State{Enabled: true, At: x.Now.Add(-time.Hour), Events: []calendar.Event{
 		{UID: "s", Title: "Standup", Start: x.Now, End: x.Now.Add(15 * time.Minute), Link: "https://meet.google.com/abc-defg-hij"},
 	}}

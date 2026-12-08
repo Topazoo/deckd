@@ -50,10 +50,14 @@ func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused 
 	}
 	refused = c.Err == "ALLOW" || c.Err == "ACCESSIBILITY"
 	ext := p.calls != nil && p.calls.Connected()
+	unpaired := false
+	if r, ok := p.calls.(interface{ Refused() bool }); ok {
+		unpaired = r.Refused()
+	}
 	p.mu.Lock()
 	changed = prev.App != c.App || prev.URL != c.URL || prev.Mic != c.Mic || prev.Cam != c.Cam || prev.Hand != c.Hand ||
-		prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave || st.Extension != ext
-	p.st.Call, p.st.Extension = c, ext
+		prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave || st.Extension != ext || st.ExtensionRefused != unpaired
+	p.st.Call, p.st.Extension, p.st.ExtensionRefused = c, ext, unpaired
 	p.mu.Unlock()
 	return changed, refused
 }

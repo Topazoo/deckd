@@ -2,31 +2,93 @@
 // Teams tab is open, and relays between it and those tabs' content scripts: their reports go to deckd, deckd's
 // presses go to the tab in the call. deckd accepts this connection only from this extension's id, which the key in
 // manifest.json fixes.
+//
+// Any program can listen on the port, so the two pair first (internal/bridge/pair.go): this worker sends a fresh
+// nonce, deckd answers with its own and an HMAC proof that it holds the pairing key, and only then does the worker
+// prove the same, report the call, and take presses. The key is pairing.json, which deckd install writes beside these
+// files; web pages cannot read it (it is not a web-accessible resource).
 
 const DECKD = 'ws://127.0.0.1:47391/meet'
 const CONTROLS = ['mic', 'cam', 'hand', 'leave']
+const NONCE = /^[A-Za-z0-9_-]{22}$/
 
-let ws = null
+let ws = null // its .paired is set once deckd has proved the key
 const tabs = new Map() // tab id -> { port, state, at }
+let keyRead = null // the pairing key, once read
+
+const text = s => new TextEncoder().encode(s)
+
+function b64 (buf) {
+  let s = ''
+  for (const c of new Uint8Array(buf)) s += String.fromCharCode(c)
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function unb64 (s) {
+  if (typeof s !== 'string' || !/^[A-Za-z0-9_-]+$/.test(s)) throw new Error('not base64url')
+  return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+}
+
+// pairingKey reads pairing.json once. A failed read is tried again at the next connection.
+function pairingKey () {
+  if (!keyRead) {
+    keyRead = fetch(chrome.runtime.getURL('pairing.json'))
+      .then(r => r.json())
+      .then(j => {
+        const raw = unb64(j && j.key)
+        if (raw.length !== 32) throw new Error('no 32-byte key')
+        return crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
+      })
+    keyRead.catch(() => { keyRead = null })
+  }
+  return keyRead
+}
 
 function connect () {
   if (ws || tabs.size === 0) return
+  let s
   try {
-    ws = new WebSocket(DECKD)
+    s = new WebSocket(DECKD)
   } catch (e) {
-    ws = null
     return
   }
-  ws.onopen = report
-  ws.onmessage = ev => {
+  ws = s
+  const mine = b64(crypto.getRandomValues(new Uint8Array(16)))
+  let step = 'hello' // then 'checking', then 'paired'
+  s.onopen = () => s.send(JSON.stringify({ type: 'hello', nonce: mine }))
+  s.onmessage = ev => {
     let m
     try { m = JSON.parse(ev.data) } catch (e) { return }
-    if (!m || m.type !== 'press' || !CONTROLS.includes(m.control)) return
-    const t = tabs.get(pick())
-    if (t) t.port.postMessage({ type: 'press', control: m.control })
+    if (step === 'paired') {
+      if (!m || m.type !== 'press' || !CONTROLS.includes(m.control)) return
+      const t = tabs.get(pick())
+      if (t) t.port.postMessage({ type: 'press', control: m.control })
+      return
+    }
+    if (step !== 'hello' || !m || m.type !== 'hello' || !NONCE.test(m.nonce) || typeof m.proof !== 'string') {
+      s.close() // anything before deckd's proof ends the connection
+      return
+    }
+    step = 'checking'
+    pairingKey()
+      .then(async key => {
+        if (!await crypto.subtle.verify('HMAC', key, unb64(m.proof), text('deckd server|' + mine + '|' + m.nonce))) {
+          throw new Error('deckd did not prove the key')
+        }
+        const proof = b64(await crypto.subtle.sign('HMAC', key, text('deckd extension|' + m.nonce + '|' + mine)))
+        if (ws !== s || s.readyState !== WebSocket.OPEN) return
+        s.send(JSON.stringify({ type: 'auth', proof }))
+        step = 'paired'
+        s.paired = true
+        report()
+      })
+      .catch(() => {
+        keyRead = null // read the file again next time: deckd install may have written a new key
+        s.close()
+      })
   }
-  ws.onclose = () => { ws = null }
-  ws.onerror = () => {}
+  s.onclose = () => { if (ws === s) ws = null }
+  s.onerror = () => {}
 }
 
 // pick is the tab deckd sees: the latest to report among tabs in a call, else the latest to report.
@@ -51,7 +113,7 @@ function report () {
   const msg = t && t.state
     ? { type: 'state', ...t.state }
     : { type: 'state', app: '', url: '', joined: false, mic: '', cam: '', hand: '', leave: false }
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
+  if (ws && ws.paired && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
 }
 
 const one = (v, ok) => (ok.includes(v) ? v : '')

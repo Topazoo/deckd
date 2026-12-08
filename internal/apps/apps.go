@@ -34,6 +34,9 @@ type State struct {
 	MacMic  MacMic `json:"macMic"`
 	// Extension: the deckd calls browser extension is connected from some browser (a CallSource that says so)
 	Extension bool `json:"extension"`
+	// ExtensionRefused: a copy of the extension tried to connect without the pairing key, most often one loaded before
+	// deckd install wrote the key (a CallSource that can say so: see CallSource)
+	ExtensionRefused bool `json:"extensionRefused"`
 }
 
 // Runner runs a program and returns its combined output. Tests replace it.
@@ -95,6 +98,9 @@ func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poll
 
 // CallSource is a call the deck learns about from outside macOS scripting: the deckd calls browser extension
 // (package bridge) for Meet and Teams on the web.
+//
+// A source that pairs with what it hears from may also have Refused() bool: whether something tried to connect
+// without the pairing key just now, with nothing paired (package bridge has it).
 type CallSource interface {
 	Call() (Call, bool)      // the call it reports, if any
 	Press(ctl Control) error // press one of the call's controls

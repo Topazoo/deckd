@@ -5,7 +5,9 @@
 //
 // Only that extension may connect. The server listens on the loopback address only and takes a connection only when
 // its Origin is the extension's: a browser sets the Origin of a connection itself, so no web page can claim to be
-// the extension. Every message is checked against fixed values and dropped if it is anything else. Each browser
+// the extension. A program that is not a browser can send any Origin, so each connection must also prove it holds
+// the pairing key, after deckd has proved it first (pair.go). Every message is checked against fixed values and
+// dropped if it is anything else. Each browser
 // with the extension holds its own connection; the call the deck shows is the one a browser reports as joined.
 // This is one of the three packages allowed to reach the network (cmd/deckd's boundary test).
 package bridge
@@ -24,6 +26,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/pairing"
 )
 
 const (
@@ -68,26 +71,40 @@ type conn struct {
 
 // Bridge is deckd's end of the extension's connections.
 type Bridge struct {
-	origin string
-	now    func() time.Time
-	kick   func()
+	origin   string
+	now      func() time.Time
+	kick     func()
+	pairWait time.Duration
+
+	// Key is the pairing key (pairing.ReadKey). Without one, Serve listens for nothing: no extension could pair.
+	Key []byte
 
 	// Log, when set, gets one line when the first browser connects and one when the last goes: deckd doctor reads
 	// them from the deck's log to say whether the extension ever reached the deck.
 	Log func(format string, a ...any)
 
-	mu    sync.Mutex
-	conns map[*conn]bool
-	open  int // connections accepted and not yet closed
+	mu          sync.Mutex
+	conns       map[*conn]bool
+	open        int       // paired connections not yet closed
+	pairing     int       // connections still pairing
+	refusedAt   time.Time // the last connection that did not pair
+	refusedSaid bool      // the log said so since the last pairing
 }
 
 // New makes a bridge that accepts the extension with the given id; kick runs when the call the deck sees changes.
 func New(extensionID string, kick func()) *Bridge {
-	return &Bridge{origin: "chrome-extension://" + extensionID, now: time.Now, kick: kick, conns: map[*conn]bool{}}
+	return &Bridge{origin: "chrome-extension://" + extensionID, now: time.Now, kick: kick, pairWait: pairWait, conns: map[*conn]bool{}}
 }
 
-// Serve listens on 127.0.0.1:port until ctx ends.
+// Serve listens on 127.0.0.1:port until ctx ends. Without a pairing key it does not listen.
 func (b *Bridge) Serve(ctx context.Context, port int) error {
+	if len(b.Key) != pairing.KeyLen {
+		if b.Log != nil {
+			b.Log("calls bridge: no pairing key (deckd install -yes writes it with the browser extension): Meet and " +
+				"Teams on the web stay off the deck")
+		}
+		return nil
+	}
 	// A port in use (the last run still stopping, or a preview) is tried again until it is free: the bridge gave up
 	// for the whole run, 1 of 18 starts in a day (audit 2026-12-08). The first failure is logged once.
 	var ln net.Listener
@@ -125,25 +142,45 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	cn := &conn{send: make(chan []byte, 4)}
 	b.mu.Lock()
-	if len(b.conns) >= maxConns {
+	if len(b.conns) >= maxConns || b.pairing >= maxConns {
 		b.mu.Unlock()
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
-	b.conns[cn] = true
+	b.pairing++
 	b.mu.Unlock()
-	defer b.drop(cn)
-
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{ExtensionIDOf(b.origin)}})
+	if err == nil {
+		defer c.CloseNow()
+		c.SetReadLimit(maxMessage)
+	}
+	paired := err == nil && b.pair(r.Context(), c)
+	b.mu.Lock()
+	b.pairing--
+	b.mu.Unlock()
 	if err != nil {
 		return
 	}
-	defer c.CloseNow()
+	if !paired {
+		b.refused()
+		_ = c.Close(websocket.StatusPolicyViolation, "not paired")
+		return
+	}
+
+	cn := &conn{send: make(chan []byte, 4)}
+	b.mu.Lock()
+	if len(b.conns) >= maxConns {
+		b.mu.Unlock()
+		_ = c.Close(websocket.StatusTryAgainLater, "busy")
+		return
+	}
+	b.conns[cn] = true
+	b.refusedSaid = false
+	b.mu.Unlock()
+	defer b.drop(cn)
 	b.opened(1)
 	defer b.opened(-1)
-	c.SetReadLimit(maxMessage)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	go func() {

@@ -100,7 +100,8 @@ deckd runs inside the Stream Deck app, so macOS asks on the app's behalf:
 | Slack | none | the unread badge comes from the Dock; channels open through `slack://` links |
 
 Meet and Teams run inside a browser tab, where AppleScript cannot see their buttons. The small extension in
-`integrations/browser-extension` reads and presses them and talks to deckd on 127.0.0.1 only; load it unpacked from
+`integrations/browser-extension` reads and presses them and talks to deckd on 127.0.0.1 only, after the two prove they
+share a key. `deckd install -yes` writes it with its key to `~/.deckd/browser-extension`; load that folder unpacked from
 `dia://extensions` or `chrome://extensions` (see its README). Until it reports, a Meet meeting open in the browser
 gets one key, GO TO MEET (NO DECK EXTENSION), which brings its tab forward so you can mute there, and
 `bin/deckd doctor` says whether the extension has reached the deck since it started.

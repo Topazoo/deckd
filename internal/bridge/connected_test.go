@@ -17,6 +17,7 @@ import (
 func TestTheBridgeSaysWhenTheExtensionIsThere(t *testing.T) {
 	var kicks atomic.Int32
 	b := New(ExtensionID, func() { kicks.Add(1) })
+	b.Key = testKey
 	var mu sync.Mutex
 	var lines []string
 	b.Log = func(f string, a ...any) { mu.Lock(); lines = append(lines, fmt.Sprintf(f, a...)); mu.Unlock() }
@@ -33,7 +34,7 @@ func TestTheBridgeSaysWhenTheExtensionIsThere(t *testing.T) {
 	if b.Connected() || kicks.Load() != 0 {
 		t.Fatalf("a refused origin counts: connected %v, kicks %d", b.Connected(), kicks.Load())
 	}
-	c, err := dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/meet", "chrome-extension://"+ExtensionID)
+	c, err := pairAs(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/meet", testKey)
 	if err != nil {
 		t.Fatal(err)
 	}

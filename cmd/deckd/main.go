@@ -49,6 +49,7 @@ import (
 	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/intake/safe"
 	"github.com/topazoo/deckd/internal/layout"
+	"github.com/topazoo/deckd/internal/pairing"
 	"github.com/topazoo/deckd/internal/preview"
 	"github.com/topazoo/deckd/internal/render"
 	"github.com/topazoo/deckd/internal/render/label"
@@ -272,6 +273,9 @@ func previewCmd(args []string) int {
 	desk := apps.New(cfg, apps.SystemRun, func() string { return hub.Snapshot().Focus.App }, kick)
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
 	calls.Log = logf
+	if *live_ { // a dry run presses nothing, and must not hold the port the deck's own bridge needs
+		callsKey(calls, logf)
+	}
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
@@ -334,11 +338,15 @@ func previewCmd(args []string) int {
 	go desk.Run(ctx)
 	go approver.Run(ctx)
 	go meetings.Run(ctx)
-	go func() {
-		if err := calls.Serve(ctx, bridge.Port); err != nil {
-			logf("calls bridge: %v", err)
-		}
-	}()
+	if *live_ {
+		go func() {
+			if err := calls.Serve(ctx, bridge.Port); err != nil {
+				logf("calls bridge: %v", err)
+			}
+		}()
+	} else {
+		logf("calls bridge: off in a dry run, so the deck keeps port %d (Meet and Teams on the web show here with -live)", bridge.Port)
+	}
 	go r.Run(ctx)
 	mode := "dry runs: presses run nothing (start with -live to change that)"
 	if *live_ {
@@ -388,7 +396,8 @@ func install(args []string) int {
 		fmt.Fprintln(os.Stderr, "no built plugin at", *from, "(run deckd bundle first)")
 		return 1
 	}
-	fmt.Printf("copy %s\n  to %s\n", *from, to)
+	ext := filepath.Join(stateDir(), bundle.ExtensionDir)
+	fmt.Printf("copy %s\n  to %s\nand write the browser extension for Meet and Teams to %s\n", *from, to, ext)
 	if !*yes {
 		fmt.Println("not copied: run again with -yes, then quit and reopen the Stream Deck app")
 		return 0
@@ -402,7 +411,31 @@ func install(args []string) int {
 		return 1
 	}
 	fmt.Println("copied: quit and reopen the Stream Deck app; deckd asks it for deckd's profile if the device shows none of its keys")
+	made, err := bundle.Extension(ext)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "browser extension:", err)
+		return 1
+	}
+	if made {
+		fmt.Println("browser extension written, with a new pairing key. Load it once: dia://extensions or chrome://extensions,")
+		fmt.Println("  Developer mode on, Load unpacked, then Cmd+Shift+G and " + ext)
+	} else {
+		fmt.Println("browser extension updated, its pairing key kept")
+	}
+	fmt.Println("  after each install, press the extension's reload button on that page")
 	return 0
+}
+
+// callsKey gives the calls bridge its pairing key, from the extension's folder that deckd install writes. Without one
+// the bridge does not listen, and says so in the log.
+func callsKey(calls *bridge.Bridge, logf func(string, ...any)) {
+	k, err := pairing.ReadKey(filepath.Join(stateDir(), bundle.ExtensionDir, pairing.KeyFile))
+	switch {
+	case err == nil:
+		calls.Key = k
+	case !errors.Is(err, os.ErrNotExist):
+		logf("calls bridge: %v", err)
+	}
 }
 
 // pluginDir is where the Stream Deck app keeps deckd's plugin.
@@ -527,7 +560,7 @@ func doctor() int {
 		f, rerr := calendar.Read(b, now, now.Add(24*time.Hour), cfg.CalendarEmail)
 		say(rerr == nil, "calendar", fmt.Sprintf("%d events, %d repeating (%d with rules not read), %d in the next day%s", f.Total, f.Repeat, f.Skipped, len(f.Events), errText(rerr)))
 	}
-	fmt.Printf("     %-16s %s\n", "calls extension", extensionWord(filepath.Join(stateDir(), "deckd.log")))
+	fmt.Printf("     %-16s %s\n", "calls extension", extensionWord(filepath.Join(stateDir(), "deckd.log"), filepath.Join(stateDir(), bundle.ExtensionDir)))
 	say(render.FontError() == nil, "fonts", errText(render.FontError()))
 	_, err = exec.LookPath("claude")
 	say(err == nil, "claude", errText(err))
@@ -548,25 +581,34 @@ func doctor() int {
 
 // extensionWord says, from the deck's log, whether the deckd calls browser extension reached the deck since the plugin
 // last started. Meet and Teams in a browser need it for their call keys; without it a Meet tab gets GO TO MEET only.
-func extensionWord(path string) string {
+// dir is the folder deckd install writes it to, which is the copy that holds the pairing key.
+func extensionWord(path, dir string) string {
 	b, err := os.ReadFile(path) // #nosec G304 -- the deck's own log, in its state folder
 	if err != nil {
 		return "no deck log yet: start the deck, then look again"
 	}
-	start, ext := "", ""
+	start, ext, nokey := "", "", ""
 	for _, l := range strings.Split(string(b), "\n") {
 		if len(l) < 25 { // "2006-01-02 15:04:05.000 " and a word
 			continue
 		}
 		switch at, msg := l[:19], l[24:]; {
 		case strings.HasPrefix(msg, "start, pid "):
-			start, ext = at, ""
+			start, ext, nokey = at, "", ""
+		case strings.HasPrefix(msg, "calls bridge: no pairing key"):
+			nokey = at
 		case strings.HasPrefix(msg, "calls extension: "):
 			ext = at + " " + strings.TrimPrefix(msg, "calls extension: ")
 		}
 	}
-	setup := "load integrations/browser-extension in your browser (its README); Meet and Teams on the web need it"
+	setup := "deckd install -yes writes it to " + dir + "; load it there in dia://extensions or chrome://extensions " +
+		"(Developer mode, Load unpacked)"
 	switch {
+	case nokey != "":
+		return "the deck has no pairing key, so it takes no extension (since " + nokey + "): " + setup
+	case len(ext) > 20 && strings.HasPrefix(ext[20:], "refused"): // ext is the line's time, a space, then its words
+		return "refused one that could not pair at " + ext[:19] + ": a copy loaded before deckd's pairing, or from " +
+			"another folder. Load or reload " + dir + " in the browser"
 	case ext != "" && strings.HasSuffix(ext, "disconnected"):
 		return "last heard " + ext + "; it connects again when the browser opens"
 	case ext != "":
@@ -706,6 +748,7 @@ func plugin(args []string) int {
 	})
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
 	calls.Log = logf
+	callsKey(calls, logf)
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
 	receipts := actions.NewReceipts(layout.ReceiptsPath)

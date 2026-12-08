@@ -297,8 +297,11 @@ func meetTabKey(in Input) (Key, bool) {
 		return Key{}, false
 	}
 	state := "NO DECK EXTENSION" // integrations/browser-extension is not loaded, or cannot reach the deck
-	if in.Apps.Extension {
+	switch {
+	case in.Apps.Extension:
 		state = "DECK CAN'T READ IT" // the extension is there and says nothing about this tab
+	case in.Apps.ExtensionRefused:
+		state = "OLD DECK EXTENSION" // a copy without the pairing key: load the one deckd install wrote (doctor)
 	}
 	return Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "GO TO MEET", State: state, Lane: face.Stall, Mark: face.MarkOut},
 		Tap: &Action{Kind: "tab", ID: best.Window + "/" + best.ID, Label: "go to the Meet tab"}, Ident: "call:meettab"}, true
