@@ -498,15 +498,19 @@ type command struct {
 	g live.GateSnap
 }
 
-var commandKinds = map[string]bool{"approve": true, "deploy": true, "release": true, "script": true}
-
+// commandsOf is every command a chat's last reply left you, of every kind: a merge or an apply counts here as well as
+// on its PR or plan, since the chat asked you to run it. One whose PR is merged or closed asks nothing and is left
+// out, as on the chat's key.
 func commandsOf(in Input) []command {
 	var out []command
 	for _, s := range in.Snap.Sessions {
+		seen := map[string]bool{}
 		for _, g := range s.Gates {
-			if g.Gate.Kind == gates.Raw && commandKinds[g.Offer.Kind] {
-				out = append(out, command{s, g})
+			if moot(g) || seen[g.Gate.Cmd] {
+				continue
 			}
+			seen[g.Gate.Cmd] = true
+			out = append(out, command{s, g})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].s.Since.After(out[j].s.Since) })

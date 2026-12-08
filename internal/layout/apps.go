@@ -222,7 +222,7 @@ func awsPage(in Input) (string, string, []Key) {
 	return "AWS", state, items
 }
 
-// roleWords names a role for a key: its words in capitals (FullAccess is FULL ACCESS, Infra_Read_Write is INFRA
+// roleWords names a role for a key: its words in capitals (FullAccess is FULL ACCESS, Ops_Read_Write is OPS
 // READ-WRITE), without the words drop lists.
 func roleWords(role string, drop []string) string {
 	skip := map[string]bool{}

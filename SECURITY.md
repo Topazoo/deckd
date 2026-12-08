@@ -76,6 +76,8 @@ all of it as untrusted.
 - **Links.** Only `http` and `https` links open, in your browser.
 - **Offered commands.** A `gh pr merge` or `atlantis apply` that Claude offers becomes a gate only after every flag
   and argument is checked. The command that runs is rebuilt from those checked parts, never copied from the text.
+  The deck never runs any other command a chat leaves you: COMMANDS lists it, and a tap copies it with `! ` in front
+  and brings its chat forward, where you read it and press Return yourself.
 - **Session ids.** An id that could name a path outside `~/.claude/projects` is refused.
 - **Script output** is JSON with a fixed set of fields, cut off at 64 KB while it is read, with a 10 second limit.
 - **A crash in reading or drawing** costs that one piece and the deck carries on: a transcript line that breaks the

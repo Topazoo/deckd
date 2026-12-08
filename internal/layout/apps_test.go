@@ -25,7 +25,7 @@ sso_role_name = FullAccess
 [profile prod-write]
 sso_session = work
 sso_account_id = 222222222222
-sso_role_name = Infra_Read_Write_Prod
+sso_role_name = Ops_Read_Write_Prod
 `
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestAWSPageHasAKeyPerRole(t *testing.T) {
 		dev.Tap.URL != "https://example.awsapps.com/start/#/console?account_id=111111111111&role_name=FullAccess" {
 		t.Fatalf("a role: account name, role words, the console in that role: %+v %+v", dev.Face, dev.Tap)
 	}
-	if strings.Join(prod.Face.Lines, "/") != "PROD/INFRA READ-WRITE" || !prod.Face.Dim || prod.Face.State != "NO ACCESS NOW" {
+	if strings.Join(prod.Face.Lines, "/") != "PROD/OPS READ-WRITE" || !prod.Face.Dim || prod.Face.State != "NO ACCESS NOW" {
 		t.Fatalf("a role AWS refuses now is grey, says so, and still names its account and role: %+v", prod.Face)
 	}
 	x.Snap.SSO = t0.Add(-time.Minute)
@@ -67,8 +67,8 @@ func TestAWSPageHasAKeyPerRole(t *testing.T) {
 
 func TestRoleWords(t *testing.T) {
 	for in, want := range map[string]string{
-		"FullAccess": "FULL ACCESS", "Infra_Read_Write_Prod": "INFRA READ-WRITE", "AdministratorAccess": "ADMINISTRATOR ACCESS",
-		"Infra_Read_General": "INFRA READ GENERAL", "developer-role": "DEVELOPER ROLE",
+		"FullAccess": "FULL ACCESS", "Ops_Read_Write_Prod": "OPS READ-WRITE", "AdministratorAccess": "ADMINISTRATOR ACCESS",
+		"Ops_Read_General": "OPS READ GENERAL", "developer-role": "DEVELOPER ROLE",
 	} {
 		if got := roleWords(in, []string{"prod"}); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)

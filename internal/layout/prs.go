@@ -525,10 +525,10 @@ func commandsPage(in Input) [N]Key {
 	}
 	items := make([]Key, 0, len(cs))
 	for _, c := range cs {
-		verb := map[string]string{"approve": "APPROVE", "deploy": "RUN", "release": "RELEASE", "script": "RUN"}[c.g.Offer.Kind]
+		verb := firstNonEmpty(c.g.Offer.Verb, "RUN") // MERGE, APPLY, APPROVE, RUN, RELEASE, SIGN IN
 		f := face.Key{Kind: face.Tile, Icon: "copy", Name: verb + " " + strings.ToUpper(commandObject(c.g)), State: strings.ToUpper(names[c.s.ID]), Lane: face.Decide, Mark: face.MarkOut}
-		if !render.Fits(f.State, 19) {
-			f.State = "FROM A CHAT"
+		if !render.Fits(f.State, 19) { // its first words, so three chats' commands still say whose they are
+			f.State = firstNonEmpty(leadingWords(f.State, 19), "FROM A CHAT")
 		}
 		k := Key{Face: f, Ident: "cmd:" + c.s.ID + ":" + c.g.Gate.Cmd}
 		if c.s.Tty != "" {
@@ -545,12 +545,20 @@ func commandsPage(in Input) [N]Key {
 	return listPage(in, "COMMANDS", "TAP: COPY, GO TO CHAT", items, nil)
 }
 
-// commandObject is what a command acts on, in a word or two: the PR it approves, the workflow it runs, the release
-// it creates, the script it runs.
+// commandObject is what a command acts on, in a word or two: the PR it merges or approves, the plan it applies, the
+// workflow it runs, the release it creates, the script it runs, or for any other command its first words.
 func commandObject(g live.GateSnap) string {
 	o := g.Offer
 	ref := strings.TrimSpace(o.Ref)
 	switch {
+	case o.Kind == "merge" && ref != "": // named as on MY PRS: "PHP SDK #10"
+		return strings.TrimSpace(ShortRepo(firstNonEmpty(g.Gate.Repo, o.Repo)) + " #" + ref)
+	case o.Kind == "apply":
+		return firstNonEmpty(planWhere(g.Gate), "PLAN")
+	case o.Kind == "sso": // the profile names an account and a role, too long for a key; the chat has the rest
+		return "AWS"
+	case o.Kind == "command":
+		return commandWords(g.Gate.Cmd)
 	case o.Kind == "approve" && ref != "": // only gh pr review reads as an approval: say it is a PR ("#77 of what?")
 		return strings.TrimSpace(ShortRepo(o.Repo) + " PR #" + ref)
 	case ref != "":
@@ -565,6 +573,114 @@ func commandObject(g live.GateSnap) string {
 		return f[0] + " " + f[1]
 	}
 	return firstNonEmpty(g.Gate.Cmd, "command")
+}
+
+// leadingWords is as many of s's first words as fit one line at px, or "" when not even the first does.
+func leadingWords(s string, px float64) string {
+	words := strings.Fields(s)
+	for n := len(words); n > 0; n-- {
+		if t := strings.Join(words[:n], " "); render.Fits(t, px) {
+			return t
+		}
+	}
+	return ""
+}
+
+// runsAFile are the programs whose first argument is the thing they run: a key names the script, not "BASH".
+var runsAFile = map[string]bool{"bash": true, "sh": true, "zsh": true, "fish": true, "python": true, "python3": true,
+	"node": true, "ruby": true, "perl": true, "deno": true, "bun": true, "tsx": true}
+
+// shellWords start a shell construct, not a program: a loop or a test has no name short enough for a key.
+var shellWords = map[string]bool{"for": true, "while": true, "until": true, "if": true, "case": true, "{": true, "[": true, "[[": true}
+
+// commandWords names a command a chat left, in a few words for its key: the script a shell or language runs
+// ("PUBLISH PR GUIDES"), the file that open opens ("OPEN GALLERY"), or the program and its first plain words, up to
+// 16 letters ("NPM LOGIN", "GH RUN RERUN"). COMMAND when nothing short says it (a shell loop). The key's tap copies
+// the whole command, so the name only has to tell one command from another.
+func commandWords(cmd string) string {
+	f := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(cmd), "("), ")"))
+	if len(f) >= 3 && f[0] == "cd" && (f[2] == "&&" || f[2] == ";") { // cd somewhere && the command
+		f = f[3:]
+	}
+	for len(f) > 0 && isAssignment(f[0]) { // NAME=value before the program
+		f = f[1:]
+	}
+	if len(f) == 0 || shellWords[f[0]] {
+		return "COMMAND"
+	}
+	prog := f[0]
+	if isFileArg(prog) {
+		return fileWords(prog)
+	}
+	name := lastSeg(prog)
+	if runsAFile[name] || name == "open" {
+		for _, a := range f[1:] {
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			if isFileArg(a) {
+				if name == "open" {
+					return "OPEN " + fileWords(a)
+				}
+				return fileWords(a)
+			}
+			break
+		}
+	}
+	out := strings.ToUpper(name)
+	for i, a := range f[1:] {
+		w := strings.ToUpper(strings.ReplaceAll(a, "-", " "))
+		if i == 2 || !plainWord(a) || len(out)+1+len(w) > 16 {
+			break
+		}
+		out += " " + w
+	}
+	return out
+}
+
+// isAssignment says whether a word sets a variable for the command: NAME=value.
+func isAssignment(w string) bool {
+	name, _, ok := strings.Cut(w, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for i, c := range name {
+		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || i > 0 && c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// isFileArg says whether a word names a file: a path, or a name with an extension (deploy.sh).
+func isFileArg(w string) bool {
+	if strings.ContainsRune(w, '/') || strings.HasPrefix(w, "~") || strings.HasPrefix(w, ".") {
+		return true
+	}
+	_, ext, ok := strings.Cut(w, ".")
+	return ok && ext != "" && plainWord(ext)
+}
+
+// fileWords is a file's name as words, without its folder or extension: "publish_pr_guides.sh" is PUBLISH PR GUIDES.
+func fileWords(p string) string {
+	b := lastSeg(p)
+	if i := strings.LastIndex(b, "."); i > 0 {
+		b = b[:i]
+	}
+	return strings.ToUpper(strings.Join(strings.Fields(strings.NewReplacer("-", " ", "_", " ", ".", " ").Replace(b)), " "))
+}
+
+// plainWord says whether a word is a plain subcommand: lower-case letters, digits and hyphens, starting with a letter.
+func plainWord(w string) bool {
+	if w == "" || w[0] < 'a' || w[0] > 'z' {
+		return false
+	}
+	for _, c := range w {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // NotDone words a hold whose merge or apply did not go ahead: NOT MERGED or NOT APPLIED, with the reason to go under

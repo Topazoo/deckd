@@ -643,30 +643,106 @@ var offerKinds = []struct {
 	{"script", "RUN", regexp.MustCompile(`\bbash\s+(\S+\.sh)\b.*--(apply|merge|release|publish|run)\b`)},
 }
 
-// OffersIn finds the "! " command lines in a reply.
+// OffersIn finds the commands a reply leaves you to run: lines that start with "! " (in a code block or not), and
+// "`! command`" anywhere in a line, in a bullet or a sentence. A command none of offerKinds matches is kept as a
+// plain "command": the deck never runs it, only copies it into its chat. Each command is listed once.
 func OffersIn(text string) []Offer {
 	var out []Offer
-	for _, raw := range strings.Split(text, "\n") {
-		l := strings.Trim(strings.TrimSpace(raw), "`")
-		if !strings.HasPrefix(l, "! ") {
+	seen := map[string]bool{}
+	add := func(cmd string) {
+		cmd = strings.TrimSpace(cmd)
+		key := strings.Join(strings.Fields(cmd), " ")
+		if !isCommand(cmd) || seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, offerOf(cmd))
+	}
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		l := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(l, "! ") {
+			// A whole line: a command split with backslashes goes on to the next lines.
+			cmd := l[2:]
+			for strings.HasSuffix(cmd, `\`) && i+1 < len(lines) {
+				i++
+				cmd = strings.TrimSpace(strings.TrimSuffix(cmd, `\`)) + " " + strings.TrimSpace(lines[i])
+			}
+			add(cmd)
 			continue
 		}
-		cmd := strings.TrimSpace(l[2:])
-		for _, k := range offerKinds {
-			if m := k.rx.FindStringSubmatch(cmd); m != nil {
-				o := Offer{Kind: k.kind, Verb: k.verb, Cmd: cmd}
-				if len(m) > 1 {
-					o.Ref = m[1]
-				}
-				if len(m) > 2 {
-					o.Repo = m[2]
-				}
-				if len(m) > 3 {
-					o.Extra = m[3]
-				}
-				out = append(out, o)
+		for _, span := range codeSpans(l) {
+			if strings.HasPrefix(span, "! ") {
+				add(span[2:])
+			}
+		}
+	}
+	return out
+}
+
+// isCommand says whether the words after "! " start like a command (a program, a path, a variable or a subshell),
+// not a warning in bold or a bare "!".
+func isCommand(cmd string) bool {
+	if cmd == "" {
+		return false
+	}
+	c := cmd[0]
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || strings.IndexByte("~/.(", c) >= 0
+}
+
+// offerOf names a command by the first of offerKinds it matches, or as a plain command.
+func offerOf(cmd string) Offer {
+	for _, k := range offerKinds {
+		if m := k.rx.FindStringSubmatch(cmd); m != nil {
+			o := Offer{Kind: k.kind, Verb: k.verb, Cmd: cmd}
+			if len(m) > 1 {
+				o.Ref = m[1]
+			}
+			if len(m) > 2 {
+				o.Repo = m[2]
+			}
+			if len(m) > 3 {
+				o.Extra = m[3]
+			}
+			return o
+		}
+	}
+	return Offer{Kind: "command", Verb: "RUN", Cmd: cmd}
+}
+
+// codeSpans gives the text inside each code span of a line, by Markdown's rule: a run of backticks opens a span that
+// the next run of the same length closes; a run with no match is plain text.
+func codeSpans(line string) []string {
+	var out []string
+	run := func(i int) int { // the end of the run of backticks that starts at i
+		j := i
+		for j < len(line) && line[j] == '`' {
+			j++
+		}
+		return j
+	}
+	for i := 0; i < len(line); {
+		if line[i] != '`' {
+			i++
+			continue
+		}
+		open := run(i)
+		n, closed := open-i, false
+		for k := open; k < len(line); {
+			if line[k] != '`' {
+				k++
+				continue
+			}
+			end := run(k)
+			if end-k == n {
+				out = append(out, strings.TrimSpace(line[open:k]))
+				i, closed = end, true
 				break
 			}
+			k = end
+		}
+		if !closed {
+			i = open
 		}
 	}
 	return out
