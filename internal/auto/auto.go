@@ -3,7 +3,8 @@
 // It approves a pull request only when all of these hold: it is open and ready (not a draft); the colleague named
 // in the settings opened it, in one of the organisations named there; nobody's approval makes it approved already;
 // you have not approved its latest commit; and the review bot's latest verdict comment says "approve" and was
-// posted after that commit. Anything it cannot read, or reads as something else, means no.
+// posted after that commit was pushed (the repository's activity log says when; a commit's own date can be older).
+// Anything it cannot read, or reads as something else, means no.
 //
 // Each approval is pinned to the commit that was checked (the review API's commit_id), the head is read again just
 // before, and the approval is read back from GitHub's answer. Every approval is logged before and after it runs. It
@@ -40,7 +41,7 @@ const (
 	Approve  Status = "approve"  // it approves this one while on
 	Mine     Status = "mine"     // you approved its latest commit
 	Approved Status = "approved" // approved already, by someone
-	Waiting  Status = "waiting"  // no bot verdict since the latest commit
+	Waiting  Status = "waiting"  // no bot verdict since the latest push
 	Comment  Status = "comment"  // the bot's latest verdict is a comment
 	Changes  Status = "changes"  // the bot asks for changes
 	Unknown  Status = "unknown"  // something could not be read; never approved
@@ -259,8 +260,9 @@ var (
 )
 
 const query = `query($q: String!) { viewer { login } search(query: $q, type: ISSUE, first: 30) { nodes { ... on PullRequest {
-  number title url state isDraft reviewDecision headRefOid
+  number title url state isDraft reviewDecision headRefOid headRefName
   repository { nameWithOwner owner { login } }
+  headRepository { nameWithOwner }
   author { login }
   commits(last: 1) { nodes { commit { oid committedDate } } }
   reviews(last: 30) { nodes { author { login } state submittedAt commit { oid } } }
@@ -278,7 +280,11 @@ type rawPR struct {
 	IsDraft        bool   `json:"isDraft"`
 	ReviewDecision string `json:"reviewDecision"`
 	HeadRefOid     string `json:"headRefOid"`
-	Repository     struct {
+	HeadRefName    string `json:"headRefName"`
+	HeadRepository *struct {
+		NameWithOwner string `json:"nameWithOwner"`
+	} `json:"headRepository"`
+	Repository struct {
 		NameWithOwner string `json:"nameWithOwner"`
 		Owner         login  `json:"owner"`
 	} `json:"repository"`
@@ -347,8 +353,12 @@ func (w *Watcher) read(ctx context.Context) ([]PR, error) {
 		if p.Number == 0 || !w.theirs(p) {
 			continue
 		}
+		status, verdictAt := w.classify(p, viewer)
+		if status == Approve {
+			status = w.pushedBefore(ctx, p, verdictAt)
+		}
 		prs = append(prs, PR{Key: p.Repository.NameWithOwner + "#" + strconv.Itoa(p.Number), Repo: p.Repository.NameWithOwner,
-			Number: p.Number, Title: p.Title, URL: p.URL, Head: p.HeadRefOid, Status: w.classify(p, viewer)})
+			Number: p.Number, Title: p.Title, URL: p.URL, Head: p.HeadRefOid, Status: status})
 	}
 	sort.SliceStable(prs, func(i, j int) bool { return rank(prs[i].Status) < rank(prs[j].Status) })
 	return prs, nil
@@ -372,22 +382,24 @@ func (w *Watcher) theirs(p rawPR) bool {
 	return false
 }
 
-func (w *Watcher) classify(p rawPR, viewer string) Status {
+// classify says what auto-approve makes of a pull request from the search, and when the verdict it read was posted.
+// A commit's date says when it was made, not pushed: pushedBefore checks the push for the ones this approves.
+func (w *Watcher) classify(p rawPR, viewer string) (Status, time.Time) {
 	head := p.HeadRefOid
 	if !sha.MatchString(head) || len(p.Commits.Nodes) != 1 || p.Commits.Nodes[0].Commit.Oid != head {
-		return Unknown
+		return Unknown, time.Time{}
 	}
 	for _, r := range p.Reviews.Nodes {
 		if r.Author != nil && strings.EqualFold(r.Author.Login, viewer) && r.State == "APPROVED" && r.Commit != nil && r.Commit.Oid == head {
-			return Mine
+			return Mine, time.Time{}
 		}
 	}
 	if p.ReviewDecision == "APPROVED" {
-		return Approved
+		return Approved, time.Time{}
 	}
 	committed, err := time.Parse(time.RFC3339, p.Commits.Nodes[0].Commit.CommittedDate)
 	if err != nil {
-		return Unknown
+		return Unknown, time.Time{}
 	}
 	var verdict string
 	var at time.Time
@@ -404,15 +416,46 @@ func (w *Watcher) classify(p rawPR, viewer string) Status {
 	}
 	switch {
 	case verdict == "" || !at.After(committed):
-		return Waiting
+		return Waiting, at
 	case verdict == "approve":
-		return Approve
+		return Approve, at
 	case verdict == "request changes":
-		return Changes
+		return Changes, at
 	case verdict == "comment":
-		return Comment
+		return Comment, at
 	}
-	return Unknown
+	return Unknown, at
+}
+
+var branchName = regexp.MustCompile(`^[^\x00-\x20\x7f~^:?*\[\\]{1,250}$`)
+
+// pushedBefore checks that the head was pushed before the verdict was posted, from the repository's activity log:
+// the newest update to the pull request's branch must be the one that made it the head. Approve if so; Waiting if the
+// push came after the verdict; Unknown if the branch is in another repository or the log cannot be read or disagrees.
+func (w *Watcher) pushedBefore(ctx context.Context, p rawPR, verdictAt time.Time) Status {
+	repo := p.Repository.NameWithOwner
+	if p.HeadRepository == nil || p.HeadRepository.NameWithOwner != repo || !branchName.MatchString(p.HeadRefName) {
+		return Unknown
+	}
+	out, err := w.run(ctx, w.gh, "api", "-X", "GET", "repos/"+repo+"/activity", "-f", "ref=refs/heads/"+p.HeadRefName, "-f", "per_page=1")
+	if err != nil {
+		return Unknown
+	}
+	var log []struct {
+		After     string `json:"after"`
+		Timestamp string `json:"timestamp"`
+	}
+	if json.Unmarshal(out, &log) != nil || len(log) != 1 || log[0].After != p.HeadRefOid {
+		return Unknown
+	}
+	pushed, err := time.Parse(time.RFC3339, log[0].Timestamp)
+	if err != nil {
+		return Unknown
+	}
+	if !verdictAt.After(pushed) {
+		return Waiting
+	}
+	return Approve
 }
 
 // Verdict reads a review bot's verdict comment: the words after marker on the first line that has it (within the

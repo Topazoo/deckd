@@ -23,11 +23,15 @@ const (
 
 var cfg = config.AutoApprove{Name: "SAM", Author: "sam-dev", Owners: []string{"acme"}, Bot: "sam-dev", Marker: "acme-bot review", Hours: 5}
 
-// fake is gh: the search answers from prs; a head read answers from heads; an approval answers approved.
+// fake is gh: the search answers from prs; a head read answers from heads; the activity log answers from pushes
+// (default: the head, pushed ten seconds after its commit); an approval answers approved.
 type fake struct {
 	prs     []map[string]any
-	heads   map[string]string // "acme/api#1" -> "sha open false"
-	refuse  bool              // the approval call fails
+	heads   map[string]string    // "acme/api#1" -> "sha open false"
+	pushes  map[string]time.Time // "acme/api#1" -> when its head was pushed
+	logHead map[string]string    // "acme/api#1" -> the head the activity log names, if not the PR's
+	refuse  bool                 // the approval call fails
+	noLog   bool                 // the activity call fails
 	ran     [][]string
 	failAll bool
 }
@@ -41,7 +45,29 @@ func (f *fake) run(_ context.Context, name string, args ...string) ([]byte, erro
 	case args[0] == "api" && args[1] == "graphql":
 		b, _ := json.Marshal(map[string]any{"data": map[string]any{"viewer": map[string]any{"login": "me"}, "search": map[string]any{"nodes": f.prs}}})
 		return b, nil
-	case args[0] == "api" && args[1] == "-X":
+	case args[0] == "api" && args[1] == "-X" && args[2] == "GET" && strings.HasSuffix(args[3], "/activity"):
+		if f.noLog {
+			return nil, errors.New("exit status 1: HTTP 403")
+		}
+		repo := strings.TrimSuffix(strings.TrimPrefix(args[3], "repos/"), "/activity")
+		n := strings.TrimPrefix(args[5], "ref=refs/heads/sam/")
+		key := repo + "#" + n
+		for _, p := range f.prs {
+			if p["repository"].(map[string]any)["nameWithOwner"] == repo && strconv.Itoa(p["number"].(int)) == n {
+				head := p["headRefOid"].(string)
+				if h, ok := f.logHead[key]; ok {
+					head = h
+				}
+				at := t0.Add(-time.Hour + 10*time.Second)
+				if t, ok := f.pushes[key]; ok {
+					at = t
+				}
+				b, _ := json.Marshal([]map[string]any{{"after": head, "timestamp": at.Format(time.RFC3339), "activity_type": "push"}})
+				return b, nil
+			}
+		}
+		return []byte("[]"), nil
+	case args[0] == "api" && args[1] == "-X" && args[2] == "POST":
 		if f.refuse {
 			return []byte(`{"message":"Can not approve your own pull request"}`), errors.New("exit status 1")
 		}
@@ -62,7 +88,7 @@ func (f *fake) run(_ context.Context, name string, args ...string) ([]byte, erro
 func (f *fake) approvals() [][]string {
 	var out [][]string
 	for _, r := range f.ran {
-		if len(r) > 2 && r[2] == "-X" {
+		if len(r) > 3 && r[2] == "-X" && r[3] == "POST" {
 			out = append(out, r)
 		}
 	}
@@ -75,12 +101,13 @@ func pr(repo string, n int, head string, verdict string, verdictAt time.Duration
 	owner, _, _ := strings.Cut(repo, "/")
 	p := map[string]any{
 		"number": n, "title": "a change", "url": "https://github.com/" + repo + "/pull/1", "state": "OPEN", "isDraft": false,
-		"reviewDecision": "REVIEW_REQUIRED", "headRefOid": head,
-		"repository": map[string]any{"nameWithOwner": repo, "owner": map[string]any{"login": owner}},
-		"author":     map[string]any{"login": "sam-dev"},
-		"commits":    map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": head, "committedDate": committed.Format(time.RFC3339)}}}},
-		"reviews":    map[string]any{"nodes": []any{}},
-		"comments":   map[string]any{"nodes": []any{}},
+		"reviewDecision": "REVIEW_REQUIRED", "headRefOid": head, "headRefName": "sam/" + strconv.Itoa(n),
+		"repository":     map[string]any{"nameWithOwner": repo, "owner": map[string]any{"login": owner}},
+		"headRepository": map[string]any{"nameWithOwner": repo},
+		"author":         map[string]any{"login": "sam-dev"},
+		"commits":        map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": head, "committedDate": committed.Format(time.RFC3339)}}}},
+		"reviews":        map[string]any{"nodes": []any{}},
+		"comments":       map[string]any{"nodes": []any{}},
 	}
 	if verdict != "" {
 		body := "## 🤖 acme-bot review — " + verdict + "\n<sub>first pass</sub>\n\n**Summary:** fine."
@@ -113,7 +140,7 @@ func TestOffItOnlyReads(t *testing.T) {
 		t.Fatalf("off: %+v, approvals %v", st, f.approvals())
 	}
 	for _, r := range f.ran {
-		if len(r) > 2 && r[2] == "-X" {
+		if len(r) > 3 && r[3] == "POST" {
 			t.Fatalf("wrote while off: %v", r)
 		}
 	}
@@ -280,5 +307,33 @@ func TestVerdict(t *testing.T) {
 	long := strings.Repeat("x", 400) + "acme-bot review — ✅ Approve"
 	if _, ok := Verdict(long, "acme-bot review"); ok {
 		t.Error("a marker deep in the body read as a verdict")
+	}
+}
+
+// A commit's date is when it was made: a verdict posted between the commit and its push is about an older head.
+func TestTheVerdictMustFollowThePush(t *testing.T) {
+	committed := t0.Add(-time.Hour)
+	fork := pr("acme/api", 4, headA, "✅ Approve", time.Minute, func(p map[string]any) {
+		p["headRepository"] = map[string]any{"nameWithOwner": "someone/api"}
+	})
+	f := &fake{prs: []map[string]any{
+		pr("acme/api", 1, headA, "✅ Approve", time.Minute), // pushed 10s after the commit, verdict a minute after
+		pr("acme/api", 2, headA, "✅ Approve", time.Minute), // pushed after the verdict
+		pr("acme/api", 3, headA, "✅ Approve", time.Minute), // the log's newest push is another head
+		fork,
+	}, pushes: map[string]time.Time{"acme/api#2": committed.Add(2 * time.Minute)}, logHead: map[string]string{"acme/api#3": headB}}
+	w, _ := newWatcher(t, f)
+	w.Check(context.Background())
+	want := map[string]Status{"acme/api#1": Approve, "acme/api#2": Waiting, "acme/api#3": Unknown, "acme/api#4": Unknown}
+	for _, p := range w.State().PRs {
+		if want[p.Key] != p.Status {
+			t.Errorf("%s: %s, want %s", p.Key, p.Status, want[p.Key])
+		}
+	}
+	f2 := &fake{prs: []map[string]any{pr("acme/api", 1, headA, "✅ Approve", time.Minute)}, noLog: true}
+	w2, _ := newWatcher(t, f2)
+	w2.Check(context.Background())
+	if st := w2.State(); st.PRs[0].Status != Unknown {
+		t.Fatalf("an unreadable activity log: %s", st.PRs[0].Status)
 	}
 }

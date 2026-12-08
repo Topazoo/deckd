@@ -60,3 +60,16 @@ func TestAutoApprovePage(t *testing.T) {
 		}
 	}
 }
+
+// A place the home grid leaves out is on MORE, so a grid can never put a page out of reach.
+func TestMoreHasWhatHomeLeavesOut(t *testing.T) {
+	x := inp(t, snapOf(), NewMemory())
+	x.View = View{Name: "more"}
+	found := map[string]bool{}
+	for _, k := range Layout(x) {
+		found[k.Ident] = true
+	}
+	if !found["artifacts"] || found["docs"] {
+		t.Fatalf("the default home has no artifacts key, so MORE has one; docs is on home: %v", found)
+	}
+}

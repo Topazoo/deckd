@@ -188,6 +188,7 @@ func morePage(in Input) [N]Key {
 	if k, ok := autoKey(in); ok {
 		items = append(items, k)
 	}
+	items = append(items, offHome(in)...)
 	for _, a := range in.Cfg.Apps {
 		if a == "1Password" {
 			continue // its key is the signing prompt on a chat
@@ -210,4 +211,33 @@ func morePage(in Input) [N]Key {
 		}
 	}
 	return listPage(in, "MORE", "", items, nil)
+}
+
+// offHomeOrder is the order MORE lists the place keys a grid leaves off home, so nothing is out of reach.
+var offHomeOrder = []string{"artifacts", "docs", "sites", "slack", "browser", "aws", "prs", "plans", "commands", "usage", "allchats", "newchat"}
+
+// offHome is a key for each place the home grid leaves out.
+func offHome(in Input) []Key {
+	on := map[string]bool{}
+	for _, row := range gridOf(in) {
+		for _, name := range row {
+			on[name] = true
+		}
+	}
+	var out []Key
+	for _, name := range offHomeOrder {
+		if on[name] {
+			continue
+		}
+		t, ok := tile(name)
+		if !ok {
+			continue
+		}
+		for _, k := range t.Keys(in, 1) {
+			if k.Face.Name != "" {
+				out = append(out, k)
+			}
+		}
+	}
+	return out
 }
