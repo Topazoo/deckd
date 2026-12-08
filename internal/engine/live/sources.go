@@ -250,8 +250,12 @@ func typedTty(ttys []string) string {
 
 func (h *Hub) focusLoop(ctx context.Context, send func(func(*Hub)), kick <-chan struct{}) {
 	var lastApp, lastTyped string
-	var tabAt time.Time
+	var tabAt, readAt time.Time
 	every(ctx, focusEvery, kick, func(kicked bool) {
+		if !kicked && h.quiet() && time.Since(readAt) < QuietEvery {
+			return // nobody can see the deck: once a minute, or when asked
+		}
+		readAt = time.Now()
 		app, err := frontApp(ctx, h.cfg.Run)
 		if err != nil {
 			send(func(h *Hub) { h.mark("focus", false, err) })
@@ -393,6 +397,7 @@ func (h *Hub) prKeys() (keys, gateKeys []string) {
 type githubPlan struct {
 	lastAll, lastGate time.Time
 	asked             map[string]bool // the keys read, or tried, among the last ones named
+	quiet             bool            // nobody can see the deck: gates' PRs wait for the read of all, each minute
 }
 
 // kick makes the next pass read every PR.
@@ -417,7 +422,7 @@ func (p *githubPlan) next(now time.Time, keys, gateKeys []string, merged func(st
 			}
 		}
 		p.lastAll, p.lastGate = now, now
-	case len(gateKeys) > 0 && now.Sub(p.lastGate) >= githubGateEvery:
+	case len(gateKeys) > 0 && !p.quiet && now.Sub(p.lastGate) >= githubGateEvery:
 		for _, k := range gateKeys {
 			add(k)
 		}
@@ -449,6 +454,7 @@ func (h *Hub) githubLoop(ctx context.Context, send func(func(*Hub)), kick <-chan
 			}
 		}
 		h.mu.Unlock()
+		plan.quiet = h.quiet()
 		if want := plan.next(time.Now(), keys, gateKeys, func(k string) bool { return merged[k] }); len(want) > 0 {
 			prs, err := github.Fetch(ctx, h.cfg.Run, want, h.cfg.Now())
 			if msg := errText(err); msg != lastErr {

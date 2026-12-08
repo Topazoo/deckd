@@ -74,6 +74,8 @@ type Poller struct {
 	signInSeen time.Time        // the end time Poll last saw (under mu)
 
 	only map[string]bool // when set, the only reads that run (see Only)
+
+	quiet func() bool // whether nobody can see the deck (see SetQuiet); nil: never
 }
 
 // Cadences. Reads are cheap (one lsappinfo, pgrep or osascript each), but a call's controls must feel immediate.
@@ -84,7 +86,11 @@ const (
 	callEvery      = 3 * time.Second
 	refusedEvery   = time.Minute // a read macOS or the app refused: ask again this often
 	awsEvery       = 10 * time.Minute
+	quietEvery     = time.Minute // while nobody can see the deck (SetQuiet): the most often a read runs
 )
+
+// scripted are the reads that run AppleScript: none runs while nobody can see the deck (SetQuiet).
+var scripted = map[string]bool{"browser": true, "call": true, "mic": true}
 
 // New makes a poller. front may be nil.
 func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poller {
@@ -110,6 +116,14 @@ type CallSource interface {
 
 // SetCalls gives the poller a call source. Call it before Run.
 func (p *Poller) SetCalls(c CallSource) { p.calls = c }
+
+// SetQuiet tells the poller when nobody can see the deck: the screen is locked, or no deckd key shows. Reads then run
+// at most once a minute and AppleScript not at all (the browser's tabs, the Mac's mic, a call's menu): the reads
+// started thousands of programs an hour, locked or not (audit 2026-12-08, lifecycle 10). Refresh brings them back at
+// once. Call it before Run.
+func (p *Poller) SetQuiet(quiet func() bool) { p.quiet = quiet }
+
+func (p *Poller) quietNow() bool { return p.quiet != nil && p.quiet() }
 
 // SetSignIn gives the poller the AWS sign-in's end time, as the hub reads it from the SSO token cache. When it moves
 // later while a role reads SIGNED OUT or CAN'T CHECK, the roles are read again at once, so after a sign-in (from the
@@ -247,10 +261,12 @@ func (p *Poller) ask(name string) {
 func (p *Poller) Poll(ctx context.Context) {
 	p.followSignIn()
 	now := p.now()
+	quiet := p.quietNow()
 	for _, r := range p.reads() {
 		p.mu.Lock()
 		switch {
 		case p.only != nil && !p.only[r.name]:
+		case quiet && scripted[r.name]: // waits for the deck to be seen; a Refresh then runs it at once
 		case !p.cfg.ToolOn(readTool[r.name]) && readTool[r.name] != "": // a tool that is off is never read
 		case p.busy[r.name]:
 		case !now.Add(tickSlack).Before(p.next[r.name]):
@@ -279,6 +295,9 @@ func (p *Poller) runRead(ctx context.Context, r read, began time.Time) {
 		}
 		changed, next := false, refusedEvery // a read that panics is tried again after a while
 		safe.Do("apps "+r.name, func() { changed, next = r.run(ctx, began) })
+		if next < quietEvery && p.quietNow() {
+			next = quietEvery
+		}
 		if changed && p.kick != nil {
 			p.kick()
 		}

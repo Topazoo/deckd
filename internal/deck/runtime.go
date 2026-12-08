@@ -66,6 +66,11 @@ type Config struct {
 	Sent     func(i int, png []byte)                 // after key i's picture went to the app (deckd mirrors it to a file)
 	Plugin   string                                  // the id the app started the plugin with (-pluginUUID): switchToProfile's context
 	Profile  string                                  // the profile the plugin's manifest bundles (bundle.ProfileName); "": never ask for it
+
+	// Quiet is told when nobody can see the deck (the screen is locked, or no deckd key shows: another profile, or
+	// the device asleep or unplugged), with why, and when it is seen again (why ""). deckd's reads slow down in
+	// between. Called outside the runtime's lock; nil: not told.
+	Quiet func(quiet bool, why string)
 }
 
 // ProfileWait is how long after a device connects the deck waits for one of its keys before it asks for its profile.
@@ -193,6 +198,7 @@ type Runtime struct {
 	lastPress time.Time
 	away      bool
 	locked    bool
+	quiet     bool // as last told to cfg.Quiet: the screen is locked or no deckd key shows (tellQuiet)
 	idleAt    time.Time
 	started   time.Time
 	startSaid bool               // the line 30 s after start, when no device was named, is written
@@ -226,6 +232,7 @@ func New(cfg Config) *Runtime {
 		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64),
 		devices: map[string]*device{}, shownOn: map[string]bool{}, askedOn: map[string]bool{}}
 	r.view = layout.View{Name: "home", Entered: cfg.Now()}
+	r.quiet = true // no key shows until the app says one does
 	r.started = cfg.Now()
 	r.lastPress = cfg.Now()
 	return r
@@ -293,7 +300,28 @@ func (r *Runtime) checkIdle() {
 	}
 	r.locked = locked
 	r.mu.Unlock()
+	r.tellQuiet()
 	r.Kick()
+}
+
+// tellQuiet tells cfg.Quiet when nobody can see the deck any more, or can again: the screen is locked, or no deckd key
+// shows. Each change is told once.
+func (r *Runtime) tellQuiet() {
+	r.mu.Lock()
+	quiet, why := r.locked, "the screen is locked"
+	if !quiet && len(r.ctxAt) == 0 {
+		quiet, why = true, "no deckd key shows"
+	}
+	if !quiet {
+		why = ""
+	}
+	tell := r.cfg.Quiet
+	changed := quiet != r.quiet
+	r.quiet = quiet
+	r.mu.Unlock()
+	if changed && tell != nil {
+		tell(quiet, why)
+	}
 }
 
 // awayNow: the screen is locked, or nobody touched keyboard, mouse or deck for AwayAfter, outside a call (inCall).
@@ -358,6 +386,7 @@ func (r *Runtime) Handle(ev Event) {
 		if first {
 			r.cfg.Log("keys: the device shows deckd's profile")
 		}
+		r.tellQuiet()
 		r.Kick()
 	case "willDisappear":
 		r.mu.Lock()
@@ -374,6 +403,7 @@ func (r *Runtime) Handle(ev Event) {
 		if gone {
 			r.cfg.Log("keys: none shown; the device left deckd's profile, or slept")
 		}
+		r.tellQuiet()
 	case "keyDown":
 		r.keyDown(ev.Context)
 	case "keyUp":

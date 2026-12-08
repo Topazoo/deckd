@@ -258,7 +258,9 @@ func previewCmd(args []string) int {
 			r.Kick()
 		}
 	}
-	hub, err := live.New(live.Config{Log: logf, OnChange: kick, SSOCheck: ssoCheck(cfg)})
+	var quiet atomic.Bool // nobody can see the deck: no key shows yet (deck.Config.Quiet)
+	quiet.Store(true)
+	hub, err := live.New(live.Config{Log: logf, OnChange: kick, SSOCheck: ssoCheck(cfg), Quiet: quiet.Load})
 	if err != nil {
 		logf("hub: %v", err)
 		return 1
@@ -280,6 +282,7 @@ func previewCmd(args []string) int {
 	}
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
+	desk.SetQuiet(quiet.Load)
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
 	// The preview reads auto-approve but never acts on it: the deck's own process does.
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), nil, kick).ReadOnly()
@@ -290,6 +293,7 @@ func previewCmd(args []string) int {
 	scriptRunner := scripts.New(cfg, kick)
 	extSources := sources.Start(ctx, kick)
 	r := deck.New(deck.Config{
+		Quiet:    deckSeen(&quiet, logf, hub, desk),
 		Ext:      extOf(scriptRunner.Results, extSources.Values),
 		Apps:     desk.State,
 		Auto:     approver.State,
@@ -524,6 +528,22 @@ func zoneName(link string) string {
 		return n
 	}
 	return link
+}
+
+// deckSeen is the runtime's Quiet. While nobody can see the deck the reads slow down (quiet, which the hub and the
+// apps poller read), and once it is seen again the fast reads run at once (audit 2026-12-08, lifecycle 10). AWS's
+// roles and the read of every PR keep their pace either way, so they are not asked for.
+func deckSeen(quiet *atomic.Bool, logf func(string, ...any), hub, desk refresher) func(bool, string) {
+	return func(q bool, why string) {
+		quiet.Store(q)
+		if q {
+			logf("deck out of view (%s): the front app and Slack are read once a minute; the browser, mic and calls not at all", why)
+			return
+		}
+		logf("deck in view: reading the front app, GitHub and the apps at once")
+		hub.Refresh("focus", "github")
+		desk.Refresh("browser", "call", "slack", "mic")
+	}
 }
 
 // loginEvery is how often the deck asks gh for your login while it does not know it.
@@ -849,7 +869,9 @@ func plugin(args []string) int {
 	defer cancel()
 
 	var rt atomic.Pointer[deck.Runtime]
-	hub, err := live.New(live.Config{Log: logf, SSOCheck: ssoCheck(cfg), OnChange: func() {
+	var quiet atomic.Bool // nobody can see the deck: no key shows yet (deck.Config.Quiet)
+	quiet.Store(true)
+	hub, err := live.New(live.Config{Log: logf, SSOCheck: ssoCheck(cfg), Quiet: quiet.Load, OnChange: func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()
 		}
@@ -878,6 +900,7 @@ func plugin(args []string) int {
 	callsKey(calls, logf)
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
+	desk.SetQuiet(quiet.Load)
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), approvalLog(receipts), func() {
 		if r := rt.Load(); r != nil {
@@ -907,6 +930,7 @@ func plugin(args []string) int {
 		}
 	})
 	r := deck.New(deck.Config{
+		Quiet:    deckSeen(&quiet, logf, hub, desk),
 		Ext:      extOf(scriptRunner.Results, extSources.Values),
 		Apps:     desk.State,
 		Auto:     approver.State,

@@ -75,7 +75,16 @@ type Config struct {
 
 	// SSOCheck asks AWS whether the sign-in still works (see actions.CheckSSO); nil: the deck trusts the token cache.
 	SSOCheck func(ctx context.Context) (signedIn bool, err error)
+
+	// Quiet says whether nobody can see the deck (the screen is locked, or no deckd key shows). The front app is then
+	// read once a QuietEvery instead of every second, and offered gates' PRs with the rest, each minute. nil: never.
+	Quiet func() bool
 }
+
+// QuietEvery is the most often the front app is read while nobody can see the deck (Config.Quiet).
+const QuietEvery = time.Minute
+
+func (h *Hub) quiet() bool { return h.cfg.Quiet != nil && h.cfg.Quiet() }
 
 // SSOCheckEvery is the most often the hub asks AWS about the sign-in, and only while the cached token is ending.
 const SSOCheckEvery = 10 * time.Minute
