@@ -71,7 +71,7 @@ func Env() []string {
 const frag = `fragment P on PullRequest { number title url state isDraft mergeable mergeStateStatus reviewDecision
   author { login } headRefOid baseRefName updatedAt mergedAt
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state contexts(first: 50) { nodes {
-    ... on CheckRun { name conclusion status } ... on StatusContext { context state description } } } } } } }
+    ... on CheckRun { name conclusion status startedAt } ... on StatusContext { context state description } } } } } } }
   reviews(last: 20) { nodes { author { login } state submittedAt } }
   comments(last: 20) { nodes { author { login } createdAt body url } } }`
 
@@ -196,6 +196,7 @@ type rawPR struct {
 							Name        string `json:"name"`
 							Conclusion  string `json:"conclusion"`
 							Status      string `json:"status"`
+							StartedAt   string `json:"startedAt"`
 							Context     string `json:"context"`
 							State       string `json:"state"`
 							Description string `json:"description"`
@@ -256,11 +257,28 @@ func Summarize(key string, pr *rawPR, now time.Time) PR {
 		c := pr.Commits.Nodes[0].Commit
 		out.PushedAt = ts(c.CommittedDate)
 		if c.StatusCheckRollup != nil {
+			// Only the newest run of a check counts, as GitHub counts a required check: an older run cancelled by a
+			// newer one read CI FAILS after the newer one passed (14 of 242 of Peter's merges, audit 2026-12-08).
+			newest := map[string]time.Time{}
 			for _, x := range c.StatusCheckRollup.Contexts.Nodes {
-				nctx++
+				if t := ts(x.StartedAt); x.Name != "" && t.After(newest[x.Name]) {
+					newest[x.Name] = t
+				}
+			}
+			for _, x := range c.StatusCheckRollup.Contexts.Nodes {
 				if x.Context != "" {
 					astat = append(astat, atlantisStatus{Context: x.Context, State: x.State, Description: x.Description})
+					if strings.HasPrefix(x.Context, "atlantis/") {
+						// Atlantis's own statuses are not CI: the Atlantis rules read them (readAtlantis). Counted as CI,
+						// an apply done a project at a time kept the overall status pending, so every later apply and
+						// the merge read CI RUNNING; and a deck without Atlantis must not count them (note 63).
+						continue
+					}
 				}
+				if x.Name != "" && ts(x.StartedAt).Before(newest[x.Name]) {
+					continue
+				}
+				nctx++
 				name := x.Name
 				if name == "" {
 					name = x.Context
