@@ -188,6 +188,9 @@ func morePage(in Input) [N]Key {
 	if k, ok := macMicKey(in); ok {
 		items = append(items, k)
 	}
+	if k, ok := meetingsKey(in); ok {
+		items = append(items, k)
+	}
 	if k, ok := autoKey(in); ok {
 		items = append(items, k)
 	}

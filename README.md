@@ -62,6 +62,7 @@ Settings live in `~/.config/deckd/config.json`. Every field is optional. An exam
     "team": "T0ABC1234",
     "channels": [{ "name": "team-core", "id": "C0ABC1234" }]
   },
+  "calendarEmail": "you@example.com",
   "gates": ["merge", "apply"]
 }
 ```
@@ -95,6 +96,22 @@ Meet and Teams run inside a browser tab, where AppleScript cannot see their butt
 | Slack | unread badge | `lsappinfo` |
 | Zoom | mic, camera, hand, leave | the Meeting menu, through System Events |
 | Google Meet, Microsoft Teams (web) | mic, camera, hand, leave | the deckd calls browser extension, over a WebSocket on 127.0.0.1 |
+| Calendar | the next day's meetings and their Meet, Zoom or Teams links | the calendar's iCalendar feed, its address kept in the Keychain |
+
+### Calendar
+
+The deck reads your meetings from your calendar's private iCalendar address, so the calendar does not have to be in
+the Mac's Calendar app. In Google Calendar, open Settings, pick your calendar, and copy "Secret address in iCal
+format" (in Outlook: Settings, Calendar, Shared calendars, Publish a calendar, the ICS link). Then, in Terminal:
+
+```sh
+security add-generic-password -U -s "deckd calendar" -a ics -w
+```
+
+and paste the address when it asks. Set `calendarEmail` to your own address so meetings you declined stay off the
+deck. `bin/deckd doctor` reads the feed once and says how many meetings it found. MORE then has a MEETINGS key, and
+from five minutes before a meeting with a video link until ten minutes after it starts, the last key of the call row
+on the home page says JOIN; once you are in the call, the same key takes you back to it.
 
 ## Extending deckd
 

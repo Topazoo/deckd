@@ -26,6 +26,8 @@ type AutoApprove struct {
 }
 
 // githubLogin is a GitHub user or organisation name.
+var email = regexp.MustCompile(`^[^@\s]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}$`)
+
 var githubLogin = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 
 // fillAuto checks autoApprove; anything wrong turns it off and says why.

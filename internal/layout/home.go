@@ -159,13 +159,20 @@ func home(in Input) [N]Key {
 			}
 		}
 	}
-	// In a call, one row is the call's controls: muting has to be one press from home, not behind a page.
+	// In a call, one row is the call's controls: muting has to be one press from home, not behind a page. Just before
+	// a meeting with a video link, that row's last key (GO TO MEET in the call) is its JOIN key.
 	if r := callRow(in); r >= 0 && callOn(in) {
 		var keys []Key
 		safe.Do("call row", func() { keys = callKeys(in) })
 		for c := 0; c < Cols && c < len(keys); c++ {
 			k[r*Cols+c] = keys[c]
 		}
+	} else if r >= 0 {
+		safe.Do("join key", func() {
+			if j, ok := joinKey(in); ok {
+				k[r*Cols+Cols-1] = j
+			}
+		})
 	}
 	return k
 }

@@ -35,3 +35,16 @@ func TestAutoApproveSettings(t *testing.T) {
 		t.Fatalf("defaults: %+v", a)
 	}
 }
+
+func TestCalendarEmail(t *testing.T) {
+	c := Config{CalendarEmail: "sam@example.com"}
+	c.fill()
+	if c.CalendarEmail != "sam@example.com" || len(c.problems) != 0 {
+		t.Fatalf("a good address: %q %v", c.CalendarEmail, c.problems)
+	}
+	c = Config{CalendarEmail: "sam at example"}
+	c.fill()
+	if c.CalendarEmail != "" || len(c.problems) != 1 || !strings.Contains(c.problems[0], "calendarEmail") {
+		t.Fatalf("a bad address is dropped and said: %q %v", c.CalendarEmail, c.problems)
+	}
+}

@@ -1,0 +1,66 @@
+package layout
+
+import (
+	"testing"
+	"time"
+
+	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/calendar"
+	"github.com/topazoo/deckd/internal/face"
+)
+
+// Meetings: MORE's MEETINGS key and page, and the JOIN key on the call row's last key around a meeting's start.
+func TestMeetings(t *testing.T) {
+	x := inp(t, snapOf(), NewMemory())
+	start := time.Date(2026, 12, 8, 10, 0, 0, 0, time.Local)
+	x.Calendar = calendar.State{Enabled: true, At: start.Add(-time.Hour), Events: []calendar.Event{
+		{UID: "s", Title: "Standup", Start: start, End: start.Add(15 * time.Minute), Link: "https://meet.google.com/abc-defg-hij"},
+		{UID: "r", Title: "Review", Start: start.Add(2 * time.Hour), End: start.Add(3 * time.Hour)},
+	}}
+	at := func(d time.Duration) [N]Key {
+		x.Now = start.Add(d)
+		return Layout(x)
+	}
+	if k := at(-10 * time.Minute)[14]; k.Ident != "more" {
+		t.Fatalf("ten minutes before: MORE stays: %+v", k.Face)
+	}
+	k := at(-3 * time.Minute)[14]
+	if k.Face.Name != "JOIN STANDUP" || k.Face.State != "STARTS IN 3M" || k.Face.Lane != face.Turn || k.Tap == nil || k.Tap.URL != "https://meet.google.com/abc-defg-hij" {
+		t.Fatalf("three minutes before: JOIN on the call row's last key: %+v %+v", k.Face, k.Tap)
+	}
+	if k := at(5 * time.Minute)[14]; k.Face.State != "STARTED 5M AGO" {
+		t.Fatalf("five minutes in: %+v", k.Face)
+	}
+	x.Apps.MacMic = apps.MacMic{Known: true, Volume: 0}
+	if k := at(-2 * time.Minute)[14]; k.Face.Name != "JOIN STANDUP" || k.Face.State != "MAC MIC MUTED" {
+		t.Fatalf("JOIN covers MORE, so it says the Mac mic is muted: %+v", k.Face)
+	}
+	x.Apps.MacMic = apps.MacMic{}
+	if k := at(11 * time.Minute)[14]; k.Ident != "more" {
+		t.Fatalf("eleven minutes in, not joined: MORE comes back: %+v", k.Face)
+	}
+	x.Apps.Call = apps.Call{App: "meet", Joined: true, Mic: "on", Cam: "on"}
+	if k := at(time.Minute)[14]; k.Ident != "call:front" {
+		t.Fatalf("in the call: GO TO MEET in the same place: %+v", k.Face)
+	}
+	x.Apps.Call = apps.Call{}
+
+	x.View = View{Name: "more"}
+	var mk Key
+	for _, k := range at(-time.Hour) {
+		if k.Ident == "more:meetings" {
+			mk = k
+		}
+	}
+	if mk.Face.State != "NEXT 10AM" || mk.Tap == nil || mk.Tap.View != "meetings" {
+		t.Fatalf("MORE's MEETINGS key: %+v %+v", mk.Face, mk.Tap)
+	}
+	x.View = View{Name: "meetings"}
+	p := at(-30 * time.Minute)
+	if p[2].Face.Name != "STANDUP" || p[2].Face.State != "IN 30M" || p[2].Tap == nil || p[2].Tap.Kind != "url" {
+		t.Fatalf("the page: the next meeting, its link a press away: %+v %+v", p[2].Face, p[2].Tap)
+	}
+	if p[3].Face.Name != "REVIEW" || p[3].Face.State != "12PM" || p[3].Tap != nil {
+		t.Fatalf("a meeting with no link: its time, nothing to press: %+v %+v", p[3].Face, p[3].Tap)
+	}
+}

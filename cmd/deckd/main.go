@@ -15,6 +15,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -35,6 +36,7 @@ import (
 	"github.com/topazoo/deckd/internal/auto"
 	"github.com/topazoo/deckd/internal/bridge"
 	"github.com/topazoo/deckd/internal/bundle"
+	"github.com/topazoo/deckd/internal/calendar"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/deck"
 	"github.com/topazoo/deckd/internal/engine/gates"
@@ -196,13 +198,15 @@ func frame(args []string) int {
 	// Auto-approve's saved state and their pull requests, read only: the deck's own process is the one that acts.
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), nil, nil).ReadOnly()
 	go approver.Check(ctx)
+	meetings := calendar.New(calendar.KeychainFeed, cfg.CalendarEmail, nil)
+	go meetings.Check(ctx)
 	<-ctx.Done()
 	v := layout.View{Name: *view, Entered: time.Now()}
 	if name, id, ok := strings.Cut(*view, ":"); ok {
 		v = layout.View{Name: name, ID: id, Entered: time.Now()}
 	}
 	mem := layout.Load(filepath.Join(stateDir(), "spots.json"))
-	keys := layout.Layout(layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg, Auto: approver.State()})
+	keys := layout.Layout(layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg, Auto: approver.State(), Calendar: meetings.State()})
 	faces := make([]face.Key, len(keys))
 	for i, k := range keys {
 		faces[i] = k.Face
@@ -256,14 +260,16 @@ func previewCmd(args []string) int {
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
 	// The preview reads auto-approve but never acts on it: the deck's own process does.
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), nil, kick).ReadOnly()
+	meetings := calendar.New(calendar.KeychainFeed, cfg.CalendarEmail, kick)
 	env := &actions.Env{Cfg: cfg, Receipts: receipts, Hub: hub, Snap: hub.Snapshot,
 		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(), DryRun: !*live_,
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	scriptRunner := scripts.New(cfg, kick)
 	r := deck.New(deck.Config{
-		Ext:  scriptRunner.Results,
-		Apps: desk.State,
-		Auto: approver.State,
+		Ext:      scriptRunner.Results,
+		Apps:     desk.State,
+		Auto:     approver.State,
+		Calendar: meetings.State,
 		Send: func(msg any) error {
 			m, ok := msg.(map[string]any)
 			if !ok || m["event"] != "setImage" {
@@ -309,6 +315,7 @@ func previewCmd(args []string) int {
 	go hub.Run(ctx)
 	go desk.Run(ctx)
 	go approver.Run(ctx)
+	go meetings.Run(ctx)
 	go func() {
 		if err := calls.Serve(ctx, bridge.Port); err != nil {
 			logf("calls bridge: %v", err)
@@ -411,6 +418,19 @@ func doctor() int {
 	login := cfg.Login(github.GH)
 	say(login != "", "github login", orNone(login))
 	say(cfg.SSO() != "", "aws sso session", orNone(cfg.SSO()))
+	cctx, ccancel := context.WithTimeout(context.Background(), 60*time.Second)
+	b, err := calendar.KeychainFeed(cctx)
+	ccancel()
+	switch {
+	case errors.Is(err, calendar.ErrNoFeed):
+		fmt.Printf("     %-16s %s\n", "calendar", "off: no feed address in the Keychain (security add-generic-password -U -s \""+calendar.KeychainService+"\" -a "+calendar.KeychainAccount+" -w)")
+	case err != nil:
+		say(false, "calendar", err.Error())
+	default:
+		now := time.Now()
+		f, rerr := calendar.Read(b, now, now.Add(24*time.Hour), cfg.CalendarEmail)
+		say(rerr == nil, "calendar", fmt.Sprintf("%d events, %d repeating (%d with rules not read), %d in the next day%s", f.Total, f.Repeat, f.Skipped, len(f.Events), errText(rerr)))
+	}
 	say(render.FontError() == nil, "fonts", errText(render.FontError()))
 	_, err = exec.LookPath("claude")
 	say(err == nil, "claude", errText(err))
@@ -489,6 +509,11 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	})
+	meetings := calendar.New(calendar.KeychainFeed, cfg.CalendarEmail, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	})
 	env := &actions.Env{Cfg: cfg, Receipts: receipts, Hub: hub, Snap: hub.Snapshot,
 		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(),
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
@@ -502,11 +527,12 @@ func plugin(args []string) int {
 		}
 	})
 	r := deck.New(deck.Config{
-		Ext:  scriptRunner.Results,
-		Apps: desk.State,
-		Auto: approver.State,
-		Send: conn.Send,
-		Sent: mirror.Key,
+		Ext:      scriptRunner.Results,
+		Apps:     desk.State,
+		Auto:     approver.State,
+		Calendar: meetings.State,
+		Send:     conn.Send,
+		Sent:     mirror.Key,
 		Draw: func(f face.Key) ([]byte, error) {
 			b, of := render.Draw(f)
 			for _, o := range of {
@@ -534,6 +560,7 @@ func plugin(args []string) int {
 	go hub.Run(ctx)
 	go desk.Run(ctx)
 	go approver.Run(ctx)
+	go meetings.Run(ctx)
 	go func() {
 		if err := calls.Serve(ctx, bridge.Port); err != nil {
 			logf("calls bridge: %v", err)

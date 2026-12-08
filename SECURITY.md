@@ -22,6 +22,7 @@ Only the latest release is supported.
 | When your AWS sign-in runs out | `expiresAt` in `~/.aws/sso/cache`; the token itself is never kept or logged | the sign-in key |
 | Idle time and screen lock | `ioreg` | the away face, and nothing runs while the screen is locked |
 | The clipboard | only when you tap START, at most 2 KB, kept in memory | to see whether it holds a link a launcher takes |
+| Your calendar's meetings | its iCalendar feed, whose address is in the Keychain item "deckd calendar" | the MEETINGS page and the JOIN key |
 | Your settings | `~/.config/deckd/config.json` | everything that belongs to you |
 
 ## What the deck can change, and what guards it
@@ -90,7 +91,10 @@ or its folder can be written by another user or belongs to someone else. `deckd 
 
 The deck itself opens three kinds of connection, all on 127.0.0.1: its link to the Stream Deck app, the calls
 browser extension's link (port 47391), and the preview page when you run `deckd preview`. It sends nothing anywhere else: no telemetry, no update checks. GitHub and AWS are
-reached only by the `gh` and `aws` programs you already use. A test (`cmd/deckd/boundary_test.go`) fails if any
+reached only by the `gh` and `aws` programs you already use. The calendar feed is read by `curl`, https only, every
+five minutes. Its address works like a password, so it stays in the Keychain: deckd hands it to `curl` on its
+standard input, never on a command line (which other programs can read), and never writes it to the settings, the
+log or the receipts. A test (`cmd/deckd/boundary_test.go`) fails if any
 other package can reach the network, even through what it imports.
 
 The calls bridge (package `bridge`) listens on 127.0.0.1 only and takes a WebSocket only from the deckd calls
