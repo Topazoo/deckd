@@ -113,6 +113,7 @@ type Env struct {
 	// Auto approves a colleague's pull requests while on (package auto); nil: its keys do nothing.
 	Auto  *auto.Watcher
 	awake awake
+	sso   signIn
 }
 
 // Perform runs one action from a press. hold says whether it came from a completed hold.

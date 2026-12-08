@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -299,7 +300,10 @@ func runGate(ctx context.Context, e *Env, a layout.Action) Result {
 	return r
 }
 
-func awsCLI() string {
+// awsCLI is the AWS CLI's path, or "" when it is not installed. Tests replace it.
+var awsCLI = findAWSCLI
+
+func findAWSCLI() string {
 	for _, p := range []string{"/opt/homebrew/bin/aws", "/usr/local/bin/aws"} {
 		if _, err := os.Stat(p); err == nil {
 			return p
@@ -394,7 +398,15 @@ func ssoEnded(out string) bool {
 		strings.Contains(o, "session associated with this profile has expired") || strings.Contains(o, "refresh failed")
 }
 
-// ssoLogin starts the AWS SSO sign-in; the approval in the browser stays the person's.
+// signIn is the sign-in the deck started last, so a second tap while it waits in the browser starts no second one.
+type signIn struct {
+	mu  sync.Mutex
+	pid int
+}
+
+// ssoLogin starts the AWS SSO sign-in; the approval in the browser stays the person's. The key waits (Pending) until
+// the deck reads the new sign-in. While the sign-in it started still runs, a tap on any sign-in key starts no other:
+// a second page with a second code left one of them waiting until it timed out (audit 2026-12-08).
 func ssoLogin(ctx context.Context, e *Env, a layout.Action) Result {
 	aws, session := awsCLI(), e.Cfg.SSO()
 	switch {
@@ -407,13 +419,20 @@ func ssoLogin(ctx context.Context, e *Env, a layout.Action) Result {
 	if e.DryRun {
 		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
 	}
-	if _, err := e.Run.Start(cmd[0], cmd[1:]...); err != nil {
+	e.sso.mu.Lock()
+	defer e.sso.mu.Unlock()
+	if e.sso.pid != 0 && e.Run.Signal != nil && e.Run.Signal(e.sso.pid, 0) == nil {
+		return Result{OK: true, Word: "IN BROWSER", Pending: true} // the first still waits for your approval
+	}
+	pid, err := e.Run.Start(cmd[0], cmd[1:]...)
+	if err != nil {
 		return Result{Word: "FAILED", Cmd: cmd, Out: err.Error()}
 	}
+	e.sso.pid = pid
 	if e.Hub != nil {
 		e.Hub.Refresh("sso")
 	}
-	return Result{OK: true, Word: "BROWSER", Cmd: cmd}
+	return Result{OK: true, Word: "IN BROWSER", Pending: true, Cmd: cmd}
 }
 
 // shellQuote quotes s for a POSIX shell.

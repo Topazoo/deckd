@@ -90,6 +90,8 @@ func busyWord(a *layout.Action) string {
 		return "MERGING"
 	case a.Kind == "awake":
 		return "STARTING"
+	case a.Kind == "sso":
+		return "IN BROWSER"
 	case a.Kind == "call":
 		switch a.Text + " " + a.Want {
 		case "mic off":
@@ -117,12 +119,17 @@ func showsRunning(a *layout.Action, key layout.Key) bool {
 }
 
 type pending struct {
-	index int
-	key   layout.Key
-	since time.Time
-	prs   []string
-	gate  *gates.Gate
+	index  int
+	key    layout.Key
+	since  time.Time
+	prs    []string
+	gate   *gates.Gate
+	signIn bool      // an AWS sign-in, settled when a later sign-in shows than sso
+	sso    time.Time // the sign-in's end when the tap was made
 }
+
+// SignInMax is how long a sign-in key waits in flight for the sign-in to show before it lets go.
+const SignInMax = 10 * time.Minute
 
 // Runtime is the deck's state. All methods are safe to call from any goroutine.
 type Runtime struct {
@@ -744,8 +751,12 @@ func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome) {
 	defer r.mu.Unlock()
 	now := r.cfg.Now()
 	if out.Pending {
-		r.pend[key.Ident] = pending{index: i, key: key, since: now, prs: prKeysOf(a), gate: a.Gate}
-		r.flashes[key.Ident] = flash{word: busyWord(&a), busy: true, until: now.Add(SentMax)}
+		p, wait := pending{index: i, key: key, since: now, prs: prKeysOf(a), gate: a.Gate}, SentMax
+		if a.Kind == "sso" {
+			p.signIn, p.sso, wait = true, r.cfg.Snap().SSO, SignInMax
+		}
+		r.pend[key.Ident] = p
+		r.flashes[key.Ident] = flash{word: busyWord(&a), busy: true, until: now.Add(wait)}
 		return
 	}
 	delete(r.inflight, key.Ident)
@@ -783,10 +794,23 @@ func prKeysOf(a layout.Action) []string {
 	return a.Gate.Keys()
 }
 
-// settlePending reads an apply back. A merge reads itself back inside the gate run (MERGED or CHECK PR); an apply
+// settlePending reads an apply or a sign-in back. A sign-in settles when the deck reads a later sign-in. A merge reads itself back inside the gate run (MERGED or CHECK PR); an apply
 // waits here for Atlantis to report on the PR: APPLIED, APPLY FAILED, or CHECK PR when nothing settles within SentMax.
 func (r *Runtime) settlePending(snap live.Snapshot, now time.Time) {
 	for id, p := range r.pend {
+		if p.signIn {
+			switch {
+			case snap.SSO.After(p.sso):
+				r.flashes[id] = flash{word: "SIGNED IN", ok: true, until: now.Add(FlashFor)}
+			case now.Sub(p.since) >= SignInMax:
+				delete(r.flashes, id) // the face says where the sign-in stands
+			default:
+				continue
+			}
+			delete(r.pend, id)
+			delete(r.inflight, id)
+			continue
+		}
 		if p.gate != nil && len(p.prs) == 1 {
 			if pr, ok := snap.PRs[p.prs[0]]; ok {
 				switch gates.ApplyResult(*p.gate, &pr) {
