@@ -185,6 +185,9 @@ func morePage(in Input) [N]Key {
 			Hold:   &Action{Kind: "awakeStop", Label: "stop keeping awake"},
 			HoldMs: int(DoHold.Milliseconds()), Ident: "more:awake:on"}
 	}
+	if k, ok := autoKey(in); ok {
+		items = append(items, k)
+	}
 	for _, a := range in.Cfg.Apps {
 		if a == "1Password" {
 			continue // its key is the signing prompt on a chat

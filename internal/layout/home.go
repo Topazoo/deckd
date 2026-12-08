@@ -455,10 +455,15 @@ func artifactsKey(in Input) Key {
 func moreKey(in Input) Key {
 	k := Key{Face: face.Key{Kind: face.Tile, Icon: "dots-three-outline", Name: "MORE", Mark: face.MarkPage, Lane: face.Quiet},
 		Tap: &Action{Kind: "view", View: "more", Label: "more"}, Ident: "more"}
-	if awakeNow(in) { // a Mac that will not sleep is worth seeing from home: the way to stop it is behind this key
+	switch awake, approving := awakeNow(in), in.Auto.On; {
+	case awake && approving:
+		k.Face.State, k.Face.StateLane = "AWAKE, APPROVING", face.Work
+	case awake: // a Mac that will not sleep is worth seeing from home: the way to stop it is behind this key
 		// Says what is awake (round 7: "what is awake?"); "MAC AWAKE TILL 12:20AM" is too long for one line.
 		t := clock(in.AwakeUntil)
 		k.Face.State, k.Face.StateLane = fitWords(19, "MAC AWAKE TILL "+t, "NO SLEEP TILL "+t, "AWAKE TILL "+t), face.Work
+	case approving: // approving in your name is worth seeing from home too
+		k.Face.State, k.Face.StateLane = fitWords(19, "APPROVING "+in.Auto.Name, "AUTO-APPROVE ON"), face.Work
 	}
 	return k
 }

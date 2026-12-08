@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/auto"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,7 @@ type Config struct {
 	Layout  func(layout.Input) [layout.N]layout.Key // default layout.Layout; tests and other layouts replace it
 	Ext     func() map[string]any                   // data from extension sources (script tiles), by name
 	Apps    func() apps.State                       // the desktop apps (package apps); nil: none
+	Auto    func() auto.State                       // auto-approve (package auto); nil: none
 	Clip    func() string                           // reads the clipboard; called only on a tap of a copied-link start
 	Awake   func(now time.Time) time.Time           // when KEEP AWAKE's caffeinate ends; nil or zero: not running
 	Sent    func(i int, png []byte)                 // after key i's picture went to the app (deckd mirrors it to a file)
@@ -379,6 +381,9 @@ func (r *Runtime) frame() {
 	}
 	if r.cfg.Apps != nil {
 		in.Apps = r.cfg.Apps()
+	}
+	if r.cfg.Auto != nil {
+		in.Auto = r.cfg.Auto()
 	}
 	keys := r.keys // a layout that fails keeps the last frame (and the deck runs on)
 	safe.Do("layout", func() { keys = r.cfg.Layout(in) })

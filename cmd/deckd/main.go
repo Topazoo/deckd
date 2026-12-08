@@ -32,6 +32,7 @@ import (
 
 	"github.com/topazoo/deckd/internal/actions"
 	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/auto"
 	"github.com/topazoo/deckd/internal/bridge"
 	"github.com/topazoo/deckd/internal/bundle"
 	"github.com/topazoo/deckd/internal/config"
@@ -249,13 +250,17 @@ func previewCmd(args []string) int {
 	desk := apps.New(cfg, apps.SystemRun, func() string { return hub.Snapshot().Focus.App }, kick)
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
 	desk.SetCalls(calls)
-	env := &actions.Env{Cfg: cfg, Receipts: actions.NewReceipts(layout.ReceiptsPath), Hub: hub, Snap: hub.Snapshot,
+	receipts := actions.NewReceipts(layout.ReceiptsPath)
+	// The preview shows auto-approve's state but never runs it: the deck's own process does.
+	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), approvalLog(receipts), kick)
+	env := &actions.Env{Cfg: cfg, Receipts: receipts, Hub: hub, Snap: hub.Snapshot,
 		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(), DryRun: !*live_,
-		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk}
+		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	scriptRunner := scripts.New(cfg, kick)
 	r := deck.New(deck.Config{
 		Ext:  scriptRunner.Results,
 		Apps: desk.State,
+		Auto: approver.State,
 		Send: func(msg any) error {
 			m, ok := msg.(map[string]any)
 			if !ok || m["event"] != "setImage" {
@@ -474,9 +479,15 @@ func plugin(args []string) int {
 	})
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
 	desk.SetCalls(calls)
-	env := &actions.Env{Cfg: cfg, Receipts: actions.NewReceipts(layout.ReceiptsPath), Hub: hub, Snap: hub.Snapshot,
+	receipts := actions.NewReceipts(layout.ReceiptsPath)
+	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), approvalLog(receipts), func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	})
+	env := &actions.Env{Cfg: cfg, Receipts: receipts, Hub: hub, Snap: hub.Snapshot,
 		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(),
-		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk}
+		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	var once sync.Map
 	var overflows atomic.Int64
 	// What the deck last sent to each key, as one picture: how to see the deck without standing at it.
@@ -489,6 +500,7 @@ func plugin(args []string) int {
 	r := deck.New(deck.Config{
 		Ext:  scriptRunner.Results,
 		Apps: desk.State,
+		Auto: approver.State,
 		Send: conn.Send,
 		Sent: mirror.Key,
 		Draw: func(f face.Key) ([]byte, error) {
@@ -517,6 +529,7 @@ func plugin(args []string) int {
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
 	go desk.Run(ctx)
+	go approver.Run(ctx)
 	go func() {
 		if err := calls.Serve(ctx, bridge.Port); err != nil {
 			logf("calls bridge: %v", err)
@@ -598,5 +611,13 @@ func openLog(path string) func(string, ...any) {
 	safe.SetLog(w)
 	return func(format string, a ...any) {
 		fmt.Fprintf(w, "%s "+format+"\n", append([]any{time.Now().Format("2006-01-02 15:04:05.000")}, a...)...)
+	}
+}
+
+// approvalLog writes auto-approve's approvals to the deck's receipts, before and after each runs.
+func approvalLog(r *actions.Receipts) auto.Log {
+	return func(phase, target string, cmd []string, ok *bool, word, out string) {
+		_ = r.Write(actions.Receipt{At: time.Now(), Phase: phase, Kind: "autoApprove", Effect: "do", Label: "auto-approve",
+			Target: target, Cmd: cmd, OK: ok, Word: word, Out: out})
 	}
 }
