@@ -1,0 +1,265 @@
+// Package bridge is deckd's end of the deckd calls browser extension (integrations/browser-extension). Google Meet
+// and Microsoft Teams on the web run in a browser tab, where AppleScript cannot see their buttons; the extension
+// reads a call's mic, camera, hand and leave buttons, presses them when deckd asks, and talks to deckd over a
+// WebSocket on 127.0.0.1.
+//
+// Only that extension may connect. The server listens on the loopback address only and takes a connection only when
+// its Origin is the extension's: a browser sets the Origin of a connection itself, so no web page can claim to be
+// the extension. Every message is checked against fixed values and dropped if it is anything else. Each browser
+// with the extension holds its own connection; the call the deck shows is the one a browser reports as joined.
+// This is one of the three packages allowed to reach the network (cmd/deckd's boundary test).
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"regexp"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/topazoo/deckd/internal/apps"
+)
+
+const (
+	// Port is the loopback port the extension connects to.
+	Port = 47391
+	// ExtensionID is the extension's id, fixed by the public key in its manifest.
+	ExtensionID = "mfmmeepamehpdbhebaonjpgcnfgmabmf"
+
+	fresh        = 25 * time.Second // a report counts this long; the extension reports on change and every 10 s
+	maxMessage   = 4096             // one message from the extension; a report is about 200 bytes
+	maxConns     = 4                // one per browser with the extension; more are refused
+	maxPerSecond = 20               // messages a connection may send in a second; the extension sends a few
+)
+
+// teamsLink is Microsoft Teams on the web, work or personal.
+var teamsLink = regexp.MustCompile(`^https://teams\.(?:microsoft|live)\.com/[^\s]*$`)
+
+// report is what the extension says about the call tab it watches in one browser.
+type report struct {
+	Type   string `json:"type"`
+	App    string `json:"app"` // "meet" or "teams"
+	URL    string `json:"url"` // the meeting page, without its query
+	Joined bool   `json:"joined"`
+	Mic    string `json:"mic"`  // "on", "off", or "" when the page did not say
+	Cam    string `json:"cam"`  // the same
+	Hand   string `json:"hand"` // "up", "down", or ""
+	Leave  bool   `json:"leave"`
+}
+
+// conn is one browser's connection.
+type conn struct {
+	send  chan []byte
+	last  report
+	at    time.Time
+	win   time.Time // the start of the current one-second window
+	count int       // messages in that window
+}
+
+// Bridge is deckd's end of the extension's connections.
+type Bridge struct {
+	origin string
+	now    func() time.Time
+	kick   func()
+
+	mu    sync.Mutex
+	conns map[*conn]bool
+}
+
+// New makes a bridge that accepts the extension with the given id; kick runs when the call the deck sees changes.
+func New(extensionID string, kick func()) *Bridge {
+	return &Bridge{origin: "chrome-extension://" + extensionID, now: time.Now, kick: kick, conns: map[*conn]bool{}}
+}
+
+// Serve listens on 127.0.0.1:port until ctx ends.
+func (b *Bridge) Serve(ctx context.Context, port int) error {
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: b, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// ServeHTTP accepts the extension's WebSocket at /meet and nothing else.
+func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/meet" || r.Header.Get("Origin") != b.origin {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	cn := &conn{send: make(chan []byte, 4)}
+	b.mu.Lock()
+	if len(b.conns) >= maxConns {
+		b.mu.Unlock()
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	b.conns[cn] = true
+	b.mu.Unlock()
+	defer b.drop(cn)
+
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{ExtensionIDOf(b.origin)}})
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(maxMessage)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case m := <-cn.send:
+				wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
+				err := c.Write(wctx, websocket.MessageText, m)
+				wcancel()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	for {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			return
+		}
+		b.receive(cn, data)
+	}
+}
+
+// ExtensionIDOf is the host part of a chrome-extension:// origin.
+func ExtensionIDOf(origin string) string {
+	const scheme = "chrome-extension://"
+	if len(origin) > len(scheme) && origin[:len(scheme)] == scheme {
+		return origin[len(scheme):]
+	}
+	return origin
+}
+
+// drop forgets a connection that closed.
+func (b *Bridge) drop(cn *conn) {
+	b.mu.Lock()
+	before := b.pick()
+	delete(b.conns, cn)
+	changed := b.pick() != before
+	b.mu.Unlock()
+	if changed && b.kick != nil {
+		b.kick()
+	}
+}
+
+// receive takes one message from a connection. Anything that is not a well-formed report is dropped, and so is a
+// connection's 21st message in one second.
+func (b *Bridge) receive(cn *conn, data []byte) {
+	now := b.now()
+	var m report
+	if json.Unmarshal(data, &m) != nil || m.Type != "state" {
+		return
+	}
+	switch {
+	case m.URL == "":
+		m = report{Type: "state"}
+	case m.App == "meet" && apps.MeetLink.MatchString(m.URL):
+	case m.App == "teams" && teamsLink.MatchString(m.URL):
+	default:
+		return
+	}
+	if !oneOf(m.Mic, "", "on", "off") || !oneOf(m.Cam, "", "on", "off") || !oneOf(m.Hand, "", "up", "down") {
+		return
+	}
+	b.mu.Lock()
+	if now.Sub(cn.win) >= time.Second {
+		cn.win, cn.count = now, 0
+	}
+	cn.count++
+	if cn.count > maxPerSecond || !b.conns[cn] {
+		b.mu.Unlock()
+		return
+	}
+	before, was := b.pick(), b.seen()
+	cn.last, cn.at = m, now
+	changed := b.pick() != before || b.seen() != was
+	b.mu.Unlock()
+	if changed && b.kick != nil {
+		b.kick()
+	}
+}
+
+// pick is the connection whose call the deck shows: one whose fresh report is a joined call, the latest such;
+// else the latest fresh report of a call page. Hold b.mu.
+func (b *Bridge) pick() *conn {
+	now := b.now()
+	var best *conn
+	for cn := range b.conns {
+		if cn.last.URL == "" || now.Sub(cn.at) > fresh {
+			continue
+		}
+		if best == nil || (cn.last.Joined && !best.last.Joined) || (cn.last.Joined == best.last.Joined && cn.at.After(best.at)) {
+			best = cn
+		}
+	}
+	return best
+}
+
+// seen is the report of the picked connection, so a change in it counts as a change. Hold b.mu.
+func (b *Bridge) seen() report {
+	if cn := b.pick(); cn != nil {
+		return cn.last
+	}
+	return report{}
+}
+
+func oneOf(s string, ok ...string) bool {
+	for _, o := range ok {
+		if s == o {
+			return true
+		}
+	}
+	return false
+}
+
+// Call is the call a browser reports, if a report is fresh and on a call page (apps.CallSource).
+func (b *Bridge) Call() (apps.Call, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	cn := b.pick()
+	if cn == nil {
+		return apps.Call{}, false
+	}
+	m := cn.last
+	return apps.Call{App: m.App, URL: m.URL, Joined: m.Joined, Mic: m.Mic, Cam: m.Cam, Hand: m.Hand, Leave: m.Leave}, true
+}
+
+// Press asks the browser with the call to press one of its buttons (apps.CallSource).
+func (b *Bridge) Press(ctl apps.Control) error {
+	b.mu.Lock()
+	cn := b.pick()
+	b.mu.Unlock()
+	if cn == nil {
+		return errors.New("NO CALL")
+	}
+	msg, _ := json.Marshal(map[string]string{"type": "press", "control": string(ctl)})
+	select {
+	case cn.send <- msg:
+		return nil
+	default:
+		return errors.New("BUSY")
+	}
+}

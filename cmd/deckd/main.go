@@ -32,6 +32,7 @@ import (
 
 	"github.com/topazoo/deckd/internal/actions"
 	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/bridge"
 	"github.com/topazoo/deckd/internal/bundle"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/deck"
@@ -246,6 +247,8 @@ func previewCmd(args []string) int {
 		}
 	})
 	desk := apps.New(cfg, apps.SystemRun, func() string { return hub.Snapshot().Focus.App }, kick)
+	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
+	desk.SetCalls(calls)
 	env := &actions.Env{Cfg: cfg, Receipts: actions.NewReceipts(layout.ReceiptsPath), Hub: hub, Snap: hub.Snapshot,
 		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(), DryRun: !*live_,
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk}
@@ -297,6 +300,11 @@ func previewCmd(args []string) int {
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
 	go desk.Run(ctx)
+	go func() {
+		if err := calls.Serve(ctx, bridge.Port); err != nil {
+			logf("calls bridge: %v", err)
+		}
+	}()
 	go r.Run(ctx)
 	mode := "dry runs: presses run nothing (start with -live to change that)"
 	if *live_ {
@@ -464,6 +472,8 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	})
+	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
+	desk.SetCalls(calls)
 	env := &actions.Env{Cfg: cfg, Receipts: actions.NewReceipts(layout.ReceiptsPath), Hub: hub, Snap: hub.Snapshot,
 		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(),
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk}
@@ -507,6 +517,11 @@ func plugin(args []string) int {
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
 	go desk.Run(ctx)
+	go func() {
+		if err := calls.Serve(ctx, bridge.Port); err != nil {
+			logf("calls bridge: %v", err)
+		}
+	}()
 	go r.Run(ctx)
 	go func() {
 		t := time.NewTicker(time.Minute)

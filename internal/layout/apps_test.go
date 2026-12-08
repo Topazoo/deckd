@@ -102,7 +102,7 @@ func TestBrowserPageListsRecentTabsFirst(t *testing.T) {
 	cfg := testCfg(t, config.Config{Browser: "Dia"})
 	x := inp(t, snapOf(), NewMemory())
 	x.Cfg = cfg
-	x.Apps.Dia = apps.Dia{Running: true, Tabs: []apps.Tab{
+	x.Apps.Browser = apps.Tabs{App: "Dia", Running: true, Tabs: []apps.Tab{
 		{Window: "1", ID: "10", Title: "Inbox - Mail", URL: "https://mail.example.com/"},
 		{Window: "1", ID: "11", Title: "feat: add the export by someone · Pull Request #12 · ledgerly/api", URL: "https://github.com/ledgerly/api/pull/12", Seen: t0.Add(-time.Minute)},
 		{Window: "2", ID: "12", Title: "Meet - abc-defg-hij", URL: "https://meet.google.com/abc-defg-hij", Seen: t0, Front: true},
@@ -122,7 +122,7 @@ func TestBrowserPageListsRecentTabsFirst(t *testing.T) {
 		tabs[1].Face.Name != "API #12" || tabs[2].Face.Name != "INBOX" {
 		t.Fatalf("tabs, latest first: %+v", tabs)
 	}
-	x.Apps.Dia = apps.Dia{Running: true, Err: "ALLOW"}
+	x.Apps.Browser = apps.Tabs{App: "Dia", Running: true, Err: "ALLOW"}
 	found := false
 	all := Layout(x)
 	for _, key := range all[2:] {
@@ -151,7 +151,7 @@ func TestACallTakesTheBottomRow(t *testing.T) {
 	if front.Face.Name != "GO TO ZOOM" || front.Tap.Kind != "callfront" || !strings.HasPrefix(front.Face.State, "IN CALL") {
 		t.Fatalf("the call: %+v", front.Face)
 	}
-	x.Apps.Call = apps.Call{App: "meet", Window: "2", Tab: "12"} // a Meet tab in its waiting room
+	x.Apps.Call = apps.Call{App: "meet", URL: "https://meet.google.com/abc-defg-hij"} // a Meet tab in its waiting room
 	if k := Layout(x)[10]; k.Tap != nil && k.Tap.Kind == "call" {
 		t.Fatalf("not in the call yet: the row stays: %+v", k.Face)
 	}

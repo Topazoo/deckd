@@ -10,7 +10,7 @@ import (
 	"github.com/topazoo/deckd/internal/face"
 )
 
-// The desktop apps on the deck: Dia's tabs, Slack, a Zoom or Meet call, and the AWS roles (package apps reads
+// The desktop apps on the deck: the browser's tabs, Slack, a Zoom or Meet call, and the AWS roles (package apps reads
 // them). Each is a home tile and a page; a call also turns one home row into its controls while it is on.
 func init() {
 	RegisterTile("browser", one(browserKey))
@@ -27,9 +27,9 @@ func browserName(in Input) string {
 	return "BROWSER"
 }
 
-// browserKey opens the browser page: the docs, sites and artifacts pages, then the tabs open in Dia.
+// browserKey opens the browser page: the docs, sites and artifacts pages, then the tabs open in the browser.
 func browserKey(in Input) Key {
-	d := in.Apps.Dia
+	d := in.Apps.Browser
 	f := face.Key{Kind: face.Tile, Icon: "browsers", Name: browserName(in), Mark: face.MarkPage, Lane: face.Quiet}
 	switch {
 	case d.Err == "ALLOW":
@@ -40,7 +40,7 @@ func browserKey(in Input) Key {
 	return Key{Face: f, Tap: &Action{Kind: "view", View: "browser", Label: "browser"}, Ident: "browser"}
 }
 
-// browserPage: where to go (docs, sites, artifacts), then the tabs open in Dia, the ones he was on lately first.
+// browserPage: where to go (docs, sites, artifacts), then the browser's tabs, the ones he was on lately first.
 func browserPage(in Input) (string, string, []Key) {
 	var items []Key
 	for _, k := range []Key{docsKey(in), sitesKey(in), artifactsKey(in)} {
@@ -48,9 +48,9 @@ func browserPage(in Input) (string, string, []Key) {
 			items = append(items, k)
 		}
 	}
-	d := in.Apps.Dia
+	d := in.Apps.Browser
 	if d.Err == "ALLOW" {
-		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK SEE DIA", State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
+		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK SEE " + browserName(in), State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
 			Tap: &Action{Kind: "settings", Text: "automation", Label: "automation settings"}, Ident: "browser:allow"})
 	}
 	tabs := append([]apps.Tab(nil), d.Tabs...)
@@ -62,7 +62,7 @@ func browserPage(in Input) (string, string, []Key) {
 		return a.Seen.After(b.Seen)
 	})
 	for _, t := range tabs {
-		items = append(items, diaTabKey(t))
+		items = append(items, browserTabKey(t))
 	}
 	state := ""
 	switch {
@@ -79,8 +79,8 @@ func browserPage(in Input) (string, string, []Key) {
 
 func fitsHeading(s string) bool { return len([]rune(s)) <= 20 }
 
-// diaTabKey brings one Dia tab forward.
-func diaTabKey(t apps.Tab) Key {
+// browserTabKey brings one browser tab forward.
+func browserTabKey(t apps.Tab) Key {
 	name := tabName(t)
 	f := face.Key{Kind: face.Tile, Name: name, State: apps.Site(t.URL), Mark: face.MarkOut, Lane: face.Quiet}
 	if t.Front {
@@ -257,11 +257,11 @@ func roleWords(role string, drop []string) string {
 	return strings.Join(out, " ")
 }
 
-// callOn reports whether a call is on: Zoom's meeting helper is running, or a Meet tab is in the call (not its
-// waiting room, and not a tab left open after it).
+// callOn reports whether a call is on: Zoom's meeting helper is running, or a Meet or Teams tab is in the call (not
+// its waiting room, and not a tab left open after it).
 func callOn(in Input) bool {
 	c := in.Apps.Call
-	return c.App == "zoom" || (c.App == "meet" && (c.Joined || c.Err != ""))
+	return c.App == "zoom" || ((c.App == "meet" || c.App == "teams") && (c.Joined || c.Err != ""))
 }
 
 // callRow is the home row the call takes over, or -1.
@@ -279,7 +279,7 @@ func callRow(in Input) int {
 // read the call it says what to turn on in their place.
 func callKeys(in Input) []Key {
 	c := in.Apps.Call
-	app := map[string]string{"zoom": "ZOOM", "meet": "MEET"}[c.App]
+	app := map[string]string{"zoom": "ZOOM", "meet": "MEET", "teams": "TEAMS"}[c.App]
 	front := Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "GO TO " + app, State: "IN CALL " + strings.ToUpper(Age(in.Now.Sub(c.Since))), Mark: face.MarkOut, Lane: face.Work},
 		Tap: &Action{Kind: "callfront", Label: "go to the call"}, Ident: "call:front"}
 	if c.Since.IsZero() {
@@ -294,8 +294,6 @@ func callKeys(in Input) []Key {
 		case "ALLOW":
 			allow = Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK " + app, State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
 				Tap: &Action{Kind: "settings", Text: "automation", Label: "automation settings"}, Ident: "call:allow"}
-		case "JAVASCRIPT":
-			allow = Key{Face: face.Key{Kind: face.Flat, Lines: []string{"IN DIA: VIEW >", "DEVELOPER >", "ALLOW JAVASCRIPT", "FROM APPLE EVENTS"}, Lane: face.Notice}, Ident: "call:js"}
 		default:
 			allow = flatKey("video-camera", "IN A CALL", "CAN'T READ IT", face.Quiet, "call:unknown")
 		}

@@ -88,10 +88,18 @@ or its folder can be written by another user or belongs to someone else. `deckd 
 
 ## The network
 
-The deck itself opens two kinds of connection, both on 127.0.0.1: its link to the Stream Deck app, and the preview
-page when you run `deckd preview`. It sends nothing anywhere else: no telemetry, no update checks. GitHub and AWS are
+The deck itself opens three kinds of connection, all on 127.0.0.1: its link to the Stream Deck app, the calls
+browser extension's link (port 47391), and the preview page when you run `deckd preview`. It sends nothing anywhere else: no telemetry, no update checks. GitHub and AWS are
 reached only by the `gh` and `aws` programs you already use. A test (`cmd/deckd/boundary_test.go`) fails if any
 other package can reach the network, even through what it imports.
+
+The calls bridge (package `bridge`) listens on 127.0.0.1 only and takes a WebSocket only from the deckd calls
+extension: its Origin must be `chrome-extension://mfmmeepamehpdbhebaonjpgcnfgmabmf`, an id fixed by the public key in
+the extension's manifest. A browser sets the Origin itself, so no web page can connect. Each message is at most 4 KB,
+each connection at most 20 messages a second and at most four connections at once; a report is taken only when every
+field is one of the fixed values (a Meet or Teams address, on or off, up or down). Through it the deck can only press
+mic, camera, hand or leave in the call tab; leave needs a hold, and in Meet it chooses "just leave", never "end the
+call for everyone". The extension asks for no browser permissions and runs only on Meet and Teams pages.
 
 The preview page (`deckd preview`) listens on 127.0.0.1 only, refuses any request addressed to another host name,
 and needs a token made fresh for each run. A press must come from the page itself, so another web page cannot press
@@ -104,7 +112,9 @@ All in `~/.deckd` (folder mode 0700, files 0600): `spots.json` (which key each s
 
 ## What this does not protect against
 
-- **Another program running as you.** It can already do anything you can, including running `gh` itself.
+- **Another program running as you.** It can already do anything you can, including running `gh` itself. One that
+  takes port 47391 before deckd starts would hear from the calls extension instead: the call's address and its mute
+  state, and it could press the call's buttons.
 - **A `gh` or `aws` that is not what it claims to be.** The deck runs the ones it finds in `/opt/homebrew/bin`,
   `/usr/local/bin` or your `PATH`.
 - **What you run yourself.** A merge you hold is still your merge, and a page you open is still a web page.
