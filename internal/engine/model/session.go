@@ -34,6 +34,7 @@ const (
 	Scheduled               // a /loop or cron fire
 	Notify                  // a task report: background work Claude started has finished
 	Auto                    // Claude Code continuing by itself after a usage limit reset
+	Unknown                 // no prompt read: a deck start read only part of a turn longer than it reads
 )
 
 // String names an origin for the snapshot: person, agent, scheduled, notify or auto.
@@ -47,6 +48,8 @@ func (o Origin) String() string {
 		return "notify"
 	case Auto:
 		return "auto"
+	case Unknown:
+		return "unknown"
 	}
 	return "person"
 }
@@ -221,6 +224,30 @@ func (s *Session) init() {
 	s.PRs, s.Threads, s.Jira, s.Links = map[string]PRRef{}, map[string]Thread{}, map[string]time.Time{}, map[string]Link{}
 	s.Titles, s.Files, s.pending = map[string]string{}, map[string]time.Time{}, map[string]pendingCall{}
 	s.bg = map[string]time.Time{}
+}
+
+// Recall takes back links and titles kept from an earlier run of the deck: a start reads only the end of a
+// transcript, and 40 of 49 link sightings left that part within an hour (audit 2026-12-08). They come from a file,
+// so each is checked as if new: an https link of a kind the deck lists (its kind worked out again), a title of at
+// most 80 bytes. A link the transcript names again keeps its newer time.
+func (s *Session) Recall(links []Link, titles map[string]string) {
+	for _, l := range links {
+		if !strings.HasPrefix(l.URL, "https://") || len(l.URL) > 2048 || strings.ContainsAny(l.URL, " \t\r\n\"<>") {
+			continue
+		}
+		if old, ok := s.Links[l.URL]; ok && !old.At.Before(l.At) {
+			continue
+		}
+		s.Links[l.URL] = Link{URL: l.URL, Kind: linkKind(l.URL), At: l.At}
+	}
+	for len(s.Links) > maxPerMap {
+		oldestLink(s.Links)
+	}
+	for u, t := range titles {
+		if _, ok := s.Links[u]; ok && t != "" && s.Titles[u] == "" {
+			s.Titles[u] = clip(t, 80)
+		}
+	}
 }
 
 // ResetPending starts the session again: its transcript was truncated or replaced.

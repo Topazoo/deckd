@@ -19,8 +19,14 @@ import (
 )
 
 // backfillBytes is how much of a transcript is read when a session is first seen: enough for the turn state, the
-// last reply and the recent links of a long session (the JavaScript engine read the same 2 MB).
-const backfillBytes = 2 << 20
+// last reply and the recent links of a long session (the JavaScript engine read the same 2 MB). When that holds no
+// prompt, the deck reads further back, four times as much each time up to backfillMax: 94 of 1,720 turns in a week
+// were longer than 2 MB, and 44 of them, started by a peer, a /loop or a task report, read as yours (audit
+// 2026-12-08). Past backfillMax the turn's origin is unknown, and it lights only when it asks.
+const (
+	backfillBytes = 2 << 20
+	backfillMax   = 32 << 20
+)
 
 // Session is one live Claude Code session.
 type Session struct {
@@ -33,6 +39,7 @@ type Session struct {
 	ReadAt    time.Time // last transcript read
 	ReadErr   string
 	tl        *tail.Tailer
+	keptSig   string // the links last kept for it (linkstore.go)
 }
 
 // ID is the session id.
@@ -157,6 +164,7 @@ func (h *Hub) Run(ctx context.Context) error {
 	}
 	defer w.Close()
 	h.w = w
+	h.pruneLinks()
 	procs, err := NewProcWatch()
 	if err != nil {
 		return err
@@ -319,11 +327,21 @@ func (h *Hub) attach(s *Session) bool {
 		off := lineStart(p, fi.Size())
 		s.tl.SetOffset(off)
 		s.tl.SetFile(fi)
-		if _, err := s.tl.Backfill(backfillBytes); err != nil {
-			s.ReadErr = clip(err.Error(), 80)
+		for n := int64(backfillBytes); ; n *= 4 {
+			s.Model.LastOrigin = model.Unknown // until a prompt is read
+			if _, err := s.tl.Backfill(n); err != nil {
+				s.ReadErr = clip(err.Error(), 80)
+				break
+			}
+			if s.Model.LastOrigin != model.Unknown || n >= off || n >= backfillMax {
+				break
+			}
+			s.Model.ResetPending() // read again from further back, to the turn's prompt
 		}
+		h.loadLinks(s)
 	}
 	h.poll(s)
+	h.saveLinks(s)
 	if h.w != nil {
 		if err := h.w.Add(p); err != nil {
 			s.ReadErr = clip(err.Error(), 80)
@@ -395,7 +413,11 @@ func (h *Hub) transcriptEvent(id string, ev fsnotify.Event) bool {
 		s.Model = model.New(id)
 		return h.attach(s) || true
 	}
-	return h.poll(s)
+	moved := h.poll(s)
+	if moved {
+		h.saveLinks(s)
+	}
+	return moved
 }
 
 func (h *Hub) dropPid(pid int) bool {
