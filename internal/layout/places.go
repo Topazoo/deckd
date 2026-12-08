@@ -1,0 +1,210 @@
+package layout
+
+import (
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/render"
+)
+
+// ReceiptsPath is where package actions writes the receipts log; main sets it. DECK LOG opens it.
+var ReceiptsPath = ""
+
+// newChatPage starts a chat: from a copied link (each launcher in the settings), or in a folder, most used first.
+func newChatPage(in Input) [N]Key {
+	var items []Key
+	for _, l := range in.Cfg.Launchers {
+		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "ticket", Name: l.Name, State: "LINK FROM CLIPBOARD", Lane: face.Quiet, Mark: face.MarkOut},
+			Tap: &Action{Kind: "clipstart", ID: l.Name, Label: "start " + l.Name + " from the copied link"}, Ident: "start:" + l.Name})
+	}
+	for _, f := range folders(in) {
+		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "folder-simple", Name: f.Name, Lane: face.Quiet, Mark: face.MarkOut},
+			Tap: &Action{Kind: "newchat", Path: f.Dir, Label: "new chat in " + f.Name}, Ident: "newchat:" + f.Dir})
+	}
+	if len(items) == 0 {
+		items = []Key{flatKey("folder-simple", "NO FOLDERS YET", "ADD THEM IN SETTINGS", face.Quiet, "newchat:none")}
+	}
+	return listPage(in, "NEW CHAT", "PICK WHERE", items, nil)
+}
+
+// folders are where NEW CHAT starts chats: the settings' list, or else the folders open and recent chats ran in,
+// most chats first.
+func folders(in Input) []config.Folder {
+	if len(in.Cfg.Folders) > 0 {
+		out := make([]config.Folder, 0, len(in.Cfg.Folders))
+		for _, f := range in.Cfg.Folders {
+			if f.Name == "" {
+				f.Name = ShortRepo(f.Dir)
+			}
+			out = append(out, f)
+		}
+		return out
+	}
+	count := map[string]int{}
+	for _, s := range in.Snap.Sessions {
+		if s.Cwd != "" {
+			count[s.Cwd]++
+		}
+	}
+	for _, c := range in.Snap.Closed {
+		if c.Cwd != "" {
+			count[c.Cwd]++
+		}
+	}
+	dirs := make([]string, 0, len(count))
+	for d := range count {
+		dirs = append(dirs, d)
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		if count[dirs[i]] != count[dirs[j]] {
+			return count[dirs[i]] > count[dirs[j]]
+		}
+		return dirs[i] < dirs[j]
+	})
+	out := make([]config.Folder, 0, len(dirs))
+	for _, d := range dirs {
+		out = append(out, config.Folder{Name: ShortRepo(d), Dir: d})
+	}
+	return out
+}
+
+// docsPage is the pages in the settings' docs list, in its order (most opened first), as words large enough to read
+// across the desk.
+func docsPage(in Input) [N]Key {
+	items := make([]Key, 0, len(in.Cfg.Docs))
+	for _, d := range in.Cfg.Docs {
+		items = append(items, urlKey(d.Icon, d.Name, d.State, d.URL, "doc:"+d.URL))
+	}
+	state := ""
+	if len(in.Cfg.Docs) > 0 {
+		state = hostOf(in.Cfg.Docs[0].URL)
+	}
+	return listPage(in, firstNonEmpty(in.Cfg.DocsTitle, "DOCS"), state, items, nil)
+}
+
+func hostOf(u string) string {
+	p, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	return strings.ToUpper(strings.TrimPrefix(p.Host, "www."))
+}
+
+// linksOf lists the links of one kind the open chats touched, newest first, once each.
+func linksOf(in Input, kind string) []linkSeen {
+	seen := map[string]bool{}
+	var out []linkSeen
+	for _, s := range in.Snap.Sessions {
+		for _, l := range s.Links {
+			if l.Kind != kind || seen[l.URL] || !config.WebURL(l.URL) {
+				continue
+			}
+			seen[l.URL] = true
+			out = append(out, linkSeen{name: linkName(l), url: l.URL, at: l.At})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].at.After(out[j].at) })
+	return out
+}
+
+type linkSeen struct {
+	name, url string
+	at        time.Time
+}
+
+// sitesPage is the team-site pages the open chats published or opened, newest first, then the pinned ones.
+func sitesPage(in Input) [N]Key {
+	var items []Key
+	shown := map[string]bool{}
+	// The first site in the settings (the home page) keeps the first key, as the docs page's first does (round 7:
+	// home sat in a different place on each page); then the sites chats linked, newest first; then the rest.
+	if len(in.Cfg.Sites) > 0 {
+		l := in.Cfg.Sites[0]
+		shown[l.URL] = true
+		items = append(items, urlKey(l.Icon, l.Name, l.State, l.URL, "site:"+l.URL))
+	}
+	for _, l := range linksOf(in, "site") {
+		if shown[l.url] {
+			continue
+		}
+		shown[l.url] = true
+		items = append(items, urlKey("", l.name, "FROM A CHAT "+strings.ToUpper(Age(in.Now.Sub(l.at))), l.url, "site:"+l.url))
+	}
+	for _, l := range in.Cfg.Sites {
+		if !shown[l.URL] {
+			items = append(items, urlKey(l.Icon, l.Name, l.State, l.URL, "site:"+l.URL))
+		}
+	}
+	if len(items) == 0 {
+		items = []Key{flatKey("globe", "NO SITES YET", "PIN THEM IN SETTINGS", face.Quiet, "site:none")}
+	}
+	// The heading names where the sites live, as the docs page does; the keys from chats say so themselves.
+	state := ""
+	if len(in.Cfg.Sites) > 0 {
+		state = hostOf(in.Cfg.Sites[0].URL)
+	}
+	if !render.Fits(state, 17) {
+		state = ""
+	}
+	return listPage(in, firstNonEmpty(in.Cfg.SitesTitle, "SITES"), state, items, nil)
+}
+
+// artifactsPage is the Claude artifacts the open chats published or opened, newest first.
+func artifactsPage(in Input) [N]Key {
+	var items []Key
+	for _, l := range linksOf(in, "artifact") {
+		items = append(items, urlKey("", l.name, strings.ToUpper(Age(in.Now.Sub(l.at)))+" AGO", l.url, "artifact:"+l.url))
+	}
+	if len(items) == 0 {
+		items = []Key{flatKey("browsers", "NO ARTIFACTS", "IN OPEN CHATS", face.Quiet, "artifact:none")}
+	}
+	return listPage(in, "CLAUDE ARTIFACTS", "NEWEST FIRST", items, nil)
+}
+
+// awakeNow reports whether KEEP AWAKE's caffeinate is running.
+func awakeNow(in Input) bool { return !in.AwakeUntil.IsZero() && in.Now.Before(in.AwakeUntil) }
+
+// morePage holds what is used rarely: keeping the Mac awake, other apps, the deck's own log and settings.
+func morePage(in Input) [N]Key {
+	h := in.Cfg.KeepAwakeHours()
+	items := []Key{
+		{Face: face.Key{Kind: face.Tile, Icon: "coffee", Name: "KEEP AWAKE " + itoa(h) + "H", State: "HOLD 1 SECOND", Lane: face.Quiet},
+			Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO KEEP", "THE MAC AWAKE", itoa(h) + " HOURS"}},
+			Hold:   &Action{Kind: "awake", Hours: h, Label: "keep awake " + itoa(h) + "h"},
+			HoldMs: int(DoHold.Milliseconds()), Ident: "more:awake:" + itoa(h)},
+	}
+	if awakeNow(in) { // the Mac is kept awake: the same key shows till when, and a hold lets it sleep
+		items[0] = Key{Face: face.Key{Kind: face.Tile, Icon: "coffee", Name: "AWAKE TILL " + clock(in.AwakeUntil), State: "HOLD TO STOP", Lane: face.Work},
+			Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO LET", "THE MAC SLEEP"}},
+			Hold:   &Action{Kind: "awakeStop", Label: "stop keeping awake"},
+			HoldMs: int(DoHold.Milliseconds()), Ident: "more:awake:on"}
+	}
+	for _, a := range in.Cfg.Apps {
+		if a == "1Password" {
+			continue // its key is the signing prompt on a chat
+		}
+		icon := "arrow-square-out"
+		if strings.EqualFold(a, "Granola") {
+			icon = "notebook"
+		}
+		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: icon, Name: a, Lane: face.Quiet, Mark: face.MarkOut},
+			Tap: &Action{Kind: "app", Text: a, Label: "open " + a}, Ident: "more:app:" + a})
+	}
+	if ReceiptsPath != "" {
+		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "receipt", Name: "DECK LOG", State: "WHAT IT DID", Lane: face.Quiet, Mark: face.MarkOut},
+			Tap: &Action{Kind: "file", Path: ReceiptsPath, Label: "open the deck log"}, Ident: "more:log"})
+	}
+	if p := config.Path(); filepath.IsAbs(p) {
+		if _, err := os.Stat(p); err == nil {
+			items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "gear", Name: "SETTINGS", State: "OPENS THE FILE", Lane: face.Quiet, Mark: face.MarkOut},
+				Tap: &Action{Kind: "file", Path: p, Label: "open the settings"}, Ident: "more:settings"})
+		}
+	}
+	return listPage(in, "MORE", "", items, nil)
+}

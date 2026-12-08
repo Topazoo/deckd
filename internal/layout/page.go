@@ -1,0 +1,135 @@
+package layout
+
+import (
+	"fmt"
+	"sync"
+
+	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/intake/safe"
+)
+
+// Page is a page an extension adds: its title, a small line under it, and its keys in reading order. The deck adds
+// BACK, the title key and paging. Register it with RegisterPage and open it from a key with
+// Action{Kind: "view", View: name}.
+type Page func(in Input) (title, state string, keys []Key)
+
+var (
+	pageMu sync.RWMutex
+	pages  = map[string]Page{}
+)
+
+// RegisterPage adds a page by name. Names are unique and may not shadow the deck's own pages.
+func RegisterPage(name string, p Page) {
+	pageMu.Lock()
+	defer pageMu.Unlock()
+	if _, dup := pages[name]; dup || builtin[name] {
+		panic("layout: page " + name + " registered twice")
+	}
+	pages[name] = p
+}
+
+var builtin = map[string]bool{"home": true, "chats": true, "closed": true, "prs": true, "pr": true, "plans": true, "plan": true,
+	"commands": true, "newchat": true, "docs": true, "sites": true, "artifacts": true, "more": true}
+
+// page draws the page the deck is on.
+func page(in Input) [N]Key {
+	switch in.View.Name {
+	case "chats":
+		return chatsPage(in)
+	case "closed":
+		return closedPage(in)
+	case "prs":
+		return prsPage(in)
+	case "pr":
+		return prPage(in)
+	case "plans":
+		return plansPage(in)
+	case "plan":
+		return planPage(in)
+	case "commands":
+		return commandsPage(in)
+	case "newchat":
+		return newChatPage(in)
+	case "docs":
+		return docsPage(in)
+	case "sites":
+		return sitesPage(in)
+	case "artifacts":
+		return artifactsPage(in)
+	case "more":
+		return morePage(in)
+	}
+	pageMu.RLock()
+	p, ok := pages[in.View.Name]
+	pageMu.RUnlock()
+	if !ok {
+		return home(in)
+	}
+	var title, state string
+	var keys []Key
+	if !safe.Do("page "+in.View.Name, func() { title, state, keys = p(in) }) {
+		title, state, keys = "PAGE FAILED", in.View.Name, nil
+	}
+	return listPage(in, title, state, keys, nil)
+}
+
+func backKey() Key {
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "arrow-left", Name: "BACK", Lane: face.Quiet}, Tap: &Action{Kind: "back", Label: "back"}, Ident: "back"}
+}
+
+// titleKey names the page: words on black with a rule under them and no icon, so it reads as a heading, not as the
+// key that opened the page.
+func titleKey(title, state string) Key {
+	return Key{Face: face.Key{Kind: face.Flat, Name: title, State: state, Title: true}, Ident: "title:" + title}
+}
+
+// listPage lays out a page: BACK, the title, then the keys in reading order. A fixed key keeps the bottom-right
+// corner. A list longer than the page shows NEXT before it; NEXT on the last part goes back to the first.
+func listPage(in Input, title, state string, items []Key, fixed *Key) [N]Key {
+	var k [N]Key
+	for i := range k {
+		k[i] = blank()
+	}
+	k[0], k[1] = backKey(), titleKey(title, state)
+	slots := N - 2
+	if fixed != nil {
+		slots--
+	}
+	per, parts := slots, 1
+	if len(items) > slots {
+		per = slots - 1
+		parts = (len(items) + per - 1) / per
+	}
+	p := in.View.Page
+	if p < 0 || p >= parts {
+		p = 0
+	}
+	start := p * per
+	end := min(start+per, len(items))
+	copy(k[2:], items[start:end])
+	last := N - 1
+	if fixed != nil {
+		k[last] = *fixed
+		last--
+	}
+	if parts > 1 {
+		next := (p + 1) % parts
+		f := face.Key{Kind: face.Tile, Icon: "caret-double-right", Name: "NEXT", State: fmt.Sprintf("%d MORE", len(items)-end), Lane: face.Quiet}
+		if next == 0 {
+			f.Icon, f.Name, f.State = "caret-double-left", "FIRST PAGE", fmt.Sprintf("%d OF %d", parts, parts)
+		}
+		k[last] = Key{Face: f, Tap: &Action{Kind: "page", Page: next, Label: "page"}, Ident: fmt.Sprintf("page:%s:%d", in.View.Name, next)}
+	}
+	return k
+}
+
+// flatKey is information on a page, not a button.
+func flatKey(icon, name, state string, lane face.Lane, ident string) Key {
+	return Key{Face: face.Key{Kind: face.Flat, Icon: icon, Name: name, State: state, Lane: lane}, Ident: ident}
+}
+
+// urlKey opens a web page; with no icon its words are drawn larger.
+func urlKey(icon, name, state, url, ident string) Key {
+	return Key{Face: face.Key{Kind: face.Tile, Icon: icon, Name: name, State: state, Mark: face.MarkOut, Lane: face.Quiet},
+		Tap: &Action{Kind: "url", URL: url, Label: name}, Ident: ident}
+}

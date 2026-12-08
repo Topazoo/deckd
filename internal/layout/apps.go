@@ -1,0 +1,333 @@
+package layout
+
+import (
+	"net/url"
+	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/face"
+)
+
+// The desktop apps on the deck: Dia's tabs, Slack, a Zoom or Meet call, and the AWS roles (package apps reads
+// them). Each is a home tile and a page; a call also turns one home row into its controls while it is on.
+func init() {
+	RegisterTile("browser", one(browserKey))
+	RegisterTile("slack", one(slackKey))
+	RegisterPage("browser", browserPage)
+	RegisterPage("slack", slackPage)
+	RegisterPage("aws", awsPage)
+}
+
+func browserName(in Input) string {
+	if b := strings.TrimSpace(in.Cfg.Browser); b != "" {
+		return strings.ToUpper(b)
+	}
+	return "BROWSER"
+}
+
+// browserKey opens the browser page: the docs, sites and artifacts pages, then the tabs open in Dia.
+func browserKey(in Input) Key {
+	d := in.Apps.Dia
+	f := face.Key{Kind: face.Tile, Icon: "browsers", Name: browserName(in), Mark: face.MarkPage, Lane: face.Quiet}
+	switch {
+	case d.Err == "ALLOW":
+		f.State = "ALLOW ACCESS"
+	case d.Running:
+		f.State = itoa(len(d.Tabs)) + " " + plural(len(d.Tabs), "TAB", "TABS")
+	}
+	return Key{Face: f, Tap: &Action{Kind: "view", View: "browser", Label: "browser"}, Ident: "browser"}
+}
+
+// browserPage: where to go (docs, sites, artifacts), then the tabs open in Dia, the ones he was on lately first.
+func browserPage(in Input) (string, string, []Key) {
+	var items []Key
+	for _, k := range []Key{docsKey(in), sitesKey(in), artifactsKey(in)} {
+		if k.Tap != nil {
+			items = append(items, k)
+		}
+	}
+	d := in.Apps.Dia
+	if d.Err == "ALLOW" {
+		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK SEE DIA", State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
+			Tap: &Action{Kind: "settings", Text: "automation", Label: "automation settings"}, Ident: "browser:allow"})
+	}
+	tabs := append([]apps.Tab(nil), d.Tabs...)
+	sort.SliceStable(tabs, func(i, j int) bool {
+		a, b := tabs[i], tabs[j]
+		if a.Seen.IsZero() != b.Seen.IsZero() {
+			return !a.Seen.IsZero()
+		}
+		return a.Seen.After(b.Seen)
+	})
+	for _, t := range tabs {
+		items = append(items, diaTabKey(t))
+	}
+	state := ""
+	switch {
+	case d.Running:
+		state = itoa(len(d.Tabs)) + " " + plural(len(d.Tabs), "TAB", "TABS") + " · RECENT FIRST"
+		if !fitsHeading(state) {
+			state = itoa(len(d.Tabs)) + " " + plural(len(d.Tabs), "TAB", "TABS")
+		}
+	case d.Err == "":
+		state = "NOT OPEN"
+	}
+	return browserName(in), state, items
+}
+
+func fitsHeading(s string) bool { return len([]rune(s)) <= 20 }
+
+// diaTabKey brings one Dia tab forward.
+func diaTabKey(t apps.Tab) Key {
+	name := tabName(t)
+	f := face.Key{Kind: face.Tile, Name: name, State: apps.Site(t.URL), Mark: face.MarkOut, Lane: face.Quiet}
+	if t.Front {
+		f.State = "IN FRONT"
+	}
+	return Key{Face: f, Tap: &Action{Kind: "tab", ID: t.Window + "/" + t.ID, Label: "tab " + name}, Ident: "tab:" + t.ID}
+}
+
+// tabName names a tab in a few words: a GitHub PR or issue by repo and number, a Meet call as such, anything else
+// by the start of its title (up to the first " - ", " | " or " · ").
+func tabName(t apps.Tab) string {
+	if u, err := url.Parse(t.URL); err == nil {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		switch {
+		case u.Host == "github.com" && len(parts) >= 4 && (parts[2] == "pull" || parts[2] == "issues"):
+			return strings.ToUpper(ShortRepo(parts[1])) + " #" + parts[3]
+		case u.Host == "meet.google.com" && len(parts) == 1 && len(parts[0]) == 12:
+			return "MEET CALL"
+		}
+	}
+	title := t.Title
+	for _, sep := range []string{" - ", " | ", " · ", " — ", " – "} {
+		if i := strings.Index(title, sep); i > 0 {
+			title = title[:i]
+		}
+	}
+	words := strings.FieldsFunc(strings.ToUpper(title), func(r rune) bool { return unicode.IsSpace(r) })
+	out := ""
+	for _, w := range words {
+		if len([]rune(out))+len([]rune(w))+1 > 26 {
+			break
+		}
+		out = strings.TrimSpace(out + " " + w)
+	}
+	if out == "" {
+		out = apps.Site(t.URL)
+	}
+	if out == "" {
+		out = "NEW TAB"
+	}
+	return out
+}
+
+// slackKey opens the Slack page; its line is what Slack's Dock badge says. Mentions and direct messages ask him
+// something, so they light the key.
+func slackKey(in Input) Key {
+	s := in.Apps.Slack
+	f := face.Key{Kind: face.Tile, Icon: "slack-logo", Name: "SLACK", Mark: face.MarkPage, Lane: face.Quiet}
+	switch n := s.Mentions(); {
+	case !s.Running:
+		f.State = "NOT OPEN"
+	case n > 0:
+		f.State, f.Lane = itoa(n)+" FOR YOU", face.Turn
+	case s.Badge != "":
+		f.State = "NEW POSTS"
+	}
+	return Key{Face: f, Tap: &Action{Kind: "view", View: "slack", Label: "slack"}, Ident: "slack"}
+}
+
+// slackPage: Slack itself (where the mentions are), then the channels from the settings, most used first.
+func slackPage(in Input) (string, string, []Key) {
+	s := in.Apps.Slack
+	open := face.Key{Kind: face.Tile, Icon: "slack-logo", Name: "OPEN SLACK", Mark: face.MarkOut, Lane: face.Quiet}
+	if n := s.Mentions(); n > 0 {
+		open.State, open.Lane = itoa(n)+" FOR YOU", face.Turn
+	}
+	items := []Key{{Face: open, Tap: &Action{Kind: "slack", Label: "open Slack"}, Ident: "slack:open"}}
+	for _, ch := range in.Cfg.Slack.Channels {
+		if in.Cfg.Slack.Team == "" {
+			break
+		}
+		name := strings.ToUpper(strings.NewReplacer("-", " ", "_", " ").Replace(strings.TrimPrefix(ch.Name, "#")))
+		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "hash", Name: name, Mark: face.MarkOut, Lane: face.Quiet},
+			Tap: &Action{Kind: "slack", ID: ch.ID, Label: "#" + ch.Name}, Ident: "slack:" + ch.ID})
+	}
+	state := ""
+	if len(in.Cfg.Slack.Channels) > 0 {
+		state = "YOUR CHANNELS"
+	}
+	return "SLACK", state, items
+}
+
+// awsPage: sign in when the sign-in ran out, the portal, links such as a prod access form, then a key per role
+// that opens the console in that role. A role that does not answer (prod access not granted now) is grey.
+func awsPage(in Input) (string, string, []Key) {
+	var items []Key
+	signedIn := !in.Snap.SSO.IsZero() && in.Now.Before(in.Snap.SSO)
+	if !signedIn && in.Cfg.SSO() != "" {
+		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "key", Name: "SIGN IN TO AWS", State: "EXPIRED", Lane: face.Stall, Mark: face.MarkOut},
+			Tap: &Action{Kind: "sso", Label: "aws sso login"}, Ident: "aws:signin"})
+	}
+	if in.Cfg.AWSPortal != "" {
+		items = append(items, urlKey("key", "AWS PORTAL", "ALL ACCOUNTS", in.Cfg.AWSPortal, "aws:portal"))
+	}
+	for _, l := range in.Cfg.AWS.Links {
+		items = append(items, urlKey(l.Icon, l.Name, l.State, l.URL, "aws:link:"+l.URL))
+	}
+	checked := map[string]apps.Role{}
+	for _, r := range in.Apps.AWS.Roles {
+		checked[r.Profile] = r
+	}
+	profiles := in.Cfg.AWSRoleProfiles()
+	for _, p := range profiles {
+		account, role := in.Cfg.AWSProfile(p)
+		console := in.Cfg.AWSConsoleURL(account, role)
+		if console == "" {
+			continue
+		}
+		label := strings.ToUpper(firstNonEmpty(in.Cfg.AWS.Accounts[account], account))
+		words := roleWords(role, in.Cfg.AWS.RoleDrop)
+		k := urlKey("", label, words, console, "aws:role:"+p)
+		k.Tap.Label = "AWS console " + p
+		if r, ok := checked[p]; ok && !r.OK {
+			k.Face.Dim = true
+			k.Face.State = r.Err
+			if r.Err == "NO ACCESS" {
+				k.Face.State = words + " · NO ACCESS"
+				if len([]rune(k.Face.State)) > 19 {
+					k.Face.State = "NO ACCESS NOW"
+				}
+			}
+		}
+		items = append(items, k)
+	}
+	state := ""
+	if signedIn {
+		state = "SIGNED IN TILL " + clock(in.Snap.SSO)
+	}
+	return "AWS", state, items
+}
+
+// roleWords names a role for a key: its words in capitals (FullAccess is FULL ACCESS, Infra_Read_Write is INFRA
+// READ-WRITE), without the words drop lists.
+func roleWords(role string, drop []string) string {
+	skip := map[string]bool{}
+	for _, d := range drop {
+		skip[strings.ToUpper(d)] = true
+	}
+	var words []string
+	cur := []rune{}
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToUpper(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	rs := []rune(role)
+	for i, r := range rs {
+		switch {
+		case r == '_' || r == '-' || r == ' ':
+			flush()
+		case unicode.IsUpper(r) && i > 0 && unicode.IsLower(rs[i-1]):
+			flush()
+			cur = append(cur, r)
+		default:
+			cur = append(cur, r)
+		}
+	}
+	flush()
+	var out []string
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		if skip[w] {
+			continue
+		}
+		if w == "DEVELOPMENT" {
+			w = "DEV"
+		}
+		if w == "READ" && i+1 < len(words) && words[i+1] == "WRITE" {
+			w, i = "READ-WRITE", i+1
+		}
+		out = append(out, w)
+	}
+	return strings.Join(out, " ")
+}
+
+// callOn reports whether a call is on: Zoom's meeting helper is running, or a Meet tab is in the call (not its
+// waiting room, and not a tab left open after it).
+func callOn(in Input) bool {
+	c := in.Apps.Call
+	return c.App == "zoom" || (c.App == "meet" && (c.Joined || c.Err != ""))
+}
+
+// callRow is the home row the call takes over, or -1.
+func callRow(in Input) int {
+	switch r := in.Cfg.CallRow; {
+	case r == -1:
+		return -1
+	case r >= 1 && r <= Rows:
+		return r - 1
+	}
+	return Rows - 1
+}
+
+// callKeys are the call's controls: mic, camera, hand, leave (a hold), and the call itself. When the deck cannot
+// read the call it says what to turn on in their place.
+func callKeys(in Input) []Key {
+	c := in.Apps.Call
+	app := map[string]string{"zoom": "ZOOM", "meet": "MEET"}[c.App]
+	front := Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "GO TO " + app, State: "IN CALL " + strings.ToUpper(Age(in.Now.Sub(c.Since))), Mark: face.MarkOut, Lane: face.Work},
+		Tap: &Action{Kind: "callfront", Label: "go to the call"}, Ident: "call:front"}
+	if c.Since.IsZero() {
+		front.Face.State = "IN CALL"
+	}
+	if c.Mic == "" && c.Cam == "" {
+		var allow Key
+		switch c.Err {
+		case "ACCESSIBILITY":
+			allow = Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK ZOOM", State: "ADD STREAM DECK", Lane: face.Stall, Mark: face.MarkOut},
+				Tap: &Action{Kind: "settings", Text: "accessibility", Label: "accessibility settings"}, Ident: "call:allow"}
+		case "ALLOW":
+			allow = Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK " + app, State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
+				Tap: &Action{Kind: "settings", Text: "automation", Label: "automation settings"}, Ident: "call:allow"}
+		case "JAVASCRIPT":
+			allow = Key{Face: face.Key{Kind: face.Flat, Lines: []string{"IN DIA: VIEW >", "DEVELOPER >", "ALLOW JAVASCRIPT", "FROM APPLE EVENTS"}, Lane: face.Notice}, Ident: "call:js"}
+		default:
+			allow = flatKey("video-camera", "IN A CALL", "CAN'T READ IT", face.Quiet, "call:unknown")
+		}
+		return []Key{allow, blank(), blank(), blank(), front}
+	}
+	mic := Key{Face: face.Key{Kind: face.Tile, Icon: "microphone", Name: "MIC ON", State: "TAP TO MUTE", Lane: face.Work},
+		Tap: &Action{Kind: "call", Text: "mic", Label: "mute"}, Ident: "call:mic:on"}
+	if c.Mic == "off" {
+		mic = Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MUTED", State: "TAP TO UNMUTE", Lane: face.Quiet},
+			Tap: &Action{Kind: "call", Text: "mic", Label: "unmute"}, Ident: "call:mic:off"}
+	}
+	cam := Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "CAMERA ON", State: "TAP TO STOP", Lane: face.Work},
+		Tap: &Action{Kind: "call", Text: "cam", Label: "camera off"}, Ident: "call:cam:on"}
+	if c.Cam == "off" {
+		cam = Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera-slash", Name: "CAMERA OFF", State: "TAP TO START", Lane: face.Quiet},
+			Tap: &Action{Kind: "call", Text: "cam", Label: "camera on"}, Ident: "call:cam:off"}
+	}
+	hand := blank()
+	switch c.Hand {
+	case "up":
+		hand = Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "HAND UP", State: "TAP TO LOWER", Lane: face.Turn},
+			Tap: &Action{Kind: "call", Text: "hand", Label: "lower hand"}, Ident: "call:hand:up"}
+	case "down":
+		hand = Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "RAISE HAND", Lane: face.Quiet},
+			Tap: &Action{Kind: "call", Text: "hand", Label: "raise hand"}, Ident: "call:hand:down"}
+	}
+	leave := blank()
+	if c.Leave {
+		leave = Key{Face: face.Key{Kind: face.Tile, Icon: "phone-x", Name: "LEAVE CALL", State: "HOLD 1 SECOND", Lane: face.Quiet},
+			Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO", "LEAVE THE CALL"}},
+			Hold:   &Action{Kind: "leave", Label: "leave the call"},
+			HoldMs: int(DoHold.Milliseconds()), Ident: "call:leave"}
+	}
+	return []Key{mic, cam, hand, leave, front}
+}

@@ -1,0 +1,6 @@
+{
+  "name": "deck-state",
+  "version": "0.1.0",
+  "description": "Writes each session's live state (status, turn origin, turn end, rate limits) to ~/.deckd/live/<sessionId>.json for the Stream Deck",
+  "network": { "hosts": [] }
+}

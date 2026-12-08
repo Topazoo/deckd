@@ -1,0 +1,9 @@
+# Built by go build and deckd bundle
+/bin/
+/dist/
+
+# Test data made from real transcripts stays on the machine that made it
+**/testdata/local/
+
+# Fuzz corpora the fuzzer finds locally (seeds live in the tests)
+**/testdata/fuzz/

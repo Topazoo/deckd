@@ -1,0 +1,762 @@
+// Package model keeps what the deck knows about one Claude Code session, built line by line from its transcript.
+//
+// Ported from the deck's JavaScript engine (engine/sessions.mjs, 2026-12-07), whose turn rules came from the author's
+// earlier Go daemon:
+//   - main thread only: not a sidechain and no agentId
+//   - a turn ends on a system record with subtype "turn_duration" or an assistant record with stop_reason "end_turn"
+//   - a usage limit is an API error whose error is "rate_limit" (or whose text says so); the reset time is read from
+//     "resets 4:30pm (America/Los_Angeles)" or "resets Sep 14 at 9pm (America/Los_Angeles)"
+//   - "[Request interrupted by user" ends the turn without arming a wait
+//   - AskUserQuestion and ExitPlanMode block until their tool_result arrives
+//   - who started a turn: turnOrigin, or the older origin.kind; task notifications continue the turn that started them
+//
+// Added for the deck: offered "! " commands in the turn's last text, PR links, Slack threads, Jira keys, artifact and
+// site links with their titles, TodoWrite progress, context size, API errors other than limits, Claude Code's own
+// recap (away_summary), and the bang commands the person typed.
+package model
+
+import (
+	"encoding/json"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Origin is who started a turn: the latest prompt's sender. Every prompt sets it, isMeta ones included.
+type Origin int
+
+const (
+	Person    Origin = iota // the person, at the composer
+	Agent                   // a peer message from another agent, an SDK caller or Claude Code itself
+	Scheduled               // a /loop or cron fire
+	Notify                  // a task report: background work Claude started has finished
+	Auto                    // Claude Code continuing by itself after a usage limit reset
+)
+
+// String names an origin for the snapshot: person, agent, scheduled, notify or auto.
+func (o Origin) String() string {
+	switch o {
+	case Agent:
+		return "agent"
+	case Scheduled:
+		return "scheduled"
+	case Notify:
+		return "notify"
+	case Auto:
+		return "auto"
+	}
+	return "person"
+}
+
+var turnOrigins = map[string]Origin{"human": Person, "scheduled": Scheduled, "auto_continuation": Auto, "peer": Agent, "sdk": Agent, "system": Agent, "coordinator": Agent, "task_notification": Notify}
+var originKinds = map[string]Origin{"human": Person, "auto-continuation": Auto, "peer": Agent, "coordinator": Agent, "task-notification": Notify}
+
+// originOf reads who sent a user record, from turnOrigin or else origin.kind; known is false when neither names one.
+func originOf(e *record) (origin Origin, known bool) {
+	if e.TurnOrigin != "" {
+		origin, known = turnOrigins[e.TurnOrigin]
+	}
+	if !known && e.Origin != nil {
+		origin, known = originKinds[e.Origin.Kind]
+	}
+	return origin, known
+}
+
+const interrupted = "[Request interrupted by user"
+
+// Limits on what one session keeps, so a long day does not grow memory without end.
+const (
+	maxLastText = 16 << 10 // the end of the last reply: offered commands and the ask live there
+	maxPerMap   = 200      // PRs, links, Jira keys, threads, files: the newest are kept
+)
+
+type Turn struct {
+	Origin    Origin
+	StartedAt time.Time
+}
+
+type QItem struct {
+	Q, Header string
+	Options   []string
+	Multi     bool
+}
+
+type Question struct {
+	Tool  string
+	At    time.Time
+	Items []QItem
+}
+
+type Limit struct {
+	At, ResetsAt time.Time // ResetsAt zero when the text gave no reset time
+	Text         string
+}
+
+type APIError struct {
+	At   time.Time
+	Text string
+}
+
+// Offer is a "! " command line Claude left for you at the end of a turn.
+type Offer struct {
+	Kind  string // merge, apply, approve, deploy, release, sso, script
+	Verb  string // MERGE, APPLY, APPROVE, RUN, RELEASE, SIGN IN
+	Ref   string // PR number, workflow, tag or profile, as the line gave it
+	Repo  string
+	Extra string
+	Cmd   string // the line without "! "
+}
+
+type PRRef struct {
+	Repo   string
+	Number int
+	URL    string
+	At     time.Time
+}
+
+type Link struct {
+	URL, Kind string
+	At        time.Time
+}
+
+type Thread struct {
+	Channel, TS string
+	At          time.Time
+	Sent        bool
+}
+
+type Todo struct {
+	Done, Total int
+	Now         string
+	At          time.Time
+}
+
+type Recap struct {
+	Text string
+	At   time.Time
+}
+
+type Bang struct {
+	Cmd string
+	At  time.Time
+}
+
+type pendingCall struct {
+	name  string
+	input map[string]json.RawMessage
+}
+
+// Session is the transcript state of one session. It is fed one line at a time and is not safe for concurrent use.
+type Session struct {
+	ID          string
+	Title       string
+	CustomTitle bool
+	Cwd, Branch string
+	Model       string
+	Planning    bool
+
+	Turn               *Turn // open turn, nil between turns
+	EndedAt            time.Time
+	EndReason          string // done, limit, aborted
+	LastOrigin         Origin
+	LastPromptAt       time.Time
+	LastPersonPromptAt time.Time
+	FirstPrompt        string
+
+	Question   *Question
+	Limit      *Limit
+	Error      *APIError
+	LastText   string
+	LastTextAt time.Time
+	Offers     []Offer
+	Activity   string
+	Recap      *Recap
+	LastBang   *Bang
+	AnsweredAt time.Time // the person ran a bang or a local slash command after the last turn ended: that answers it
+
+	PRs      map[string]PRRef     // "owner/repo#n"
+	Threads  map[string]Thread    // "C123:ts"
+	Jira     map[string]time.Time // key -> last seen
+	Links    map[string]Link      // url
+	Titles   map[string]string    // artifact url -> title
+	Files    map[string]time.Time // reports and pages this session wrote
+	CaseSlug string
+
+	Todo          *Todo
+	ContextTokens int
+	Compactions   int
+
+	Lines    int // lines fed
+	BadLines int // lines that were not JSON
+
+	pending map[string]pendingCall
+}
+
+// New returns an empty session.
+func New(id string) *Session {
+	s := &Session{ID: id}
+	s.init()
+	return s
+}
+
+func (s *Session) init() {
+	id := s.ID
+	*s = Session{ID: id, LastOrigin: Person}
+	s.PRs, s.Threads, s.Jira, s.Links = map[string]PRRef{}, map[string]Thread{}, map[string]time.Time{}, map[string]Link{}
+	s.Titles, s.Files, s.pending = map[string]string{}, map[string]time.Time{}, map[string]pendingCall{}
+}
+
+// ResetPending starts the session again: its transcript was truncated or replaced.
+func (s *Session) ResetPending() { s.init() }
+
+// Feed reads one transcript line.
+func (s *Session) Feed(line []byte) {
+	s.Lines++
+	var e record
+	if err := json.Unmarshal(line, &e); err != nil {
+		s.BadLines++
+		return
+	}
+	s.apply(&e)
+}
+
+var (
+	slackTools = regexp.MustCompile(`slack_(read_thread|send_message|read_channel|send_message_draft|schedule_message)$`)
+	urlRx      = regexp.MustCompile(`https://(?:claude\.ai/artifact/[\w-]+|notes\.granola\.ai/d/[\w-]+|[\w-]+\.slack\.com/archives/[\w/]+|[\w-]+\.atlassian\.net/[\w\-./?=]+|app\.usepylon\.com/[\w\-./?=]+)`)
+	hostURL    = regexp.MustCompile(`https://([\w-]+(?:\.[\w-]+)+)/[\w\-./#]+`)
+	projectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+	prRx       = regexp.MustCompile(`https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)`)
+	urlTail    = regexp.MustCompile(`[.,)]+$`)
+	invRx      = regexp.MustCompile(`investigations/([\w.-]+)`)
+	pageFile   = regexp.MustCompile(`(?i)\.(md|pdf|html|csv|png)$`)
+	artURL     = regexp.MustCompile(`https://claude\.ai/artifact/[\w-]+`)
+	artTitle   = regexp.MustCompile(`\\?"title\\?"\s*:\s*\\?"([^"\\]{1,80})`)
+	recapTail  = regexp.MustCompile(`\s*\((turn off|disable) recaps in /config\)\s*$`)
+	bangRx     = regexp.MustCompile(`(?s)<bash-input>(.*?)</bash-input>`)
+)
+
+// The hosts of your team sites and docs, and your ticket projects, come from the settings: main sets them once at
+// start, before any chat is read (SetLinkHosts, SetJiraKeys).
+var (
+	hostKinds = map[string]string{} // host -> "site" or "docs"
+	jiraRx    *regexp.Regexp        // nil: tickets are not looked for
+)
+
+// SetLinkHosts names the hosts of your team sites and docs pages, so a link a chat mentions on one of them shows on
+// TEAM SITES (or counts as a docs page). A host in both lists counts as a site.
+func SetLinkHosts(sites, docs []string) {
+	m := map[string]string{}
+	for kind, hosts := range map[string][]string{"docs": docs} {
+		for _, h := range hosts {
+			if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+				m[h] = kind
+			}
+		}
+	}
+	for _, h := range sites {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			m[h] = "site"
+		}
+	}
+	hostKinds = m
+}
+
+// SetJiraKeys names your ticket projects ("SHIP" finds SHIP-1234). Keys that are not capitals and digits are left
+// out; none turns ticket finding off.
+func SetJiraKeys(keys []string) {
+	var ok []string
+	for _, k := range keys {
+		if projectKey.MatchString(k) {
+			ok = append(ok, k)
+		}
+	}
+	if len(ok) == 0 {
+		jiraRx = nil
+		return
+	}
+	jiraRx = regexp.MustCompile(`\b(` + strings.Join(ok, "|") + `)-\d{2,6}\b`)
+}
+
+func linkKind(url string) string {
+	switch {
+	case strings.Contains(url, "claude.ai/artifact"):
+		return "artifact"
+	case strings.Contains(url, "notes.granola.ai"):
+		return "meeting"
+	case strings.Contains(url, ".slack.com/"):
+		return "slack"
+	case strings.Contains(url, ".atlassian.net/"):
+		return "jira"
+	case strings.Contains(url, "usepylon"):
+		return "pylon"
+	}
+	if m := hostURL.FindStringSubmatch(url); m != nil {
+		if k, ok := hostKinds[strings.ToLower(m[1])]; ok {
+			return k
+		}
+	}
+	return "link"
+}
+
+func (s *Session) harvest(text string, at time.Time) {
+	if text == "" {
+		return
+	}
+	for _, m := range prRx.FindAllStringSubmatch(text, -1) {
+		n := atoi(m[2])
+		if n > 0 {
+			s.PRs[m[1]+"#"+m[2]] = PRRef{Repo: m[1], Number: n, URL: m[0], At: at}
+		}
+	}
+	if jiraRx != nil {
+		for _, m := range jiraRx.FindAllString(text, -1) {
+			s.Jira[m] = at
+		}
+	}
+	add := func(m string) {
+		u := urlTail.ReplaceAllString(m, "")
+		s.Links[u] = Link{URL: u, Kind: linkKind(u), At: at}
+	}
+	for _, m := range urlRx.FindAllString(text, -1) {
+		add(m)
+	}
+	if len(hostKinds) > 0 {
+		for _, m := range hostURL.FindAllStringSubmatch(text, -1) {
+			switch hostKinds[strings.ToLower(m[1])] {
+			case "docs":
+				add(m[0]) // a docs link keeps its #section
+			case "site":
+				u, _, _ := strings.Cut(m[0], "#")
+				add(u)
+			}
+		}
+	}
+	trimMaps(s)
+}
+
+func atoi(d string) int {
+	n := 0
+	for _, c := range d {
+		if c < '0' || c > '9' || n > 1e8 {
+			return 0
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+func (s *Session) apply(e *record) {
+	at := parseTime(e.Timestamp)
+	if e.Cwd != "" {
+		s.Cwd = e.Cwd
+	}
+	if e.GitBranch != "" {
+		s.Branch = e.GitBranch
+	}
+	switch e.Type {
+	case "ai-title":
+		if !s.CustomTitle && e.AITitle != "" {
+			s.Title = e.AITitle
+		}
+		return
+	case "custom-title":
+		if e.CustomTitle != "" {
+			s.Title, s.CustomTitle = e.CustomTitle, true
+		}
+		return
+	case "permission-mode":
+		s.Planning = e.PermissionMode == "plan"
+		return
+	case "pr-link":
+		if e.PRNumber > 0 && e.PRRepository != "" {
+			s.PRs[e.PRRepository+"#"+itoa(e.PRNumber)] = PRRef{Repo: e.PRRepository, Number: e.PRNumber, URL: e.PRURL, At: at}
+		}
+		return
+	}
+	main := !e.IsSidechain && e.AgentID == ""
+	if e.Type == "system" {
+		if !main {
+			return
+		}
+		switch e.Subtype {
+		case "turn_duration":
+			s.endTurn(at, "done")
+		case "compact_boundary":
+			s.Compactions++
+		case "away_summary":
+			// Claude Code's own recap, written about 3 minutes after a turn ends unanswered: what the session is
+			// doing and what it needs next, in plain words.
+			if t := stringOf(e.Content); t != "" {
+				s.Recap = &Recap{Text: strings.TrimSpace(recapTail.ReplaceAllString(t, "")), At: at}
+			}
+		case "scheduled_task_fire":
+			s.Turn, s.LastOrigin = &Turn{Origin: Scheduled, StartedAt: at}, Scheduled
+		case "local_command":
+			s.answer(at)
+		}
+		return
+	}
+	m := e.Message
+	if m == nil || !main {
+		return
+	}
+	switch e.Type {
+	case "assistant":
+		s.assistant(e, m, at)
+	case "user":
+		s.user(e, m, at)
+	}
+}
+
+func (s *Session) assistant(e *record, m *message, at time.Time) {
+	if m.Usage != nil {
+		s.ContextTokens = m.Usage.Input + m.Usage.CacheRead + m.Usage.CacheCreate
+	}
+	if m.Model != "" && m.Model != "<synthetic>" {
+		s.Model = m.Model
+	}
+	content := blocks(m.Content)
+	for _, b := range content {
+		if b.Type != "tool_use" {
+			continue
+		}
+		in := object(b.Input)
+		s.pending[b.ID] = pendingCall{name: b.Name, input: in}
+		if s.Turn == nil && (s.EndedAt.IsZero() || at.After(s.EndedAt)) {
+			s.Turn = &Turn{Origin: s.LastOrigin, StartedAt: at} // work resumed after a stop hook, or the tail began mid-turn
+		}
+		s.Activity = activity(b.Name, in)
+		switch b.Name {
+		case "ExitPlanMode":
+			s.Question = &Question{Tool: b.Name, At: at, Items: []QItem{{Q: "Approve the plan?", Header: "Plan", Options: []string{"Approve", "Keep planning"}}}}
+		case "AskUserQuestion":
+			s.Question = &Question{Tool: b.Name, At: at, Items: questions(in)}
+		case "TodoWrite":
+			if t := todos(in, at); t != nil {
+				s.Todo = t
+			}
+		}
+		if slackTools.MatchString(b.Name) {
+			ch := str(in, "channel_id")
+			if ch == "" {
+				ch = str(in, "channel")
+			}
+			ts := firstOf(str(in, "thread_ts"), str(in, "message_ts"), str(in, "ts"))
+			if ch != "" {
+				sent := strings.Contains(b.Name, "send") || strings.Contains(b.Name, "schedule")
+				s.Threads[ch+":"+ts] = Thread{Channel: ch, TS: ts, At: at, Sent: sent}
+			}
+		}
+		inputText := string(b.Input)
+		s.harvest(inputText, at)
+		if mm := invRx.FindStringSubmatch(inputText); mm != nil {
+			s.CaseSlug = mm[1]
+		}
+		if b.Name == "Write" {
+			if p := str(in, "file_path"); pageFile.MatchString(p) {
+				s.Files[p] = at
+			}
+		}
+	}
+	if e.IsAPIErrorMessage || m.Model == "<synthetic>" {
+		t := textOf(m.Content)
+		if strings.Contains(string(e.Error), "rate_limit") || limitText.MatchString(t) {
+			l := &Limit{At: at, ResetsAt: ResetTime(t, at), Text: clip(t, 160)}
+			// A task report or a /loop fire that runs into the same limit again does not start a new stop.
+			if old := s.Limit; old != nil && (old.ResetsAt.IsZero() || at.Before(old.ResetsAt)) {
+				l.At = old.At
+				if l.ResetsAt.IsZero() {
+					l.ResetsAt = old.ResetsAt
+				}
+			}
+			s.Limit = l
+			s.endTurn(at, "limit")
+		} else {
+			s.Error = &APIError{At: at, Text: clip(t, 160)}
+		}
+		return
+	}
+	// Real output: the session is working again, so a usage limit is over (before its reset time too: the limit no
+	// longer applies). Until then the limit holds through task reports and /loop fires that run into it.
+	s.Limit = nil
+	if t := textOf(m.Content); t != "" {
+		if len(t) > maxLastText {
+			t = t[len(t)-maxLastText:]
+		}
+		s.LastText, s.LastTextAt, s.Error = t, at, nil
+		s.harvest(t, at)
+	}
+	if m.StopReason == "end_turn" {
+		s.endTurn(at, "done")
+	}
+}
+
+var limitText = regexp.MustCompile(`(?i)hit your (weekly|individual spend|session) limit|out of usage credits|usage limit`)
+
+func (s *Session) user(e *record, m *message, at time.Time) {
+	bs := blocks(m.Content)
+	results := false
+	for _, b := range bs {
+		if b.Type == "tool_result" {
+			results = true
+			break
+		}
+	}
+	if results {
+		for _, b := range bs {
+			if b.Type != "tool_result" {
+				continue
+			}
+			p, ok := s.pending[b.ToolUseID]
+			if ok && (p.name == "AskUserQuestion" || p.name == "ExitPlanMode") {
+				s.Question = nil
+			}
+			delete(s.pending, b.ToolUseID)
+			rt := stringOf(b.Content)
+			if rt == "" {
+				rt = textOf(b.Content)
+			}
+			if ok && (p.name == "Bash" || strings.HasPrefix(p.name, "mcp__claude-artifacts")) {
+				s.harvest(rt, at)
+			}
+			// An artifact's title: from the publish call's own input, else from the result next to its URL.
+			if ok && strings.HasPrefix(p.name, "mcp__claude-artifacts") && rt != "" {
+				url := artURL.FindString(rt)
+				title := firstOf(str(p.input, "title"), str(p.input, "artifact_title"))
+				if title == "" {
+					if mm := artTitle.FindStringSubmatch(rt); mm != nil {
+						title = mm[1]
+					}
+				}
+				if url != "" && title != "" {
+					s.Titles[url] = title
+				}
+			}
+		}
+		return
+	}
+	if e.IsCompactSummary {
+		s.Compactions++
+		return
+	}
+	// isMeta marks prompts Claude Code wrote rather than the person: a /loop fire, a peer message, auto-continue. Those
+	// carry an origin and are read as prompts; other isMeta lines (reminders, caveats, a skill's body) are not prompts.
+	origin, known := originOf(e)
+	if e.IsMeta && !known {
+		return
+	}
+	t := strings.TrimSpace(textOf(m.Content))
+	if strings.HasPrefix(t, interrupted) {
+		s.endTurn(at, "aborted")
+		return
+	}
+	// A bang command the person typed in the session. It is their own action, not a prompt: the turn state does not move,
+	// but an offered command he has now run himself is no longer waiting for the deck.
+	if strings.HasPrefix(t, "<bash-input>") {
+		if mm := bangRx.FindStringSubmatch(t); mm != nil {
+			cmd := strings.TrimSpace(mm[1])
+			s.LastBang = &Bang{Cmd: clip(cmd, 400), At: at}
+			kept := s.Offers[:0]
+			for _, o := range s.Offers {
+				if normSpace(o.Cmd) != normSpace(cmd) {
+					kept = append(kept, o)
+				}
+			}
+			s.Offers = kept
+		}
+		s.answer(at)
+		return
+	}
+	// A local slash command (/model, /config ...) is the person's own action too; Claude Code starts no model turn for it.
+	if !known && (strings.HasPrefix(t, "<command-name>") || strings.HasPrefix(t, "<command-message>")) {
+		s.answer(at)
+		return
+	}
+	if (known && origin == Notify) || (!known && strings.HasPrefix(t, "<task-notification>")) {
+		s.LastOrigin = Notify
+		if s.Turn == nil {
+			s.Turn = &Turn{Origin: Notify, StartedAt: at}
+		}
+		return
+	}
+	if !known {
+		if t == "" || strings.HasPrefix(t, "<") {
+			return
+		}
+		origin = Person
+	}
+	s.LastOrigin = origin
+	if origin == Person && s.FirstPrompt == "" {
+		s.FirstPrompt = clip(t, 200)
+	}
+	s.Turn = &Turn{Origin: origin, StartedAt: at}
+	s.LastPromptAt = at
+	if origin == Person {
+		s.LastPersonPromptAt = at
+		s.Error, s.Offers, s.Recap = nil, nil, nil
+		// The output of a bang comes next to the bang, tagged as his prompt: Claude Code hands it to Claude, which
+		// replies in a turn of his (2026-10-20 to 12-07: 1,278 of 1,293 such lines were followed by Claude's output, a
+		// median 3.5 s later). It is not a request to go on, so a usage limit waits for Claude's next real output.
+		if !strings.HasPrefix(t, "<bash-stdout>") && !strings.HasPrefix(t, "<bash-stderr>") {
+			s.Limit = nil
+		}
+	}
+}
+
+// answer records the person's own action in the session (a bang or a local slash command). After a finished turn it answers
+// that turn: the offered commands and Claude Code's recap of what it needed are done with, and the key stops asking.
+func (s *Session) answer(at time.Time) {
+	if s.Turn == nil && !s.EndedAt.IsZero() && at.After(s.EndedAt) {
+		s.AnsweredAt, s.Offers, s.Recap = at, nil, nil
+	}
+}
+
+// Answered reports whether the person answered the last finished turn themselves with a bang or a local slash command. It
+// holds until the next turn ends, so the key does not light again in the moment before Claude replies to a bang.
+func (s *Session) Answered() bool { return !s.AnsweredAt.IsZero() && s.AnsweredAt.After(s.EndedAt) }
+
+func (s *Session) endTurn(at time.Time, reason string) {
+	if reason == "done" && s.EndReason == "done" && s.Turn == nil {
+		s.EndedAt = at
+		return
+	}
+	s.Turn = nil
+	s.EndedAt = at
+	s.EndReason = reason
+	if reason == "done" {
+		s.Offers = OffersIn(s.LastText)
+	}
+}
+
+// offerKinds are the "! " lines the deck offers on a key. Only merge and apply run from the deck (gates package);
+// the others open the session or run a fixed local action.
+var offerKinds = []struct {
+	kind, verb string
+	rx         *regexp.Regexp
+}{
+	{"merge", "MERGE", regexp.MustCompile(`\bgh pr merge\s+(\d+)(?:.*?(?:--repo|-R)\s+([\w.-]+/[\w.-]+))?`)},
+	{"apply", "APPLY", regexp.MustCompile(`\bgh pr comment\s+(\d+)(?:.*?(?:--repo|-R)\s+([\w.-]+/[\w.-]+))?.*atlantis apply(?:\s+-d\s+(\S+))?`)},
+	{"approve", "APPROVE", regexp.MustCompile(`\bgh pr review\s+(\d+)(?:.*?(?:--repo|-R)\s+([\w.-]+/[\w.-]+))?.*--approve`)},
+	{"deploy", "RUN", regexp.MustCompile(`\bgh workflow run\s+(\S+)(?:.*?(?:--repo|-R)\s+([\w.-]+/[\w.-]+))?`)},
+	{"release", "RELEASE", regexp.MustCompile(`\bgh release create\s+(\S+)(?:.*?(?:--repo|-R)\s+([\w.-]+/[\w.-]+))?`)},
+	{"sso", "SIGN IN", regexp.MustCompile(`\baws sso login(?:.*?--(?:profile|sso-session)\s+(\S+))?`)},
+	{"script", "RUN", regexp.MustCompile(`\bbash\s+(\S+\.sh)\b.*--(apply|merge|release|publish|run)\b`)},
+}
+
+// OffersIn finds the "! " command lines in a reply.
+func OffersIn(text string) []Offer {
+	var out []Offer
+	for _, raw := range strings.Split(text, "\n") {
+		l := strings.Trim(strings.TrimSpace(raw), "`")
+		if !strings.HasPrefix(l, "! ") {
+			continue
+		}
+		cmd := strings.TrimSpace(l[2:])
+		for _, k := range offerKinds {
+			if m := k.rx.FindStringSubmatch(cmd); m != nil {
+				o := Offer{Kind: k.kind, Verb: k.verb, Cmd: cmd}
+				if len(m) > 1 {
+					o.Ref = m[1]
+				}
+				if len(m) > 2 {
+					o.Repo = m[2]
+				}
+				if len(m) > 3 {
+					o.Extra = m[3]
+				}
+				out = append(out, o)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func trimMaps(s *Session) {
+	if len(s.PRs) > maxPerMap {
+		oldestPR(s.PRs)
+	}
+	if len(s.Links) > maxPerMap {
+		oldestLink(s.Links)
+	}
+	if len(s.Jira) > maxPerMap {
+		oldestTime(s.Jira)
+	}
+}
+
+func oldestPR(m map[string]PRRef) {
+	var k string
+	var t time.Time
+	for kk, v := range m {
+		if k == "" || v.At.Before(t) {
+			k, t = kk, v.At
+		}
+	}
+	delete(m, k)
+}
+
+func oldestLink(m map[string]Link) {
+	var k string
+	var t time.Time
+	for kk, v := range m {
+		if k == "" || v.At.Before(t) {
+			k, t = kk, v.At
+		}
+	}
+	delete(m, k)
+}
+
+func oldestTime(m map[string]time.Time) {
+	var k string
+	var t time.Time
+	for kk, v := range m {
+		if k == "" || v.Before(t) {
+			k, t = kk, v
+		}
+	}
+	delete(m, k)
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	// Cut on a rune boundary.
+	for n > 0 && n < len(s) && s[n]&0xC0 == 0x80 {
+		n--
+	}
+	return s[:n]
+}
+
+func normSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func firstOf(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return string(b[i:])
+}

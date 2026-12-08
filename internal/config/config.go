@@ -1,0 +1,511 @@
+// Package config reads the deck's settings: everything that belongs to one person (GitHub login, review bot, browser,
+// launchers, AWS SSO session) lives here, outside the code, so the code holds no one's details.
+//
+// The file is JSON at ~/.config/deckd/config.json. Every field may be left out; Load fills the defaults and
+// Check reports fields that cannot work.
+package config
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Config is the whole settings file.
+type Config struct {
+	// GitHubLogin is whose PRs the deck may merge. Empty: read from `gh api user` at start.
+	GitHubLogin string `json:"githubLogin,omitempty"`
+	// TrustedAuthors are other PR authors whose PRs the deck may merge (bots you merge for). Empty by default.
+	TrustedAuthors []string `json:"trustedAuthors,omitempty"`
+	// ReviewBot is a bot whose verdict since the last push must be "approved" before a merge. Empty: none.
+	ReviewBot string `json:"reviewBot,omitempty"`
+	// Browser is the app web links open in, such as "Dia" or "Safari". Empty: the system default.
+	Browser string `json:"browser,omitempty"`
+	// BrowserSkip are URL patterns that open with the system default even when Browser is set (Slack links, which
+	// the Slack app handles).
+	BrowserSkip []string `json:"browserSkip,omitempty"`
+	// SSOSession is the AWS SSO session `aws sso login --sso-session` starts. Empty: the only one in ~/.aws/config.
+	SSOSession string `json:"ssoSession,omitempty"`
+	// Launchers are what START can begin from a copied link: a new Terminal window in Dir running Claude Code with
+	// Prompt, where {link} is the link.
+	Launchers []Launcher `json:"launchers,omitempty"`
+	// RepoDrop are words dropped from repo names on keys ("service" in service-card-api); RepoShort shortens words.
+	RepoDrop  []string          `json:"repoDrop,omitempty"`
+	RepoShort map[string]string `json:"repoShort,omitempty"`
+	// JiraKeys are your ticket projects: "SHIP" finds SHIP-1234 in a chat, and a chat with no better name is named
+	// by its ticket. Empty: tickets are not looked for.
+	JiraKeys []string `json:"jiraKeys,omitempty"`
+	// LabelDrop are words left out of the names the deck gives chats when there are others, such as your company's.
+	LabelDrop []string `json:"labelDrop,omitempty"`
+	// Apps are the apps an action may bring forward by name (the signing prompt's app). Default: 1Password.
+	Apps []string `json:"apps,omitempty"`
+	// Grid is the home screen as rows of tile names (deckd doctor lists the tiles). Empty: the default MK.2 grid.
+	Grid [][]string `json:"grid,omitempty"`
+	// Scripts are keys made by your own commands: put "script:<name>" in the grid. See package scripts.
+	Scripts map[string]Script `json:"scripts,omitempty"`
+	// Gates turns on the hold-to-run gates: "merge" runs gh pr merge, "apply" comments "atlantis apply" on the PR.
+	// Empty: gate keys show their PR's status and nothing runs from them.
+	Gates []string `json:"gates,omitempty"`
+
+	// Docs are the pages on the DOCS page, most used first (at most 13 show).
+	Docs []Link `json:"docs,omitempty"`
+	// Sites are pages pinned on the TEAM SITES page, after the ones your chats published or opened lately.
+	Sites []Link `json:"sites,omitempty"`
+	// Folders are where NEW CHAT starts a chat, most used first. Empty: the folders your recent chats ran in.
+	Folders []Folder `json:"folders,omitempty"`
+	// Links are named web pages a home key can open: put "link:<name>" in the grid.
+	Links map[string]Link `json:"links,omitempty"`
+	// AWSPortal is the AWS access portal the AWS key opens while you are signed in. Empty: the key only signs in.
+	AWSPortal string `json:"awsPortal,omitempty"`
+	// UsageURL is the page CLAUDE USE opens. Default: Claude's usage settings.
+	UsageURL string `json:"usageUrl,omitempty"`
+	// DocsTitle and SitesTitle are the words on the DOCS and SITES keys and atop their pages ("API DOCS").
+	DocsTitle  string `json:"docsTitle,omitempty"`
+	SitesTitle string `json:"sitesTitle,omitempty"`
+	// MergeMethod is how a PR page's hold merges when no chat offered its own merge line: squash, merge or rebase.
+	// Default: squash. A merge line a chat offered keeps its own method.
+	MergeMethod string `json:"mergeMethod,omitempty"`
+	// AwakeHours is how long KEEP AWAKE keeps the Mac awake, 1 to 24. Default: 8.
+	AwakeHours int `json:"awakeHours,omitempty"`
+	// AWS is the AWS page: which roles it lists and names for their accounts.
+	AWS AWS `json:"aws,omitempty"`
+	// Slack is the SLACK page: the workspace and the channels it opens.
+	Slack Slack `json:"slack,omitempty"`
+	// CallRow is the home row (1 to 3) that turns into the call's controls while a Zoom or Meet call is on: mic,
+	// camera, hand, leave, and the call itself. 0: the bottom row; -1: never.
+	CallRow int `json:"callRow,omitempty"`
+
+	problems []string // found while loading: refused names and kinds
+}
+
+// Link is a named web page a key opens.
+type Link struct {
+	Name  string `json:"name"`            // the words on the key
+	URL   string `json:"url"`             // https only
+	Icon  string `json:"icon,omitempty"`  // an icon name (deckd doctor lists them); empty for words alone
+	State string `json:"state,omitempty"` // a small line under the words
+}
+
+// Folder is a place NEW CHAT starts a chat.
+type Folder struct {
+	Name string `json:"name"` // the words on the key; empty: the folder's name
+	Dir  string `json:"dir"`  // ~ is your home
+}
+
+// webURL is a link the deck may open: https, no spaces, quotes or control characters.
+var webURL = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(?::\d+)?(?:/[A-Za-z0-9./_?=&%:+~#!,@;-]*)?$`)
+
+// WebURL reports whether the deck may open u.
+func WebURL(u string) bool { return len(u) <= 2000 && webURL.MatchString(u) }
+
+// GateOn reports whether a kind of gate ("merge", "apply") is turned on.
+func (c *Config) GateOn(kind string) bool {
+	if c == nil {
+		return false
+	}
+	for _, g := range c.Gates {
+		if g == kind {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	appName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$`) // an app's name, never an option
+	ssoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	login   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+	jiraKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`) // a ticket project, as SHIP in SHIP-1234
+)
+
+// Script is one script tile.
+type Script struct {
+	Command []string    `json:"command"`        // the program and its arguments, run without a shell; ~ is your home
+	Every   string      `json:"every"`          // how often, such as "30s" or "5m"; default 1m, at least 5s
+	Hold    *ScriptHold `json:"hold,omitempty"` // what a hold runs while the script says "armed": true
+}
+
+// ScriptHold is the command a script tile's hold runs. It lives only here, never in a script's output.
+type ScriptHold struct {
+	Run   []string `json:"run"`
+	Label string   `json:"label"`
+	Ms    int      `json:"ms"` // hold time; default 600, at least 600
+}
+
+// Interval is Every as a duration.
+func (s Script) Interval() time.Duration {
+	d, err := time.ParseDuration(s.Every)
+	if err != nil || d == 0 {
+		return time.Minute
+	}
+	if d < 5*time.Second {
+		return 5 * time.Second
+	}
+	return d
+}
+
+// Expand turns a leading ~/ into your home folder.
+func Expand(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		home, _ := os.UserHomeDir()
+		return filepath.Join(home, p[2:])
+	}
+	return p
+}
+
+// Launcher starts a Claude Code session from a copied link.
+type Launcher struct {
+	Name   string `json:"name"`   // shown on START, such as "Pylon case"
+	Match  string `json:"match"`  // a regular expression the whole link must match
+	Dir    string `json:"dir"`    // the folder the session starts in; ~ is your home
+	Prompt string `json:"prompt"` // the first prompt; {link} is replaced by the link
+	re     *regexp.Regexp
+}
+
+// Matches reports whether the launcher takes this link. A link with a quote, a space, a backslash or a shell
+// character never matches, whatever the pattern says, because it is typed into a shell.
+func (l *Launcher) Matches(link string) bool {
+	if l.re == nil || !safeLink.MatchString(link) {
+		return false
+	}
+	return l.re.MatchString(link)
+}
+
+var safeLink = regexp.MustCompile(`^https://[A-Za-z0-9./_?=&%:+~#-]{1,400}$`)
+
+// Path is where the config lives.
+func Path() string {
+	if p := os.Getenv("CLAUDE_DECK_CONFIG"); p != "" {
+		return p
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "deckd", "config.json")
+}
+
+// Load reads the config file; a missing file gives the defaults, a bad one gives the defaults and the error.
+func Load(path string) (*Config, error) {
+	c := &Config{}
+	b, err := os.ReadFile(path) // #nosec G304 -- the settings file; private() checks who can write it
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		err = nil
+	case err == nil:
+		if perr := private(path); perr != nil {
+			c, err = &Config{}, perr
+		} else if jerr := json.Unmarshal(b, c); jerr != nil {
+			c, err = &Config{}, fmt.Errorf("%s: %w", path, jerr)
+		}
+	}
+	c.fill()
+	return c, err
+}
+
+// private refuses a settings file someone else could have written. The file names commands the deck runs
+// (launchers, script holds) and which gates are on, so, as ssh does with its keys, the file and its folder must be
+// yours and writable by no one else. A symlinked file is checked where it really lives.
+func private(path string) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	for _, p := range []string{real, filepath.Dir(real)} {
+		st, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		if st.Mode().Perm()&0o022 != 0 {
+			return fmt.Errorf("%s can be written by other users, so the deck ignores the settings: run chmod go-w %s", p, p)
+		}
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
+			return fmt.Errorf("%s belongs to another user, so the deck ignores the settings", p)
+		}
+	}
+	return nil
+}
+
+func (c *Config) fill() {
+	switch c.MergeMethod {
+	case "":
+		c.MergeMethod = "squash"
+	case "squash", "merge", "rebase":
+	default:
+		c.problems = append(c.problems, fmt.Sprintf("mergeMethod %q is not squash, merge or rebase; squash is used", c.MergeMethod))
+		c.MergeMethod = "squash"
+	}
+	for _, t := range []*string{&c.DocsTitle, &c.SitesTitle} {
+		if len([]rune(*t)) > 24 || strings.IndexFunc(*t, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			c.problems = append(c.problems, fmt.Sprintf("%q is too long for a key title (24 letters); left out", *t))
+			*t = ""
+		}
+	}
+	if len(c.Apps) == 0 {
+		c.Apps = []string{"1Password"}
+	}
+	if c.Browser != "" && !appName.MatchString(c.Browser) {
+		c.problems = append(c.problems, fmt.Sprintf("browser %q is not an app name; links open in the system default", c.Browser))
+		c.Browser = ""
+	}
+	apps := c.Apps[:0:0]
+	for _, a := range c.Apps {
+		if appName.MatchString(a) {
+			apps = append(apps, a)
+		} else {
+			c.problems = append(c.problems, fmt.Sprintf("apps: %q is not an app name and is left out", a))
+		}
+	}
+	c.Apps = apps
+	kinds := c.Gates[:0:0]
+	for _, g := range c.Gates {
+		if g == "merge" || g == "apply" {
+			kinds = append(kinds, g)
+		} else {
+			c.problems = append(c.problems, fmt.Sprintf("gates: %q is not a kind of gate (merge, apply) and is left out", g))
+		}
+	}
+	c.Gates = kinds
+	if c.SSOSession != "" && !ssoName.MatchString(c.SSOSession) {
+		c.problems = append(c.problems, fmt.Sprintf("ssoSession %q is not a session name; SSO sign-in is off", c.SSOSession))
+	}
+	home, _ := os.UserHomeDir()
+	for i := range c.Launchers {
+		l := &c.Launchers[i]
+		if strings.HasPrefix(l.Dir, "~/") {
+			l.Dir = filepath.Join(home, l.Dir[2:])
+		}
+		if l.Match != "" {
+			l.re, _ = regexp.Compile("^(?:" + l.Match + ")$")
+		}
+	}
+	if c.UsageURL == "" {
+		c.UsageURL = "https://claude.ai/settings/usage"
+	}
+	for _, u := range []*string{&c.UsageURL, &c.AWSPortal} {
+		if *u != "" && !WebURL(*u) {
+			c.problems = append(c.problems, fmt.Sprintf("%q is not an https link the deck opens; left out", *u))
+			*u = ""
+		}
+	}
+	c.Docs = c.keepLinks("docs", c.Docs)
+	c.Sites = c.keepLinks("sites", c.Sites)
+	c.fillApps()
+	for name, l := range c.Links {
+		if kept := c.keepLinks("links."+name, []Link{l}); len(kept) == 1 {
+			c.Links[name] = kept[0]
+		} else {
+			delete(c.Links, name)
+		}
+	}
+	folders := c.Folders[:0:0]
+	for _, f := range c.Folders {
+		f.Dir = Expand(f.Dir)
+		if !filepath.IsAbs(f.Dir) || strings.IndexFunc(f.Dir, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			c.problems = append(c.problems, fmt.Sprintf("folders: %q is not a full folder path; left out", f.Dir))
+			continue
+		}
+		folders = append(folders, f)
+	}
+	c.Folders = folders
+}
+
+// keepLinks drops links with no name or a link the deck does not open, and says so.
+func (c *Config) keepLinks(where string, ls []Link) []Link {
+	out := ls[:0:0]
+	for _, l := range ls {
+		switch {
+		case strings.TrimSpace(l.Name) == "":
+			c.problems = append(c.problems, fmt.Sprintf("%s: a link with no name is left out", where))
+		case !WebURL(l.URL):
+			c.problems = append(c.problems, fmt.Sprintf("%s: %q is not an https link the deck opens; left out", where, l.URL))
+		default:
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// Check lists the problems that would stop a setting from working.
+func (c *Config) Check() []string {
+	out := append([]string(nil), c.problems...)
+	for _, k := range c.JiraKeys {
+		if !jiraKey.MatchString(k) {
+			out = append(out, fmt.Sprintf("jiraKeys: %q is not a project key (capitals and digits, like SHIP)", k))
+		}
+	}
+	for _, l := range c.Launchers {
+		if l.re == nil {
+			out = append(out, fmt.Sprintf("launcher %q: match is not a valid pattern", l.Name))
+		}
+		if st, err := os.Stat(l.Dir); err != nil || !st.IsDir() {
+			out = append(out, fmt.Sprintf("launcher %q: folder %s not found", l.Name, l.Dir))
+		}
+		if !strings.Contains(l.Prompt, "{link}") {
+			out = append(out, fmt.Sprintf("launcher %q: prompt has no {link}", l.Name))
+		}
+	}
+	for name, sc := range c.Scripts {
+		if len(sc.Command) == 0 {
+			out = append(out, fmt.Sprintf("script %q: no command", name))
+		} else if _, err := exec.LookPath(Expand(sc.Command[0])); err != nil {
+			out = append(out, fmt.Sprintf("script %q: %s not found", name, sc.Command[0]))
+		}
+		if sc.Hold != nil && len(sc.Hold.Run) == 0 {
+			out = append(out, fmt.Sprintf("script %q: hold has no run command", name))
+		}
+	}
+	return out
+}
+
+// Launcher returns the first launcher that takes the link.
+func (c *Config) Launcher(link string) *Launcher {
+	for i := range c.Launchers {
+		if c.Launchers[i].Matches(link) {
+			return &c.Launchers[i]
+		}
+	}
+	return nil
+}
+
+// OpensInBrowser reports whether a web link goes to the configured browser.
+func (c *Config) OpensInBrowser(url string) bool {
+	if c.Browser == "" {
+		return false
+	}
+	for _, p := range c.BrowserSkip {
+		if strings.Contains(url, p) {
+			return false
+		}
+	}
+	return true
+}
+
+// SSOProfile is the first profile in ~/.aws/config that signs in through the session SSO names. Empty when none
+// does.
+func (c *Config) SSOProfile() string {
+	if ps := c.SSOProfiles(); len(ps) > 0 {
+		return ps[0]
+	}
+	return ""
+}
+
+// SSOProfiles are the profiles in ~/.aws/config that sign in through the session SSO names, in the file's order:
+// the deck's sign-in check asks them in turn. Names that are not plain profile names are left out.
+func (c *Config) SSOProfiles() []string {
+	session := c.SSO()
+	if session == "" {
+		return nil
+	}
+	f, err := os.Open(AWSConfigPath()) // #nosec G304 -- the person's own AWS config; only profile and session names are read
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []string
+	profile := ""
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		switch {
+		case strings.HasPrefix(line, "[profile ") && strings.HasSuffix(line, "]"):
+			profile = strings.TrimSpace(line[len("[profile ") : len(line)-1])
+		case line == "[default]":
+			profile = "default"
+		case strings.HasPrefix(line, "["):
+			profile = ""
+		case profile != "":
+			k, v, ok := strings.Cut(line, "=")
+			if ok && strings.TrimSpace(k) == "sso_session" && strings.TrimSpace(v) == session && profileName.MatchString(profile) {
+				out = append(out, profile)
+				profile = "" // once each
+			}
+		}
+	}
+	return out
+}
+
+var profileName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+
+// SSO returns the SSO session name: the configured one, else the only [sso-session ...] in ~/.aws/config.
+func (c *Config) SSO() string {
+	if c.SSOSession != "" {
+		if !ssoName.MatchString(c.SSOSession) {
+			return "" // refused at load; never fall back to another session
+		}
+		return c.SSOSession
+	}
+	f, err := os.Open(AWSConfigPath()) // #nosec G304 -- the person's own AWS config; only session names are read
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var names []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, "[sso-session ") && strings.HasSuffix(line, "]") {
+			names = append(names, strings.TrimSpace(line[len("[sso-session "):len(line)-1]))
+		}
+	}
+	if len(names) == 1 && ssoName.MatchString(names[0]) {
+		return names[0]
+	}
+	return ""
+}
+
+// LinkHosts are the hosts of the team sites and docs pages in the settings: a link a chat mentions on one of them
+// shows on that page.
+func (c *Config) LinkHosts() (sites, docs []string) {
+	if c == nil {
+		return nil, nil
+	}
+	hosts := func(ls []Link) []string {
+		var hs []string
+		seen := map[string]bool{}
+		for _, l := range ls {
+			u, err := url.Parse(l.URL)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+				continue
+			}
+			if h := strings.ToLower(u.Hostname()); !seen[h] {
+				seen[h] = true
+				hs = append(hs, h)
+			}
+		}
+		return hs
+	}
+	return hosts(c.Sites), hosts(c.Docs)
+}
+
+// Login returns the GitHub login: the configured one, else the one gh is signed in as.
+func (c *Config) Login(gh string) string {
+	if c.GitHubLogin != "" {
+		return c.GitHubLogin
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // a stuck gh must not hold up the start
+	defer cancel()
+	out, err := exec.CommandContext(ctx, gh, "api", "user", "--jq", ".login").Output()
+	if err != nil {
+		return ""
+	}
+	if l := strings.TrimSpace(string(out)); login.MatchString(l) {
+		return l
+	}
+	return ""
+}
+
+// KeepAwakeHours is KEEP AWAKE's length: the settings' awakeHours, or 8 when unset or out of range.
+func (c *Config) KeepAwakeHours() int {
+	if c == nil || c.AwakeHours < 1 || c.AwakeHours > 24 {
+		return 8
+	}
+	return c.AwakeHours
+}

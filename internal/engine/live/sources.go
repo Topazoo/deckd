@@ -1,0 +1,550 @@
+package live
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+
+	"github.com/topazoo/deckd/internal/engine/gates"
+	"github.com/topazoo/deckd/internal/engine/github"
+	"github.com/topazoo/deckd/internal/engine/model"
+)
+
+var sourceNames = []string{"sessions", "transcripts", "procs", "focus", "agents", "github", "sso", "usage"}
+
+// Focus is what is in front: the app, and for Terminal the tty of the selected tab.
+type Focus struct {
+	App   string    `json:"app"`
+	Tty   string    `json:"tty"`
+	At    time.Time `json:"-"`
+	TabAt time.Time `json:"-"` // when the tab was last read
+}
+
+// Desk is the state around the sessions.
+type Desk struct {
+	SSOExpires time.Time `json:"-"`
+	SSOUnsure  bool      `json:"-"` // the cached token ended and AWS could not be asked (offline, say)
+	ssoAt      time.Time // when AWS last said the sign-in works
+	Signing    []Signing `json:"signing"`
+}
+
+// Usage is the opt-in statusLine feed (~/.deckd/statusline.json): weekly and five-hour percentages.
+type Usage struct {
+	Pct          int       `json:"pct"`
+	ResetsAt     time.Time `json:"-"`
+	Five         *int      `json:"five"`
+	FiveResetsAt time.Time `json:"-"`
+	At           time.Time `json:"-"`
+}
+
+// Agent is one entry of claude agents --json. Only background jobs need it: interactive sessions are in the registry.
+type Agent struct {
+	ID        string `json:"id"`
+	SessionID string `json:"sessionId"`
+	Pid       *int   `json:"pid"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Cwd       string `json:"cwd"`
+	Status    string `json:"status"`
+	State     string `json:"state"`
+	StartedAt int64  `json:"startedAt"`
+}
+
+// Cadences of the reads that have no event to listen to.
+const (
+	procsEvery      = time.Second      // signing prompts and ttys, in-process
+	focusEvery      = time.Second      // lsappinfo: the front app
+	tabSafetyEvery  = 5 * time.Second  // the Terminal tab, while Terminal is in front and nothing else said it moved
+	agentsEvery     = time.Minute      // background jobs
+	githubEvery     = time.Minute      // PRs the sessions mention
+	githubGateEvery = 15 * time.Second // while a gate is on the deck
+)
+
+func (h *Hub) startPollers(ctx context.Context) <-chan func(*Hub) {
+	out := make(chan func(*Hub), 16)
+	if h.cfg.NoPoll {
+		return out
+	}
+	send := func(f func(*Hub)) {
+		select {
+		case out <- f:
+		case <-ctx.Done():
+		}
+	}
+	kicks := map[string]chan struct{}{"focus": make(chan struct{}, 1), "github": make(chan struct{}, 1), "agents": make(chan struct{}, 1)}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case n := <-h.kick:
+				if c, ok := kicks[n]; ok {
+					select {
+					case c <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}
+	}()
+	go h.procsLoop(ctx, send)
+	go h.focusLoop(ctx, send, kicks["focus"])
+	go h.agentsLoop(ctx, send, kicks["agents"])
+	go h.githubLoop(ctx, send, kicks["github"])
+	go h.closedLoop(ctx, send)
+	go h.ssoLoop(ctx, send)
+	return out
+}
+
+// ssoLoop keeps the AWS key honest. The cached access token lasts an hour and is renewed only when an AWS command
+// runs, so a quiet hour makes a good sign-in look expired (observed 2026-12-07: the deck said EXPIRED while
+// sts get-caller-identity worked, and that call rewrote the cache with a new hour). When the cached token is about
+// to end, the hub asks AWS, at most every SSOCheckEvery: a working sign-in renews the cache, which the watcher reads;
+// a session that really ended stays expired; no answer (offline) makes the key say it cannot check.
+func (h *Hub) ssoLoop(ctx context.Context, send func(func(*Hub))) {
+	if h.cfg.SSOCheck == nil || h.cfg.NoPoll {
+		return
+	}
+	var last time.Time
+	every(ctx, time.Minute, nil, func(bool) {
+		now := h.cfg.Now()
+		h.mu.Lock()
+		exp := h.desk.SSOExpires
+		h.mu.Unlock()
+		if !ssoDue(exp, last, now) {
+			return
+		}
+		last = now
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Minute) // the check may ask several profiles in turn
+		ok, err := h.cfg.SSOCheck(cctx)
+		cancel()
+		send(func(h *Hub) { h.ssoChecked(now, ok, err) })
+	})
+}
+
+// ssoDue says whether to ask AWS now: a sign-in exists, its cached token ends within two minutes, and the last
+// question was at least SSOCheckEvery ago.
+func ssoDue(exp, last, now time.Time) bool {
+	return !exp.IsZero() && !exp.After(now.Add(2*time.Minute)) && (last.IsZero() || now.Sub(last) >= SSOCheckEvery)
+}
+
+// ssoChecked records what AWS said: the cache is read again (the check renews it), and a sign-in AWS confirmed
+// counts as good until the next check even if the cache did not move.
+func (h *Hub) ssoChecked(now time.Time, ok bool, err error) {
+	h.readSSO()
+	h.desk.SSOUnsure = false
+	switch {
+	case err != nil:
+		h.desk.SSOUnsure = !h.desk.SSOExpires.After(now)
+		h.cfg.Log("sso check: could not tell: %v", err)
+	case ok:
+		h.desk.ssoAt = now
+		if !h.desk.SSOExpires.After(now) {
+			h.desk.SSOExpires = now.Add(SSOCheckEvery + time.Minute)
+		}
+		h.cfg.Log("sso check: signed in; token now ends %s", h.desk.SSOExpires.Local().Format("15:04:05"))
+	default:
+		h.cfg.Log("sso check: the session ended")
+	}
+}
+
+// every runs f now, then every d and whenever kicked; f learns whether a kick started it.
+func every(ctx context.Context, d time.Duration, kick <-chan struct{}, f func(kicked bool)) {
+	t := time.NewTicker(d)
+	defer t.Stop()
+	f(true)
+	for {
+		kicked := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-kick:
+			kicked = true
+		}
+		f(kicked)
+	}
+}
+
+func (h *Hub) procsLoop(ctx context.Context, send func(func(*Hub))) {
+	every(ctx, procsEvery, nil, func(bool) {
+		ps, err := Procs()
+		h.mu.Lock()
+		sessionOfPid := map[int]string{}
+		for id, pid := range h.pidOf {
+			sessionOfPid[pid] = id
+		}
+		h.mu.Unlock()
+		send(func(h *Hub) {
+			if err != nil {
+				h.mark("procs", false, err)
+				return
+			}
+			h.desk.Signing = FindSigning(ps, sessionOfPid)
+			for id, pid := range h.pidOf {
+				if s := h.sessions[id]; s != nil {
+					s.Tty = ps[pid].Tty
+				}
+			}
+			h.mark("procs", true, nil)
+		})
+	})
+}
+
+// frontApp reads the front app's name with one lsappinfo call (the first entry of the visible list, front to back).
+func frontApp(ctx context.Context, run github.Runner) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := run(ctx, "/usr/bin/lsappinfo", "visibleProcessList")
+	if err != nil {
+		return "", err
+	}
+	s := string(out)
+	i := strings.Index(s, `"`)
+	if i < 0 {
+		return "", errors.New("no front app")
+	}
+	j := strings.Index(s[i+1:], `"`)
+	if j < 0 {
+		return "", errors.New("no front app")
+	}
+	return s[i+1 : i+1+j], nil
+}
+
+const tabScript = `tell application "Terminal" to get tty of selected tab of front window`
+
+func selectedTab(ctx context.Context, run github.Runner) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	out, err := run(ctx, "/usr/bin/osascript", "-e", tabScript)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(strings.TrimSpace(string(out)), "/dev/"), nil
+}
+
+// typedTty is the session tty read most recently: input from the keyboard updates a terminal's access time, so
+// typing in a tab shows here without asking Terminal.
+func typedTty(ttys []string) string {
+	best, bestAt := "", int64(0)
+	for _, t := range ttys {
+		var st syscall.Stat_t
+		if syscall.Stat("/dev/"+t, &st) != nil {
+			continue
+		}
+		if at := st.Atimespec.Nano(); at > bestAt {
+			best, bestAt = t, at
+		}
+	}
+	return best
+}
+
+func (h *Hub) focusLoop(ctx context.Context, send func(func(*Hub)), kick <-chan struct{}) {
+	var lastApp, lastTyped string
+	var tabAt time.Time
+	every(ctx, focusEvery, kick, func(kicked bool) {
+		app, err := frontApp(ctx, h.cfg.Run)
+		if err != nil {
+			send(func(h *Hub) { h.mark("focus", false, err) })
+			return
+		}
+		h.mu.Lock()
+		var ttys []string
+		for _, s := range h.sessions {
+			if s.Tty != "" {
+				ttys = append(ttys, s.Tty)
+			}
+		}
+		h.mu.Unlock()
+		typed := typedTty(ttys)
+		tty := ""
+		now := time.Now()
+		if app == "Terminal" {
+			if kicked || app != lastApp || typed != lastTyped || now.Sub(tabAt) >= tabSafetyEvery {
+				if t, err := selectedTab(ctx, h.cfg.Run); err == nil {
+					tty, tabAt = t, now
+				}
+			} else {
+				tty = "" // unchanged; keep the last read below
+			}
+		}
+		lastApp, lastTyped = app, typed
+		send(func(h *Hub) {
+			h.focus.App, h.focus.At = app, h.cfg.Now()
+			if app != "Terminal" {
+				h.focus.Tty = ""
+			} else if tty != "" {
+				h.focus.Tty, h.focus.TabAt = tty, h.cfg.Now()
+			}
+			h.mark("focus", true, nil)
+		})
+	})
+}
+
+// claudeBin finds the claude CLI: the Stream Deck app starts plugins with a short PATH.
+func claudeBin(home string) string {
+	for _, p := range []string{filepath.Join(home, ".local/bin/claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "claude"
+}
+
+func (h *Hub) agentsLoop(ctx context.Context, send func(func(*Hub)), kick <-chan struct{}) {
+	bin := claudeBin(h.cfg.Home)
+	every(ctx, agentsEvery, kick, func(bool) {
+		cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		out, err := h.cfg.Run(cctx, bin, "agents", "--json")
+		cancel()
+		var as []Agent
+		if err == nil {
+			err = json.Unmarshal(out, &as)
+		}
+		send(func(h *Hub) {
+			if err != nil {
+				h.mark("agents", false, err)
+				return
+			}
+			h.applyAgents(as)
+			h.mark("agents", true, nil)
+		})
+	})
+}
+
+// backgroundMaxAge: a background job takes part only while it is younger than this (the critic's August ghost rule).
+const backgroundMaxAge = 24 * time.Hour
+
+func (h *Hub) applyAgents(as []Agent) {
+	live := map[string]bool{}
+	for i := range as {
+		a := as[i]
+		if !ValidSessionID(a.SessionID) {
+			continue
+		}
+		live[a.SessionID] = true
+		if s := h.sessions[a.SessionID]; s != nil {
+			s.Agent = &a
+			continue
+		}
+		if a.Kind != "background" || h.cfg.Now().Sub(time.UnixMilli(a.StartedAt)) > backgroundMaxAge {
+			continue // interactive sessions come from the registry; old background jobs are ghosts
+		}
+		s := &Session{Agent: &a, Model: model.New(a.SessionID), FirstSeen: h.cfg.Now()}
+		s.Reg.Cwd, s.Reg.Name, s.Reg.Kind = a.Cwd, a.Name, a.Kind
+		h.sessions[a.SessionID] = s
+		h.attach(s)
+	}
+	for id, s := range h.sessions {
+		if s.Reg.Pid == 0 && s.Agent != nil && !live[id] {
+			h.drop(id)
+		}
+	}
+}
+
+// prKeys are the PRs worth reading: the newest twelve each session mentions, and every PR an offered gate names.
+func (h *Hub) prKeys() (keys []string, gate bool) {
+	seen := map[string]bool{}
+	add := func(k string) {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	for _, id := range h.ids() {
+		s := h.sessions[id]
+		for _, g := range gatesOf(s) {
+			gate = true
+			for _, k := range g.Keys() {
+				add(k)
+			}
+		}
+		type pr struct {
+			k  string
+			at time.Time
+		}
+		var prs []pr
+		for k, v := range s.Model.PRs {
+			prs = append(prs, pr{k, v.At})
+		}
+		sort.Slice(prs, func(i, j int) bool { return prs[i].at.After(prs[j].at) })
+		for i := 0; i < len(prs) && i < 12; i++ {
+			add(prs[i].k)
+		}
+	}
+	return keys, gate
+}
+
+func (h *Hub) githubLoop(ctx context.Context, send func(func(*Hub)), kick <-chan struct{}) {
+	var last time.Time
+	var lastKeys string
+	t := time.NewTicker(time.Second) // checks whether a read is due; a read itself is rare
+	defer t.Stop()
+	for {
+		h.mu.Lock()
+		keys, gate := h.prKeys()
+		h.mu.Unlock()
+		joined := strings.Join(keys, ",")
+		due := gate && time.Since(last) >= githubGateEvery || time.Since(last) >= githubEvery || joined != lastKeys
+		if due && len(keys) > 0 {
+			last, lastKeys = time.Now(), joined
+			prs, err := github.Fetch(ctx, h.cfg.Run, keys, h.cfg.Now())
+			send(func(h *Hub) {
+				if err != nil {
+					h.mark("github", false, err)
+					return
+				}
+				for k, v := range prs {
+					v.Ready = gates.Ready(&v)
+					h.prs[k] = v
+				}
+				h.mark("github", true, nil)
+			})
+		} else if len(keys) == 0 {
+			lastKeys = ""
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-kick:
+			last = time.Time{} // due on the next pass
+		}
+	}
+}
+
+// watchDesk watches the SSO token cache and the usage feed: both change rarely, and both are files.
+func (h *Hub) watchDesk() {
+	for _, d := range []string{filepath.Join(h.cfg.Home, ".aws", "sso", "cache"), filepath.Join(h.cfg.Home, ".deckd")} {
+		if _, err := os.Stat(d); err == nil && h.w != nil {
+			_ = h.w.Add(d)
+		}
+	}
+	h.mu.Lock()
+	h.readSSO()
+	h.readUsage()
+	h.mu.Unlock()
+}
+
+func (h *Hub) deskEvent(ev fsnotify.Event) bool {
+	switch filepath.Dir(ev.Name) {
+	case filepath.Join(h.cfg.Home, ".aws", "sso", "cache"):
+		before := h.desk.SSOExpires
+		h.readSSO()
+		return !before.Equal(h.desk.SSOExpires)
+	case filepath.Join(h.cfg.Home, ".deckd"):
+		if filepath.Base(ev.Name) == "statusline.json" {
+			h.readUsage()
+			return true
+		}
+	}
+	return false
+}
+
+// readSSO keeps the latest expiry among the SSO token files.
+func (h *Hub) readSSO() {
+	latest, err := SSOTokenEnds(h.cfg.Home)
+	if err != nil {
+		h.mark("sso", false, err)
+		return
+	}
+	h.desk.SSOExpires = latest
+	h.mark("sso", true, nil)
+}
+
+// SSOTokenEnds is the latest expiry among the AWS SSO token files under home. Only expiresAt is read out; the token
+// is never kept or printed. It touches no hub state, so the sign-in check may call it from its own goroutine.
+func SSOTokenEnds(home string) (time.Time, error) {
+	dir := filepath.Join(home, ".aws", "sso", "cache")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var latest time.Time
+	for _, e := range ents {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name())) // #nosec G304 -- a file listed in ~/.aws/sso/cache; only expiresAt is kept
+		if err != nil {
+			continue
+		}
+		var m map[string]json.RawMessage
+		if json.Unmarshal(b, &m) != nil {
+			continue
+		}
+		_, isToken := m["accessToken"]
+		clear(b)
+		var exp string
+		if isToken && json.Unmarshal(m["expiresAt"], &exp) == nil {
+			if t, err := time.Parse(time.RFC3339, exp); err == nil && t.After(latest) {
+				latest = t
+			}
+		}
+		clear(m)
+	}
+	return latest, nil
+}
+
+// toTime reads a reset time given as epoch seconds, epoch milliseconds or an ISO string.
+func toTime(raw json.RawMessage) time.Time {
+	var f float64
+	if json.Unmarshal(raw, &f) == nil {
+		if f < 1e12 {
+			return time.UnixMilli(int64(f * 1000))
+		}
+		return time.UnixMilli(int64(f))
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		t, _ := time.Parse(time.RFC3339, s)
+		return t
+	}
+	return time.Time{}
+}
+
+func (h *Hub) readUsage() {
+	p := filepath.Join(h.cfg.Home, ".deckd", "statusline.json")
+	b, err := os.ReadFile(p) // #nosec G304 -- the deck's own usage feed in ~/.deckd
+	if err != nil {
+		h.usage = nil
+		h.mark("usage", false, errors.New("no feed"))
+		return
+	}
+	fi, _ := os.Stat(p)
+	var j struct {
+		RateLimits struct {
+			SevenDay *struct {
+				Used     float64         `json:"used_percentage"`
+				ResetsAt json.RawMessage `json:"resets_at"`
+			} `json:"seven_day"`
+			FiveHour *struct {
+				Used     float64         `json:"used_percentage"`
+				ResetsAt json.RawMessage `json:"resets_at"`
+			} `json:"five_hour"`
+		} `json:"rate_limits"`
+	}
+	if json.Unmarshal(b, &j) != nil || j.RateLimits.SevenDay == nil {
+		h.usage = nil
+		h.mark("usage", false, errors.New("no weekly figure"))
+		return
+	}
+	u := &Usage{Pct: int(j.RateLimits.SevenDay.Used + 0.5), ResetsAt: toTime(j.RateLimits.SevenDay.ResetsAt)}
+	if fi != nil {
+		u.At = fi.ModTime()
+	}
+	if f := j.RateLimits.FiveHour; f != nil {
+		v := int(f.Used + 0.5)
+		u.Five, u.FiveResetsAt = &v, toTime(f.ResetsAt)
+	}
+	h.usage = u
+	h.sources["usage"].At, h.sources["usage"].OK = u.At, true
+}

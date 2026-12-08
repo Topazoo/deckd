@@ -1,0 +1,167 @@
+package layout
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/face"
+)
+
+// awsConfig writes an AWS CLI config with two roles on one sign-in, and points the deck at it.
+func awsConfig(t *testing.T) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config")
+	body := `[sso-session work]
+sso_start_url = https://example.awsapps.com/start
+[profile dev-admin]
+sso_session = work
+sso_account_id = 111111111111
+sso_role_name = FullAccess
+[profile prod-write]
+sso_session = work
+sso_account_id = 222222222222
+sso_role_name = Infra_Read_Write_Prod
+`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", p)
+}
+
+// With several roles, the AWS key opens a page with a key per role: the account's name and the role's words, the
+// console in that role on a press; a role AWS refuses now is grey and says so.
+func TestAWSPageHasAKeyPerRole(t *testing.T) {
+	awsConfig(t)
+	cfg := testCfg(t, config.Config{SSOSession: "work", AWSPortal: "https://example.awsapps.com/start",
+		AWS: config.AWS{Accounts: map[string]string{"111111111111": "Dev", "222222222222": "Prod"}, RoleDrop: []string{"PROD"},
+			Links: []config.Link{{Name: "PROD ACCESS REQUEST", URL: "https://forms.example.com/prod"}}}})
+	x := inp(t, snapOf(), NewMemory())
+	x.Cfg = cfg
+	if k := Layout(x)[5]; k.Tap == nil || k.Tap.Kind != "view" || k.Tap.View != "aws" || k.Face.Mark != face.MarkPage {
+		t.Fatalf("signed in, the AWS key opens the roles: %+v %+v", k.Face, k.Tap)
+	}
+	x.Apps.AWS.Roles = []apps.Role{{Profile: "prod-write", Err: "NO ACCESS"}, {Profile: "dev-admin", OK: true}}
+	x.View = View{Name: "aws"}
+	k := Layout(x)
+	if k[2].Face.Name != "AWS PORTAL" || k[3].Face.Name != "PROD ACCESS REQUEST" || k[3].Tap.URL != "https://forms.example.com/prod" {
+		t.Fatalf("portal, then the configured links: %+v / %+v", k[2].Face, k[3].Face)
+	}
+	dev, prod := k[4], k[5]
+	if dev.Face.Name != "DEV" || dev.Face.State != "FULL ACCESS" || dev.Face.Dim || dev.Tap == nil ||
+		dev.Tap.URL != "https://example.awsapps.com/start/#/console?account_id=111111111111&role_name=FullAccess" {
+		t.Fatalf("a role: account name, role words, the console in that role: %+v %+v", dev.Face, dev.Tap)
+	}
+	if prod.Face.Name != "PROD" || !prod.Face.Dim || !strings.Contains(prod.Face.State, "NO ACCESS") {
+		t.Fatalf("a role AWS refuses now is grey and says so: %+v", prod.Face)
+	}
+	x.Snap.SSO = t0.Add(-time.Minute)
+	if k := Layout(x)[2]; k.Face.Name != "SIGN IN TO AWS" || k.Tap == nil || k.Tap.Kind != "sso" {
+		t.Fatalf("signed out: signing in comes first on the page: %+v", k.Face)
+	}
+}
+
+func TestRoleWords(t *testing.T) {
+	for in, want := range map[string]string{
+		"FullAccess": "FULL ACCESS", "Infra_Read_Write_Prod": "INFRA READ-WRITE", "AdministratorAccess": "ADMINISTRATOR ACCESS",
+		"Infra_Read_General": "INFRA READ GENERAL", "developer-role": "DEVELOPER ROLE",
+	} {
+		if got := roleWords(in, []string{"prod"}); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Slack's Dock badge is a number for mentions and direct messages (they ask him something: amber) and a dot for
+// other new posts (grey); its page opens Slack, then each configured channel.
+func TestSlackKeyAndChannels(t *testing.T) {
+	cfg := testCfg(t, config.Config{Slack: config.Slack{Team: "T0ABC1234", Channels: []config.SlackChannel{{Name: "team-core", ID: "C0ABC1234"}}}})
+	x := inp(t, snapOf(), NewMemory())
+	x.Cfg = cfg
+	x.Apps.Slack = apps.Slack{Running: true, Badge: "3"}
+	if k := Layout(x)[10]; k.Face.Name != "SLACK" || k.Face.State != "3 FOR YOU" || k.Face.Lane != face.Turn || k.Tap.View != "slack" {
+		t.Fatalf("mentions: %+v", k.Face)
+	}
+	x.Apps.Slack.Badge = "•"
+	if k := Layout(x)[10]; k.Face.State != "NEW POSTS" || k.Face.Lane != face.Quiet {
+		t.Fatalf("other posts: %+v", k.Face)
+	}
+	x.View = View{Name: "slack"}
+	k := Layout(x)
+	if k[2].Tap == nil || k[2].Tap.Kind != "slack" || k[2].Tap.ID != "" || k[3].Face.Name != "TEAM CORE" || k[3].Tap.ID != "C0ABC1234" {
+		t.Fatalf("open Slack, then the channel: %+v %+v", k[2], k[3])
+	}
+}
+
+// The browser page lists Dia's tabs, the ones he was on lately first, each named in a few words.
+func TestBrowserPageListsRecentTabsFirst(t *testing.T) {
+	cfg := testCfg(t, config.Config{Browser: "Dia"})
+	x := inp(t, snapOf(), NewMemory())
+	x.Cfg = cfg
+	x.Apps.Dia = apps.Dia{Running: true, Tabs: []apps.Tab{
+		{Window: "1", ID: "10", Title: "Inbox - Mail", URL: "https://mail.example.com/"},
+		{Window: "1", ID: "11", Title: "feat: add the export by someone · Pull Request #12 · ledgerly/api", URL: "https://github.com/ledgerly/api/pull/12", Seen: t0.Add(-time.Minute)},
+		{Window: "2", ID: "12", Title: "Meet - abc-defg-hij", URL: "https://meet.google.com/abc-defg-hij", Seen: t0, Front: true},
+	}}
+	if k := Layout(x)[11]; k.Face.Name != "DIA" || k.Face.State != "3 TABS" || k.Tap.View != "browser" {
+		t.Fatalf("home key: %+v", k.Face)
+	}
+	x.View = View{Name: "browser"}
+	k := Layout(x)
+	var tabs []Key
+	for _, key := range k[2:] {
+		if key.Tap != nil && key.Tap.Kind == "tab" {
+			tabs = append(tabs, key)
+		}
+	}
+	if len(tabs) != 3 || tabs[0].Face.Name != "MEET CALL" || tabs[0].Face.State != "IN FRONT" || tabs[0].Tap.ID != "2/12" ||
+		tabs[1].Face.Name != "API #12" || tabs[2].Face.Name != "INBOX" {
+		t.Fatalf("tabs, latest first: %+v", tabs)
+	}
+	x.Apps.Dia = apps.Dia{Running: true, Err: "ALLOW"}
+	found := false
+	all := Layout(x)
+	for _, key := range all[2:] {
+		found = found || (key.Tap != nil && key.Tap.Kind == "settings" && key.Tap.Text == "automation")
+	}
+	if !found {
+		t.Fatal("refused: a key opens the Automation settings")
+	}
+}
+
+// In a call the bottom row is the call: mic and camera as they are, the hand, leaving on a hold, and the call itself.
+func TestACallTakesTheBottomRow(t *testing.T) {
+	x := inp(t, snapOf(), NewMemory())
+	x.Apps.Call = apps.Call{App: "zoom", Mic: "on", Cam: "off", Hand: "down", Leave: true, Since: t0.Add(-5 * time.Minute)}
+	k := Layout(x)
+	mic, cam, hand, leave, front := k[10], k[11], k[12], k[13], k[14]
+	if mic.Face.Name != "MIC ON" || mic.Tap == nil || mic.Tap.Kind != "call" || mic.Tap.Text != "mic" {
+		t.Fatalf("mic: %+v %+v", mic.Face, mic.Tap)
+	}
+	if cam.Face.Name != "CAMERA OFF" || cam.Tap.Text != "cam" || hand.Face.Name != "RAISE HAND" || hand.Tap.Text != "hand" {
+		t.Fatalf("camera and hand: %+v %+v", cam.Face, hand.Face)
+	}
+	if leave.Hold == nil || leave.Hold.Kind != "leave" || leave.HoldMs != int(DoHold.Milliseconds()) || leave.Tap == nil || leave.Tap.Kind != "say" {
+		t.Fatalf("leaving takes a hold: %+v", leave)
+	}
+	if front.Face.Name != "GO TO ZOOM" || front.Tap.Kind != "callfront" || !strings.HasPrefix(front.Face.State, "IN CALL") {
+		t.Fatalf("the call: %+v", front.Face)
+	}
+	x.Apps.Call = apps.Call{App: "meet", Window: "2", Tab: "12"} // a Meet tab in its waiting room
+	if k := Layout(x)[10]; k.Tap != nil && k.Tap.Kind == "call" {
+		t.Fatalf("not in the call yet: the row stays: %+v", k.Face)
+	}
+	x.Apps.Call = apps.Call{App: "zoom", Err: "ACCESSIBILITY"}
+	if k := Layout(x); k[10].Tap == nil || k[10].Tap.Kind != "settings" || k[10].Tap.Text != "accessibility" || k[14].Tap.Kind != "callfront" {
+		t.Fatalf("unreadable: what to turn on, and the call: %+v / %+v", k[10].Face, k[14].Face)
+	}
+	x.Cfg = testCfg(t, config.Config{CallRow: -1})
+	x.Apps.Call = apps.Call{App: "zoom", Mic: "on", Cam: "on", Leave: true}
+	if k := Layout(x)[10]; k.Tap != nil && k.Tap.Kind == "call" {
+		t.Fatalf("callRow -1: never: %+v", k.Face)
+	}
+}

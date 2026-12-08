@@ -1,0 +1,356 @@
+// Package github reads the pull requests the sessions mention, in one batched GraphQL call through the gh CLI:
+// state, checks, approval, mergeability and the Review Bot verdict since the last push. Ported from the deck's
+// engine/github.mjs (2026-12-07).
+//
+// A review bot, when the config names one, is read like this: APPROVED arrives as a review, COMMENT and
+// REQUEST_CHANGES as PR comments whose footer reads "verdict: `COMMENT`".
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Bot is the review bot's login, from the config; empty means no bot verdict is read or required.
+var Bot = ""
+
+// MaxPerCall bounds one GraphQL call.
+const MaxPerCall = 60
+
+// PR is one pull request as the deck uses it.
+type PR struct {
+	Key            string    `json:"key"` // "owner/repo#123"
+	Number         int       `json:"number"`
+	Repo           string    `json:"repo"`
+	Title          string    `json:"title"`
+	URL            string    `json:"url"`
+	Author         string    `json:"author"`
+	State          string    `json:"state"` // OPEN, MERGED, CLOSED
+	Draft          bool      `json:"draft"`
+	Mergeable      string    `json:"mergeable"`  // MERGEABLE, CONFLICTING, UNKNOWN
+	MergeState     string    `json:"mergeState"` // CLEAN, BEHIND, BLOCKED, DIRTY, HAS_HOOKS, UNSTABLE, UNKNOWN
+	Review         string    `json:"review"`     // APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, ""
+	Checks         string    `json:"checks"`     // pass, fail, pending, none
+	Failing        []string  `json:"failing"`
+	Pending        int       `json:"pending"`
+	Bot            string    `json:"bot"` // approved, changes, comment, stale, none
+	BotSuggestions *int      `json:"botSuggestions"`
+	Ready          bool      `json:"ready"`
+	MergedAt       time.Time `json:"mergedAt"`
+	PushedAt       time.Time `json:"pushedAt"`
+	HeadOid        string    `json:"headOid"`
+	Atlantis       *Atlantis `json:"atlantis,omitempty"` // what Atlantis says about the head commit; nil when it said nothing
+	Base           string    `json:"base"`
+	ReadAt         time.Time `json:"readAt"`
+}
+
+// GH is the gh binary. The Stream Deck app starts plugins with a short PATH, so it is found by absolute path.
+var GH = func() string {
+	for _, p := range []string{"/opt/homebrew/bin/gh", "/usr/local/bin/gh"} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "gh"
+}()
+
+// Env is the environment gh runs with: no prompts, no update notices.
+func Env() []string {
+	return append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1")
+}
+
+const frag = `fragment P on PullRequest { number title url state isDraft mergeable mergeStateStatus reviewDecision
+  author { login } headRefOid baseRefName updatedAt mergedAt
+  commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state contexts(first: 50) { nodes {
+    ... on CheckRun { name conclusion status } ... on StatusContext { context state description } } } } } } }
+  reviews(last: 20) { nodes { author { login } state submittedAt } }
+  comments(last: 20) { nodes { author { login } createdAt body url } } }`
+
+var safeName = regexp.MustCompile(`^[\w.-]+$`)
+
+// Key is the map key for a PR.
+func Key(repo string, n int) string { return repo + "#" + strconv.Itoa(n) }
+
+// SplitKey reads "owner/repo#123".
+func SplitKey(k string) (owner, name string, n int, ok bool) {
+	repo, num, found := strings.Cut(k, "#")
+	if !found {
+		return "", "", 0, false
+	}
+	owner, name, found = strings.Cut(repo, "/")
+	n, err := strconv.Atoi(num)
+	if !found || err != nil || n <= 0 || !safeName.MatchString(owner) || !safeName.MatchString(name) {
+		return "", "", 0, false
+	}
+	return owner, name, n, true
+}
+
+// Query builds the GraphQL query for keys (deduplicated, at most MaxPerCall) and returns the keys it covers in order.
+func Query(keys []string) (string, []string) {
+	seen := map[string]bool{}
+	var uniq []string
+	var parts []string
+	for _, k := range keys {
+		if seen[k] || len(uniq) >= MaxPerCall {
+			continue
+		}
+		owner, name, n, ok := SplitKey(k)
+		if !ok {
+			continue
+		}
+		seen[k] = true
+		parts = append(parts, fmt.Sprintf("p%d: repository(owner: %q, name: %q) { pullRequest(number: %d) { ...P } }", len(uniq), owner, name, n))
+		uniq = append(uniq, k)
+	}
+	if len(uniq) == 0 {
+		return "", nil
+	}
+	return "query { " + strings.Join(parts, "\n") + " }\n" + frag, uniq
+}
+
+// Runner runs a command and returns its standard output; tests replace it.
+type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+// Run runs a command without a shell.
+func Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- gh by absolute path, arguments checked (repo, number, head) and passed without a shell
+	cmd.Env = Env()
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return out, fmt.Errorf("%w: %s", err, msg)
+	}
+	return out, nil
+}
+
+// Fetch reads the PRs named by keys. PRs GitHub does not return (deleted, no access) are absent from the map.
+func Fetch(ctx context.Context, run Runner, keys []string, now time.Time) (map[string]PR, error) {
+	q, uniq := Query(keys)
+	if q == "" {
+		return map[string]PR{}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := run(ctx, GH, "api", "graphql", "-f", "query="+q)
+	if err != nil && len(out) == 0 {
+		return nil, err
+	}
+	var resp struct {
+		Data   map[string]*struct{ PullRequest *rawPR } `json:"data"`
+		Errors []struct{ Message string }               `json:"errors"`
+	}
+	if jerr := json.Unmarshal(out, &resp); jerr != nil {
+		if err != nil {
+			return nil, err
+		}
+		return nil, jerr
+	}
+	res := map[string]PR{}
+	for i, k := range uniq {
+		if d := resp.Data[fmt.Sprintf("p%d", i)]; d != nil && d.PullRequest != nil {
+			res[k] = Summarize(k, d.PullRequest, now)
+		}
+	}
+	if len(res) == 0 && len(resp.Errors) > 0 {
+		return nil, errors.New(resp.Errors[0].Message)
+	}
+	return res, nil
+}
+
+type rawPR struct {
+	Number           int    `json:"number"`
+	Title            string `json:"title"`
+	URL              string `json:"url"`
+	State            string `json:"state"`
+	IsDraft          bool   `json:"isDraft"`
+	Mergeable        string `json:"mergeable"`
+	MergeStateStatus string `json:"mergeStateStatus"`
+	ReviewDecision   string `json:"reviewDecision"`
+	Author           *struct {
+		Login string `json:"login"`
+	} `json:"author"`
+	HeadRefOid  string `json:"headRefOid"`
+	BaseRefName string `json:"baseRefName"`
+	MergedAt    string `json:"mergedAt"`
+	Commits     struct {
+		Nodes []struct {
+			Commit struct {
+				CommittedDate     string `json:"committedDate"`
+				StatusCheckRollup *struct {
+					Contexts struct {
+						Nodes []struct {
+							Name        string `json:"name"`
+							Conclusion  string `json:"conclusion"`
+							Status      string `json:"status"`
+							Context     string `json:"context"`
+							State       string `json:"state"`
+							Description string `json:"description"`
+						} `json:"nodes"`
+					} `json:"contexts"`
+				} `json:"statusCheckRollup"`
+			} `json:"commit"`
+		} `json:"nodes"`
+	} `json:"commits"`
+	Reviews struct {
+		Nodes []struct {
+			Author *struct {
+				Login string `json:"login"`
+			} `json:"author"`
+			State       string `json:"state"`
+			SubmittedAt string `json:"submittedAt"`
+		} `json:"nodes"`
+	} `json:"reviews"`
+	Comments struct {
+		Nodes []struct {
+			Author *struct {
+				Login string `json:"login"`
+			} `json:"author"`
+			CreatedAt string `json:"createdAt"`
+			Body      string `json:"body"`
+			URL       string `json:"url"`
+		} `json:"nodes"`
+	} `json:"comments"`
+}
+
+func ts(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339, s)
+	return t
+}
+
+var verdictRx = regexp.MustCompile("verdict:\\s*`?([A-Z_]+)`?")
+
+func failingConclusion(s string) bool {
+	switch s {
+	case "FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED":
+		return true
+	}
+	return false
+}
+
+// Summarize turns GitHub's answer into the deck's PR.
+func Summarize(key string, pr *rawPR, now time.Time) PR {
+	out := PR{Key: key, Number: pr.Number, Title: pr.Title, URL: pr.URL, State: pr.State, Draft: pr.IsDraft,
+		Mergeable: pr.Mergeable, MergeState: pr.MergeStateStatus, Review: pr.ReviewDecision, HeadOid: pr.HeadRefOid,
+		Base: pr.BaseRefName, MergedAt: ts(pr.MergedAt), ReadAt: now, Failing: []string{}}
+	out.Repo, _, _ = strings.Cut(key, "#")
+	if pr.Author != nil {
+		out.Author = pr.Author.Login
+	}
+	nctx := 0
+	var astat []atlantisStatus
+	if len(pr.Commits.Nodes) > 0 {
+		c := pr.Commits.Nodes[0].Commit
+		out.PushedAt = ts(c.CommittedDate)
+		if c.StatusCheckRollup != nil {
+			for _, x := range c.StatusCheckRollup.Contexts.Nodes {
+				nctx++
+				if x.Context != "" {
+					astat = append(astat, atlantisStatus{Context: x.Context, State: x.State, Description: x.Description})
+				}
+				name := x.Name
+				if name == "" {
+					name = x.Context
+				}
+				concl := x.Conclusion
+				if concl == "" {
+					concl = x.State
+				}
+				if failingConclusion(concl) {
+					out.Failing = append(out.Failing, name)
+				}
+				if (x.Status != "" && x.Status != "COMPLETED") || x.State == "PENDING" || x.State == "EXPECTED" {
+					out.Pending++
+				}
+			}
+		}
+	}
+	switch {
+	case len(out.Failing) > 0:
+		out.Checks = "fail"
+	case out.Pending > 0:
+		out.Checks = "pending"
+	case nctx > 0:
+		out.Checks = "pass"
+	default:
+		out.Checks = "none"
+	}
+	var acom []atlantisComment
+	for _, c := range pr.Comments.Nodes {
+		if c.Author != nil && strings.Contains(strings.ToLower(c.Author.Login), "atlantis") {
+			acom = append(acom, atlantisComment{At: ts(c.CreatedAt), Body: c.Body, URL: c.URL})
+		}
+	}
+	out.Atlantis = readAtlantis(astat, acom)
+	// The Review Bot's verdict since the last push: the newest of its reviews and its comments with a verdict footer.
+	type ev struct {
+		at          time.Time
+		verdict     string
+		suggestions *int
+	}
+	var evs []ev
+	for _, r := range pr.Reviews.Nodes {
+		if r.Author != nil && r.Author.Login == Bot && r.SubmittedAt != "" {
+			v := r.State
+			switch v {
+			case "APPROVED":
+				v = "APPROVE"
+			case "CHANGES_REQUESTED":
+				v = "REQUEST_CHANGES"
+			}
+			evs = append(evs, ev{at: ts(r.SubmittedAt), verdict: v})
+		}
+	}
+	for _, c := range pr.Comments.Nodes {
+		if c.Author == nil || c.Author.Login != Bot {
+			continue
+		}
+		if m := verdictRx.FindStringSubmatch(c.Body); m != nil {
+			n := 0
+			if _, after, ok := strings.Cut(c.Body, "### Suggestions"); ok {
+				sec, _, _ := strings.Cut(after, "\n### ")
+				for _, l := range strings.Split(sec, "\n") {
+					if strings.HasPrefix(l, "- ") {
+						n++
+					}
+				}
+			}
+			evs = append(evs, ev{at: ts(c.CreatedAt), verdict: m[1], suggestions: &n})
+		}
+	}
+	sort.SliceStable(evs, func(i, j int) bool { return evs[i].at.After(evs[j].at) })
+	switch {
+	case len(evs) == 0:
+		out.Bot = "none"
+	case evs[0].at.Before(out.PushedAt):
+		out.Bot = "stale"
+	case evs[0].verdict == "APPROVE":
+		out.Bot = "approved"
+	case evs[0].verdict == "REQUEST_CHANGES":
+		out.Bot = "changes"
+	default:
+		out.Bot = "comment"
+	}
+	if len(evs) > 0 {
+		out.BotSuggestions = evs[0].suggestions
+	}
+	// Ready is left to the hub, which sets it from the merge gate's own checks (gates.Ready), so the READY TO MERGE
+	// light and a hold can never disagree.
+	return out
+}
+
+// MergeableState reports whether GitHub's merge state lets a merge go ahead.
+func MergeableState(s string) bool { return s == "CLEAN" || s == "HAS_HOOKS" || s == "UNSTABLE" }

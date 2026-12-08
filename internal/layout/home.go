@@ -1,0 +1,540 @@
+package layout
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/topazoo/deckd/internal/engine/gates"
+	"github.com/topazoo/deckd/internal/engine/live"
+	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/intake/safe"
+	"github.com/topazoo/deckd/internal/render"
+)
+
+// Tile fills the places it has on the home grid. Keys gets the frame's input and how many places the tile has, and
+// returns that many keys in reading order (a shorter answer is padded with blank keys, a longer one cut).
+//
+// To add a tile: write a file with a function of this shape and register it in init:
+//
+//	func init() { RegisterTile("weather", TileFunc(weatherKeys)) }
+//
+// then put "weather" in the grid (config "grid"). Tiles read in.Snap (sessions, PRs, sources), in.Mem (chat keys,
+// seen marks), in.Cfg and in.Ext (data from extension sources). A key's Tap may only go, open or copy; anything that
+// changes something belongs on Hold, and package actions refuses it from a tap anyway.
+type Tile interface {
+	Keys(in Input, n int) []Key
+}
+
+// TileFunc makes a function a Tile.
+type TileFunc func(in Input, n int) []Key
+
+// Keys calls f.
+func (f TileFunc) Keys(in Input, n int) []Key { return f(in, n) }
+
+var (
+	tileMu sync.RWMutex
+	tiles  = map[string]Tile{}
+)
+
+// RegisterTile adds a tile by name. Names are unique.
+func RegisterTile(name string, t Tile) {
+	tileMu.Lock()
+	defer tileMu.Unlock()
+	if _, dup := tiles[name]; dup {
+		panic("layout: tile " + name + " registered twice")
+	}
+	tiles[name] = t
+}
+
+// Tiles lists the registered tile names.
+func Tiles() []string {
+	tileMu.RLock()
+	defer tileMu.RUnlock()
+	out := make([]string, 0, len(tiles))
+	for n := range tiles {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return append(out, "link:<name>", "script:<name>")
+}
+
+func tile(name string) (Tile, bool) {
+	if script, ok := strings.CutPrefix(name, "script:"); ok && script != "" {
+		return scriptKeys(script), true
+	}
+	if link, ok := strings.CutPrefix(name, "link:"); ok && link != "" {
+		return linkTile(link), true
+	}
+	tileMu.RLock()
+	defer tileMu.RUnlock()
+	t, ok := tiles[name]
+	return t, ok
+}
+
+// DefaultGrid is the MK.2 home: chats on top, then what to do in the order it has to happen (sign in, run what a chat
+// left, apply, merge) with Claude use at the end, then places. Config "grid" replaces it; a link key needs config
+// "links".
+var DefaultGrid = [][]string{
+	{"chats", "chats", "chats", "allchats", "newchat"},
+	{"aws", "commands", "plans", "prs", "usage"},
+	{"slack", "browser", "docs", "sites", "more"},
+}
+
+// gridOf is the configured grid when it has the device's shape, else the default.
+func gridOf(in Input) [][]string {
+	if in.Cfg != nil {
+		if g := in.Cfg.Grid; len(g) == Rows {
+			ok := true
+			for _, row := range g {
+				ok = ok && len(row) == Cols
+			}
+			if ok {
+				return g
+			}
+		}
+	}
+	return DefaultGrid
+}
+
+// CheckGrid reports what is wrong with a configured grid: its shape and unknown tiles.
+func CheckGrid(g [][]string) []string {
+	if len(g) == 0 {
+		return nil
+	}
+	var out []string
+	if len(g) != Rows {
+		out = append(out, fmt.Sprintf("grid: %d rows, the MK.2 has %d", len(g), Rows))
+	}
+	for r, row := range g {
+		if len(row) != Cols {
+			out = append(out, fmt.Sprintf("grid row %d: %d keys, the MK.2 has %d", r+1, len(row), Cols))
+		}
+		for _, name := range row {
+			if _, ok := tile(name); !ok {
+				out = append(out, fmt.Sprintf("grid: no tile named %q (tiles: %v)", name, Tiles()))
+			}
+		}
+	}
+	return out
+}
+
+// positions lists, for each tile name in the grid, its key indexes in reading order.
+func positions(g [][]string) (order []string, at map[string][]int) {
+	at = map[string][]int{}
+	for r, row := range g {
+		for c, name := range row {
+			if _, seen := at[name]; !seen {
+				order = append(order, name)
+			}
+			at[name] = append(at[name], r*Cols+c)
+		}
+	}
+	return order, at
+}
+
+// home draws the grid: each tile once, with all its places.
+func home(in Input) [N]Key {
+	var k [N]Key
+	for i := range k {
+		k[i] = blank()
+	}
+	order, at := positions(gridOf(in))
+	for _, name := range order {
+		idx := at[name]
+		t, ok := tile(name)
+		if !ok {
+			for _, i := range idx {
+				k[i] = Key{Face: face.Key{Kind: face.Flat, Name: "NO TILE", State: name, Lane: face.Stall}, Ident: "missing:" + name}
+			}
+			continue
+		}
+		keys := safeKeys(t, in, len(idx), name)
+		for j, i := range idx {
+			if j < len(keys) {
+				k[i] = keys[j]
+			}
+		}
+	}
+	// In a call, one row is the call's controls: muting has to be one press from home, not behind a page.
+	if r := callRow(in); r >= 0 && callOn(in) {
+		var keys []Key
+		safe.Do("call row", func() { keys = callKeys(in) })
+		for c := 0; c < Cols && c < len(keys); c++ {
+			k[r*Cols+c] = keys[c]
+		}
+	}
+	return k
+}
+
+// safeKeys calls a tile; a tile that panics shows its name in red instead of taking the deck down.
+func safeKeys(t Tile, in Input, n int, name string) []Key {
+	var keys []Key
+	if safe.Do("tile "+name, func() { keys = t.Keys(in, n) }) {
+		return keys
+	}
+	keys = make([]Key, n)
+	for i := range keys {
+		keys[i] = Key{Face: face.Key{Kind: face.Flat, Name: "TILE FAILED", State: name, Lane: face.Stall}, Ident: "failed:" + name}
+	}
+	return keys
+}
+
+func init() {
+	RegisterTile("blank", TileFunc(func(in Input, n int) []Key { return nil }))
+	RegisterTile("chats", TileFunc(chatsTile))
+	RegisterTile("allchats", one(allChatsKey))
+	RegisterTile("newchat", one(newChatKey))
+	RegisterTile("aws", one(awsKey))
+	RegisterTile("commands", one(commandsKey))
+	RegisterTile("plans", one(plansKey))
+	RegisterTile("prs", one(prsKey))
+	RegisterTile("usage", one(usageKey))
+	RegisterTile("docs", one(docsKey))
+	RegisterTile("sites", one(sitesKey))
+	RegisterTile("artifacts", one(artifactsKey))
+	RegisterTile("more", one(moreKey))
+}
+
+// one makes a single-key tile.
+func one(f func(in Input) Key) Tile {
+	return TileFunc(func(in Input, n int) []Key { return []Key{f(in)} })
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+func sessionsByID(in Input) map[string]live.SessionSnap {
+	out := make(map[string]live.SessionSnap, len(in.Snap.Sessions))
+	for _, s := range in.Snap.Sessions {
+		out[s.ID] = s
+	}
+	return out
+}
+
+// chatsTile is the home chat row: the chats waiting on him, each on the key Memory gave it.
+func chatsTile(in Input, n int) []Key {
+	out := make([]Key, n)
+	for i := range out {
+		out[i] = blank()
+	}
+	byID := sessionsByID(in)
+	var shown []live.SessionSnap
+	for id, place := range in.Mem.Chats {
+		if s, ok := byID[id]; ok && place < n {
+			shown = append(shown, s)
+		}
+	}
+	names := distinctNames(shown)
+	for _, s := range shown {
+		out[in.Mem.Chats[s.ID]] = chatKey(in, s, names[s.ID])
+	}
+	if len(shown) == 0 && n > 0 {
+		out[0] = Key{Face: face.Key{Kind: face.Flat, Icon: "check-circle", Name: "NO CHATS WAITING", Lane: face.OK}, Ident: "chats:none"}
+	}
+	return out
+}
+
+func allChatsKey(in Input) Key {
+	open, working := len(in.Snap.Sessions), 0
+	for _, s := range in.Snap.Sessions {
+		if s.Lane == "work" {
+			working++
+		}
+	}
+	f := face.Key{Kind: face.Tile, Icon: "chats-circle", Name: "ALL CHATS", Mark: face.MarkPage, Lane: face.Quiet}
+	switch {
+	case in.Mem.waitingOff > 0:
+		f.State, f.Lane = fmt.Sprintf("+%d WAITING", in.Mem.waitingOff), face.Turn
+		if working > 0 { // the working count stays (round 7: both readers saw it vanish when the key turned amber)
+			f.Lines = []string{"ALL CHATS", fmt.Sprintf("%d WORKING", working)}
+		}
+	case working > 0:
+		f.State, f.Lane = fmt.Sprintf("%d WORKING", working), face.Work
+	case open > 0:
+		f.State = fmt.Sprintf("%d OPEN", open)
+	default:
+		f.State = "NONE OPEN"
+	}
+	return Key{Face: f, Tap: &Action{Kind: "view", View: "chats", Label: "all chats"}, Ident: "allchats"}
+}
+
+func newChatKey(in Input) Key {
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "plus-circle", Name: "NEW CHAT", Mark: face.MarkPage, Lane: face.Quiet},
+		Tap: &Action{Kind: "view", View: "newchat", Label: "new chat"}, Ident: "newchat"}
+}
+
+// awsKey always does something: while signed in it opens the AWS access portal (opened on 18 of 30 days), and once
+// the sign-in has run out it starts it again (the browser approval is the confirmation, so it is a tap).
+func awsKey(in Input) Key {
+	f := face.Key{Kind: face.Tile, Icon: "key", Name: "AWS", Lane: face.Quiet}
+	k := Key{Ident: "aws"}
+	switch {
+	case in.Cfg.SSO() == "":
+		f.State, f.Dim = "NOT SET UP", true
+	case (in.Snap.SSO.IsZero() || !in.Now.Before(in.Snap.SSO)) && in.Snap.SSOUnsure:
+		// The cached sign-in ended and AWS could not be asked (offline, say): no red for what may be fine.
+		f.State, f.Mark = "CAN'T CHECK", face.MarkOut
+		k.Tap, k.Ident = &Action{Kind: "sso", Label: "aws sso login"}, "aws:unsure"
+	case in.Snap.SSO.IsZero() || !in.Now.Before(in.Snap.SSO):
+		f.Name, f.State, f.Lane, f.Mark = "SIGN IN TO AWS", "EXPIRED", face.Stall, face.MarkOut
+		k.Tap, k.Ident = &Action{Kind: "sso", Label: "aws sso login"}, "aws:expired"
+	default:
+		// Signed in: the key opens the AWS page, a key per role (round 9: with several roles one portal key did
+		// not say which role a press would use).
+		f.State, f.Mark = "SIGNED IN", face.MarkPage
+		k.Tap = &Action{Kind: "view", View: "aws", Label: "aws"}
+	}
+	k.Face = f
+	return k
+}
+
+// count is a home count key: a zero is grey and does nothing; anything else is amber and opens its page.
+func count(n int, label []string, view, ident string) Key {
+	f := face.Key{Kind: face.Count, Name: itoa(n), Lines: label, Lane: face.Quiet}
+	k := Key{Ident: ident}
+	if n == 0 {
+		f.Dim = true
+	} else {
+		f.Lane, f.Mark = face.Decide, face.MarkPage
+		k.Tap = &Action{Kind: "view", View: view, Label: view}
+	}
+	k.Face = f
+	return k
+}
+
+func commandsKey(in Input) Key {
+	n := len(commandsOf(in))
+	// Named like PRS TO MERGE and PLANS TO APPLY: what you do with them. FROM CHATS left both round-7 readers unsure
+	// what a command from a chat was until they opened the page.
+	return count(n, []string{plural(n, "COMMAND TO RUN", "COMMANDS TO RUN")}, "commands", "commands")
+}
+
+func plansKey(in Input) Key {
+	ps := plansOf(in)
+	k := count(len(ps), []string{plural(len(ps), "PLAN TO APPLY", "PLANS TO APPLY")}, "plans", "plans")
+	if len(ps) == 1 {
+		k.Face.State = fitWords(19, planWhere(ps[0].g.Gate), planProject(ps[0].g.Gate))
+	}
+	return k
+}
+
+// prsKey counts his PRs ready to merge, says how many fail their checks, and always opens his PR list while he has
+// open PRs (a count of zero would otherwise hide the list).
+func prsKey(in Input) Key {
+	prs := myPRs(in)
+	ready, failing := 0, 0
+	for _, p := range prs {
+		if p.Ready {
+			ready++
+		}
+		if p.Checks == "fail" || p.Mergeable == "CONFLICTING" {
+			failing++
+		}
+	}
+	f := face.Key{Kind: face.Count, Name: itoa(ready), Lines: []string{plural(ready, "PR TO MERGE", "PRS TO MERGE")}, Lane: face.Quiet}
+	if ready > 0 {
+		f.Lane = face.Decide
+	} else {
+		f.Dim = true
+	}
+	switch {
+	case failing > 0 && ready > 0: // a failing PR is never one of the ready ones
+		f.State, f.StateLane = fmt.Sprintf("%d OTHER FAILING", failing), face.Stall
+	case failing > 0:
+		f.State, f.StateLane = fmt.Sprintf("%d FAILING", failing), face.Stall
+	case len(prs) > 0:
+		f.State = fmt.Sprintf("%d OPEN", len(prs))
+	}
+	k := Key{Face: f, Ident: "prs"}
+	if len(prs) > 0 {
+		k.Face.Mark = face.MarkPage
+		k.Tap = &Action{Kind: "view", View: "prs", Label: "my PRs"}
+	}
+	if stale, mins := githubStale(in); stale && len(prs) > 0 {
+		k.Face.StaleMin = &mins
+	}
+	return k
+}
+
+// usageKey shows the Claude window nearer its limit, named, with when it resets; at a limit it says when Claude is
+// back, with the day, in plain words: nothing on the deck can fix a limit, so it is not red.
+func usageKey(in Input) Key {
+	k := Key{Ident: "usage"}
+	if in.Cfg.UsageURL != "" {
+		k.Tap = &Action{Kind: "url", URL: in.Cfg.UsageURL, Label: "Claude usage"}
+	}
+	mark := ""
+	if k.Tap != nil {
+		mark = face.MarkOut
+	}
+	u := in.Snap.Usage
+	if u == nil {
+		k.Face = face.Key{Kind: face.Tile, Icon: "sparkle", Name: "CLAUDE USE", State: "NOT READ YET", Mark: mark, Lane: face.Quiet}
+		return k
+	}
+	// Both limits, each in its own row and place, under CLAUDE USED: round 7's readers asked whether 36% was used or
+	// left, and read the switch from the weekly number to the 5-hour one as a jump. Near a limit its row turns amber
+	// (no fill: nothing to press; red stays for what a press fixes).
+	var bars []face.Bar
+	if u.Five != nil {
+		bars = append(bars, face.Bar{Label: "5H LIMIT", Pct: *u.Five, Warn: *u.Five >= UsageWarn})
+	}
+	bars = append(bars, face.Bar{Label: "WEEK LIMIT", Pct: u.Pct, Warn: u.Pct >= UsageWarn})
+	// The bottom line is about the limit nearer its end: when it resets, or when Claude is back.
+	pct, resets, which := u.Pct, u.ResetsAt, "WEEK"
+	if u.Five != nil && *u.Five > u.Pct {
+		pct, resets, which = *u.Five, u.FiveResetsAt, "5H"
+	}
+	line := ""
+	switch {
+	case pct >= 100:
+		line = fitWords(19, which+" "+backWords(resets, in.Now), backWords(resets, in.Now))
+	case pct >= UsageWarn:
+		line = fitWords(19, which+" "+resetWords(resets, in.Now), resetWords(resets, in.Now))
+	}
+	f := face.Key{Kind: face.Meter, Name: "CLAUDE USED", Bars: bars, State: line, Mark: mark, Lane: face.Quiet}
+	if src, ok := in.Snap.Sources["usage"]; ok && src.Stale {
+		m := int(in.Now.Sub(src.At).Minutes())
+		f.StaleMin = &m
+	}
+	k.Face = f
+	return k
+}
+
+// UsageWarn is the share of a Claude limit at which CLAUDE USE shows amber words (no fill: nothing to press).
+const UsageWarn = 80
+
+// resetWords: "RESETS 3PM" today, "RESETS MON" within the week.
+func resetWords(t, now time.Time) string {
+	switch {
+	case t.IsZero():
+		return ""
+	case sameDay(t, now):
+		return "RESETS " + clock(t)
+	}
+	return "RESETS " + strings.ToUpper(t.Local().Format("Mon"))
+}
+
+// backWords: when Claude is back, always with the day, so an evening key does not leave "3PM" to guess.
+func backWords(t, now time.Time) string {
+	if t.IsZero() {
+		return "BACK LATER"
+	}
+	return "BACK " + dayClock(t)
+}
+
+func sameDay(a, b time.Time) bool {
+	a, b = a.Local(), b.Local()
+	return a.Year() == b.Year() && a.YearDay() == b.YearDay()
+}
+
+func docsKey(in Input) Key {
+	if len(in.Cfg.Docs) == 0 {
+		return blank()
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "book-open-text", Name: firstNonEmpty(in.Cfg.DocsTitle, "DOCS"), Mark: face.MarkPage, Lane: face.Quiet},
+		Tap: &Action{Kind: "view", View: "docs", Label: "docs"}, Ident: "docs"}
+}
+
+func sitesKey(in Input) Key {
+	if len(in.Cfg.Sites) == 0 && len(linksOf(in, "site")) == 0 {
+		return blank()
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "globe", Name: firstNonEmpty(in.Cfg.SitesTitle, "SITES"), Mark: face.MarkPage, Lane: face.Quiet},
+		Tap: &Action{Kind: "view", View: "sites", Label: "sites"}, Ident: "sites"}
+}
+
+func artifactsKey(in Input) Key {
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "browsers", Name: "CLAUDE ARTIFACTS", Mark: face.MarkPage, Lane: face.Quiet},
+		Tap: &Action{Kind: "view", View: "artifacts", Label: "artifacts"}, Ident: "artifacts"}
+}
+
+func moreKey(in Input) Key {
+	k := Key{Face: face.Key{Kind: face.Tile, Icon: "dots-three-outline", Name: "MORE", Mark: face.MarkPage, Lane: face.Quiet},
+		Tap: &Action{Kind: "view", View: "more", Label: "more"}, Ident: "more"}
+	if awakeNow(in) { // a Mac that will not sleep is worth seeing from home: the way to stop it is behind this key
+		// Says what is awake (round 7: "what is awake?"); "MAC AWAKE TILL 12:20AM" is too long for one line.
+		t := clock(in.AwakeUntil)
+		k.Face.State, k.Face.StateLane = fitWords(19, "MAC AWAKE TILL "+t, "NO SLEEP TILL "+t, "AWAKE TILL "+t), face.Work
+	}
+	return k
+}
+
+// linkTile is a key that opens one configured web page ("link:<name>" in the grid, config "links").
+func linkTile(name string) Tile {
+	return one(func(in Input) Key {
+		l, ok := in.Cfg.Links[name]
+		if !ok {
+			return blank()
+		}
+		return Key{Face: face.Key{Kind: face.Tile, Icon: l.Icon, Name: l.Name, State: l.State, Mark: face.MarkOut, Lane: face.Quiet},
+			Tap: &Action{Kind: "url", URL: l.URL, Label: l.Name}, Ident: "link:" + name}
+	})
+}
+
+// command is a "! " line a chat left for him that the deck does not run itself (approvals, workflow runs, releases,
+// scripts); merges and applies have their own keys.
+type command struct {
+	s live.SessionSnap
+	g live.GateSnap
+}
+
+var commandKinds = map[string]bool{"approve": true, "deploy": true, "release": true, "script": true}
+
+func commandsOf(in Input) []command {
+	var out []command
+	for _, s := range in.Snap.Sessions {
+		for _, g := range s.Gates {
+			if g.Gate.Kind == gates.Raw && commandKinds[g.Offer.Kind] {
+				out = append(out, command{s, g})
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].s.Since.After(out[j].s.Since) })
+	return out
+}
+
+// plan is an Atlantis apply a chat offered whose PR is still open.
+type plan struct {
+	s live.SessionSnap
+	g live.GateSnap
+}
+
+func plansOf(in Input) []plan {
+	seen := map[string]bool{}
+	var out []plan
+	for _, s := range in.Snap.Sessions {
+		for _, g := range s.Gates {
+			if g.Gate.Kind != gates.Apply || moot(g) || seen[g.Gate.Cmd] {
+				continue
+			}
+			seen[g.Gate.Cmd] = true
+			out = append(out, plan{s, g})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].s.Since.After(out[j].s.Since) })
+	return out
+}
+
+// planWhere names what an apply touches: "PLATFORM PROD".
+func planWhere(g gates.Gate) string {
+	return strings.TrimSpace(strings.ToUpper(ShortRepo(g.Repo)) + " " + planProject(g))
+}
+
+// planProject is the project or folder an apply names: "PROD PLATFORM".
+func planProject(g gates.Gate) string {
+	return strings.ToUpper(strings.TrimSpace(strings.NewReplacer("-", " ", "_", " ").Replace(lastSeg(firstNonEmpty(g.Project, g.Dir, g.Workspace)))))
+}
+
+// fitWords is the first of several ways to say something that fits one line at px, or "" when none does.
+func fitWords(px float64, options ...string) string {
+	for _, o := range options {
+		if o != "" && render.Fits(o, px) {
+			return o
+		}
+	}
+	return ""
+}
