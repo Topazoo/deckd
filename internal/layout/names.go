@@ -94,6 +94,14 @@ func labelItem(s live.SessionSnap) label.Item {
 	} else if it.Title == "" {
 		it.Title = s.Name
 	}
+	// A name in a script the deck would draw wrong (right to left, or with joined letters) is left out, so the chat is
+	// named by its other words or its folder (render.CanShow; audit 2026-12-08, lifecycle 8).
+	if !render.CanShow(it.Name) {
+		it.Name = ""
+	}
+	if !render.CanShow(it.Title) {
+		it.Title = ""
+	}
 	if it.Hint == "" && len(s.Jira) > 0 {
 		it.Hint = s.Jira[0]
 	}

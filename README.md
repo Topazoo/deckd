@@ -24,6 +24,8 @@ keys and pages. It is early software, used daily by its author, macOS only, and 
 - A key whose content just changed ignores presses for a moment, so a press meant for the old content never acts on
   the new one.
 - The deck never sends messages or posts anything on its own.
+- Chat names in Chinese, Japanese and Korean show as written. A name in a script that runs right to left or joins its
+  letters (Arabic, Hebrew, Hindi, Thai and others) shows the chat's folder instead, as the deck cannot draw it.
 
 ## Requirements
 
