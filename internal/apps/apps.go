@@ -286,7 +286,9 @@ func (p *Poller) runRead(ctx context.Context, r read, began time.Time) {
 }
 
 // refusal reads an osascript failure: ALLOW when macOS refused Apple Events (Automation), ACCESSIBILITY when UI
-// scripting was refused, else FAILED.
+// scripting was refused, else FAILED. System Events gives -1719 both for a refused assistive access and for
+// "Invalid index" (a menu or item that is not there), so only the words or -25211 mean Accessibility (audit
+// 2026-12-08).
 func refusal(out []byte, err error) string {
 	s := string(out)
 	if err != nil {
@@ -295,7 +297,7 @@ func refusal(out []byte, err error) string {
 	switch {
 	case strings.Contains(s, "-1743") || strings.Contains(s, "Not authorized to send Apple events"):
 		return "ALLOW"
-	case strings.Contains(s, "-25211") || strings.Contains(s, "-1719") || strings.Contains(s, "assistive access"):
+	case strings.Contains(s, "-25211") || strings.Contains(s, "assistive access"):
 		return "ACCESSIBILITY"
 	}
 	return "FAILED"

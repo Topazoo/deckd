@@ -338,9 +338,13 @@ func callKeys(in Input) []Key {
 	if c.Since.IsZero() {
 		front.Face.State = "IN CALL"
 	}
+	hand, leave := handKey(c), leaveKey(c)
 	if c.Mic == "" && c.Cam == "" {
+		// Neither mic nor camera read: what the row can still do keeps its place (it hid a LEAVE it had read).
 		var allow Key
 		switch c.Err {
+		case "ASKING":
+			allow = flatKey("lock-key", "ANSWER THE MAC", "TO READ "+app, face.Stall, "call:asking") // its question about System Events
 		case "ACCESSIBILITY":
 			allow = Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK ZOOM", State: "ADD STREAM DECK", Lane: face.Stall, Mark: face.MarkOut},
 				Tap: &Action{Kind: "settings", Text: "accessibility", Label: "accessibility settings"}, Ident: "call:allow"}
@@ -350,7 +354,7 @@ func callKeys(in Input) []Key {
 		default:
 			allow = flatKey("video-camera", "IN A CALL", "CAN'T READ IT", face.Quiet, "call:unknown")
 		}
-		return []Key{allow, blank(), blank(), blank(), front}
+		return []Key{allow, blank(), hand, leave, front}
 	}
 	mic := Key{Face: face.Key{Kind: face.Tile, Icon: "microphone", Name: "MIC ON", State: "TAP TO MUTE", Lane: face.Work},
 		Tap: &Action{Kind: "call", Text: "mic", Want: "off", Label: "mute"}, Ident: "call:mic"}
@@ -378,21 +382,29 @@ func callKeys(in Input) []Key {
 		// Guessing ON here made a tap over a camera that was off turn it on: see cantTell.
 		cam = cantTell("CAMERA", "call:cam:unknown", app)
 	}
-	hand := blank()
+	return []Key{mic, cam, hand, leave, front}
+}
+
+// handKey raises or lowers the hand, as read; blank when the call showed no hand.
+func handKey(c apps.Call) Key {
 	switch c.Hand {
 	case "up":
-		hand = Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "HAND UP", State: "TAP TO LOWER", Lane: face.Turn},
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "HAND UP", State: "TAP TO LOWER", Lane: face.Turn},
 			Tap: &Action{Kind: "call", Text: "hand", Want: "down", Label: "lower hand"}, Ident: "call:hand"}
 	case "down":
-		hand = Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "RAISE HAND", Lane: face.Quiet},
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "RAISE HAND", Lane: face.Quiet},
 			Tap: &Action{Kind: "call", Text: "hand", Want: "up", Label: "raise hand"}, Ident: "call:hand"}
 	}
-	leave := blank()
-	if c.Leave {
-		leave = Key{Face: face.Key{Kind: face.Tile, Icon: "phone-x", Name: "LEAVE CALL", State: "HOLD 1 SECOND", Lane: face.Quiet},
-			Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO", "LEAVE THE CALL"}},
-			Hold:   &Action{Kind: "leave", Label: "leave the call"},
-			HoldMs: int(DoHold.Milliseconds()), Ident: "call:leave"}
+	return blank()
+}
+
+// leaveKey leaves the call on a hold; blank when the call showed no way to leave.
+func leaveKey(c apps.Call) Key {
+	if !c.Leave {
+		return blank()
 	}
-	return []Key{mic, cam, hand, leave, front}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "phone-x", Name: "LEAVE CALL", State: "HOLD 1 SECOND", Lane: face.Quiet},
+		Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO", "LEAVE THE CALL"}},
+		Hold:   &Action{Kind: "leave", Label: "leave the call"},
+		HoldMs: int(DoHold.Milliseconds()), Ident: "call:leave"}
 }

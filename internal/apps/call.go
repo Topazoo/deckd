@@ -99,7 +99,13 @@ return n as text`
 func (p *Poller) readZoom(ctx context.Context) Call {
 	c := Call{App: "zoom", Joined: true}
 	out, err := p.run(ctx, osascript, "-e", zoomMenuScript)
-	if err != nil {
+	switch {
+	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		// Cut off by the time limit: most likely waiting on macOS's question about controlling System Events, the
+		// first read on a Mac. ASKING lets the key point at the question (audit 2026-12-08).
+		c.Err = "ASKING"
+		return c
+	case err != nil:
 		c.Err = refusal(out, err)
 		return c
 	}
