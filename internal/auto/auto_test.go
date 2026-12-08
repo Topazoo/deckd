@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,7 +44,7 @@ func (f *fake) run(_ context.Context, name string, args ...string) ([]byte, erro
 	}
 	switch {
 	case args[0] == "api" && args[1] == "graphql":
-		b, _ := json.Marshal(map[string]any{"data": map[string]any{"viewer": map[string]any{"login": "me"}, "search": map[string]any{"nodes": f.prs}}})
+		b, _ := json.Marshal(map[string]any{"data": map[string]any{"viewer": map[string]any{"login": "me"}, "search": map[string]any{"nodes": lastComments(f.prs, args)}}})
 		return b, nil
 	case args[0] == "api" && args[1] == "-X" && args[2] == "GET" && strings.HasSuffix(args[3], "/activity"):
 		if f.noLog {
@@ -83,6 +84,50 @@ func (f *fake) run(_ context.Context, name string, args ...string) ([]byte, erro
 		return []byte(f.heads[key] + "\n"), nil
 	}
 	return nil, errors.New("unexpected " + strings.Join(args, " "))
+}
+
+// lastComments is prs as GitHub answers the query in args: comments(last: N) gives each PR's last N comments only.
+func lastComments(prs []map[string]any, args []string) []map[string]any {
+	m := regexp.MustCompile(`comments\(last: (\d+)\)`).FindStringSubmatch(strings.Join(args, " "))
+	if m == nil {
+		return prs
+	}
+	n, _ := strconv.Atoi(m[1])
+	out := make([]map[string]any, 0, len(prs))
+	for _, p := range prs {
+		nodes := p["comments"].(map[string]any)["nodes"].([]any)
+		if len(nodes) > n {
+			q := map[string]any{}
+			for k, v := range p {
+				q[k] = v
+			}
+			q["comments"] = map[string]any{"nodes": nodes[len(nodes)-n:]}
+			p = q
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// The bot's newest verdict is read when many comments follow it: GitHub gives only the last N comments, and 2 of 21
+// open PRs of the named author had the verdict further back than 15 (39 and 22 comments) and read WAITING (audit
+// 2026-12-08).
+func TestAVerdictFollowedByManyCommentsIsRead(t *testing.T) {
+	p := pr("acme/api", 3, headA, "💬 Comment", time.Minute, func(p map[string]any) {
+		c := p["comments"].(map[string]any)
+		nodes := c["nodes"].([]any)
+		for i := range 30 {
+			nodes = append(nodes, map[string]any{"author": map[string]any{"login": "pat"},
+				"createdAt": t0.Add(-time.Hour + time.Duration(2+i)*time.Minute).Format(time.RFC3339), "body": "a reply"})
+		}
+		c["nodes"] = nodes
+	})
+	f := &fake{prs: []map[string]any{p}}
+	w, _ := newWatcher(t, f)
+	w.Check(context.Background())
+	if st := w.State(); len(st.PRs) != 1 || st.PRs[0].Status != Comment {
+		t.Fatalf("a verdict with 30 comments after it: %+v", st.PRs)
+	}
 }
 
 func (f *fake) approvals() [][]string {
