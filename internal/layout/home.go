@@ -159,13 +159,20 @@ func home(in Input) [N]Key {
 			}
 		}
 	}
-	// In a call, one row is the call's controls: muting has to be one press from home, not behind a page.
+	// In a call, one row is the call's controls: muting has to be one press from home, not behind a page. Just before
+	// a meeting with a video link, that row's last key (GO TO MEET in the call) is its JOIN key.
 	if r := callRow(in); r >= 0 && callOn(in) {
 		var keys []Key
 		safe.Do("call row", func() { keys = callKeys(in) })
 		for c := 0; c < Cols && c < len(keys); c++ {
 			k[r*Cols+c] = keys[c]
 		}
+	} else if r >= 0 {
+		safe.Do("join key", func() {
+			if j, ok := joinKey(in); ok {
+				k[r*Cols+Cols-1] = j
+			}
+		})
 	}
 	return k
 }
@@ -455,10 +462,17 @@ func artifactsKey(in Input) Key {
 func moreKey(in Input) Key {
 	k := Key{Face: face.Key{Kind: face.Tile, Icon: "dots-three-outline", Name: "MORE", Mark: face.MarkPage, Lane: face.Quiet},
 		Tap: &Action{Kind: "view", View: "more", Label: "more"}, Ident: "more"}
-	if awakeNow(in) { // a Mac that will not sleep is worth seeing from home: the way to stop it is behind this key
+	switch awake, approving := awakeNow(in), in.Auto.On; {
+	case macMuted(in): // nobody hears you in any call: the most important thing behind this key
+		k.Face.State, k.Face.StateLane = "MAC MIC MUTED", face.Turn
+	case awake && approving:
+		k.Face.State, k.Face.StateLane = "AWAKE, APPROVING", face.Work
+	case awake: // a Mac that will not sleep is worth seeing from home: the way to stop it is behind this key
 		// Says what is awake (round 7: "what is awake?"); "MAC AWAKE TILL 12:20AM" is too long for one line.
 		t := clock(in.AwakeUntil)
 		k.Face.State, k.Face.StateLane = fitWords(19, "MAC AWAKE TILL "+t, "NO SLEEP TILL "+t, "AWAKE TILL "+t), face.Work
+	case approving: // approving in your name is worth seeing from home too
+		k.Face.State, k.Face.StateLane = fitWords(19, "APPROVING "+in.Auto.Name, "AUTO-APPROVE ON"), face.Work
 	}
 	return k
 }

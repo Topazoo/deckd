@@ -3,17 +3,16 @@ package apps
 import (
 	"context"
 	"errors"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
 )
 
-// Call is a video call in progress: Zoom (its meeting helper is running) or Google Meet (a meeting tab is open in
-// Dia). Mic, Cam and Hand are "" when the deck cannot read them; Err then says why.
+// Call is a video call in progress: Zoom (its meeting helper is running) or Google Meet (the browser extension
+// reports a meeting tab). Mic, Cam and Hand are "" when the deck cannot read them; Err then says why.
 type Call struct {
-	App    string    `json:"app"` // "zoom", "meet", or "" for no call
-	Window string    `json:"window,omitempty"`
-	Tab    string    `json:"tab,omitempty"` // meet: the meeting's tab
+	App    string    `json:"app"`           // "zoom", "meet", "teams", or "" for no call
 	URL    string    `json:"url,omitempty"` // meet: the meeting's link
 	Joined bool      `json:"joined"`        // meet: in the call, not the waiting room
 	Mic    string    `json:"mic"`           // "on", "off" or ""
@@ -25,11 +24,11 @@ type Call struct {
 	menu   []string  // zoom: the Meeting menu's items as last read
 }
 
-// meetLink is a Google Meet meeting: three letters, four, three.
-var meetLink = regexp.MustCompile(`^https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[/?#].*)?$`)
+// MeetLink is a Google Meet meeting: three letters, four, three.
+var MeetLink = regexp.MustCompile(`^https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[/?#].*)?$`)
 
-// readCall finds a call and reads its controls. A Zoom meeting wins over a Meet tab: a Meet tab may be left open
-// after its call.
+// readCall finds a call and reads its controls. A Zoom meeting wins over Meet: a Meet tab may be left open after
+// its call.
 func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused bool) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
@@ -37,8 +36,10 @@ func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused 
 	var c Call
 	if out, err := p.run(ctx, "/usr/bin/pgrep", "-x", "CptHost"); err == nil && strings.TrimSpace(string(out)) != "" {
 		c = p.readZoom(ctx)
-	} else if t, ok := p.meetTab(); ok {
-		c = p.readMeet(ctx, t)
+	} else if p.calls != nil {
+		if m, ok := p.calls.Call(); ok {
+			c = m
+		}
 	}
 	if c.App != "" {
 		c.Since = now
@@ -46,24 +47,40 @@ func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused 
 			c.Since = prev.Since
 		}
 	}
-	refused = c.Err == "ALLOW" || c.Err == "ACCESSIBILITY" || c.Err == "JAVASCRIPT"
+	refused = c.Err == "ALLOW" || c.Err == "ACCESSIBILITY"
 	p.mu.Lock()
-	changed = prev.App != c.App || prev.Mic != c.Mic || prev.Cam != c.Cam || prev.Hand != c.Hand || prev.Err != c.Err || prev.Joined != c.Joined
+	changed = prev.App != c.App || prev.URL != c.URL || prev.Mic != c.Mic || prev.Cam != c.Cam || prev.Hand != c.Hand ||
+		prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave
 	p.st.Call = c
 	p.mu.Unlock()
 	return changed, refused
 }
 
-func (p *Poller) meetTab() (Tab, bool) {
-	d := p.State().Dia
+// CallTab is the browser tab showing a call in the browser (Meet, Teams), found by its address without the query:
+// the extension reports the meeting's path, and the tab's address may carry ?authuser=0 and the like.
+func (p *Poller) CallTab() (Tab, bool) {
+	st := p.State()
+	if st.Call.App != "meet" && st.Call.App != "teams" {
+		return Tab{}, false
+	}
+	want := pagePath(st.Call.URL)
 	var best Tab
 	found := false
-	for _, t := range d.Tabs {
-		if meetLink.MatchString(t.URL) && (!found || t.Seen.After(best.Seen)) {
+	for _, t := range st.Browser.Tabs {
+		if want != "" && pagePath(t.URL) == want && (!found || t.Seen.After(best.Seen)) {
 			best, found = t, true
 		}
 	}
 	return best, found
+}
+
+// pagePath is a page's host and path, without a trailing slash, query or fragment.
+func pagePath(u string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.Host == "" {
+		return ""
+	}
+	return strings.ToLower(p.Host) + strings.TrimSuffix(p.EscapedPath(), "/")
 }
 
 // zoomMenuScript reads the names in Zoom's Meeting menu, which say the state: "Mute audio" while the mic is on,
@@ -111,37 +128,6 @@ func (p *Poller) readZoom(ctx context.Context) Call {
 	return c
 }
 
-// meetRead reads Meet's own buttons. Their labels are English and carry the state ("Turn off microphone" while it
-// is on). They are not a published interface: when Google renames them the read comes back empty, and the keys say
-// they cannot tell instead of guessing.
-const meetRead = `(function(){var b=function(p){return document.querySelector('button[aria-label^="'+p+'"]')};` +
-	`var mic=b("Turn off microphone")?"on":(b("Turn on microphone")?"off":"");` +
-	`var cam=b("Turn off camera")?"on":(b("Turn on camera")?"off":"");` +
-	`var hand=b("Lower hand")?"up":(b("Raise hand")?"down":"");` +
-	`return [b("Leave call")?"call":"lobby",mic,cam,hand].join(",");})()`
-
-func (p *Poller) readMeet(ctx context.Context, t Tab) Call {
-	c := Call{App: "meet", Window: t.Window, Tab: t.ID, URL: t.URL}
-	out, err := p.run(ctx, osascript, "-e", meetScript(t.Window, t.ID, meetRead))
-	if err != nil {
-		c.Err = refusal(out, err)
-		return c
-	}
-	f := strings.Split(strings.TrimSpace(string(out)), ",")
-	if len(f) != 4 {
-		c.Err = "FAILED"
-		return c
-	}
-	c.Joined, c.Mic, c.Cam, c.Hand = f[0] == "call", f[1], f[2], f[3]
-	c.Leave = c.Joined
-	return c
-}
-
-func meetScript(window, tab, js string) string {
-	return `tell application "Dia" to execute (first tab of (first window whose id is ` + asString(window) +
-		`) whose id is ` + asString(tab) + `) javascript ` + asString(js)
-}
-
 // Control is a call control a key can press: mic, cam, hand or leave.
 type Control string
 
@@ -152,34 +138,17 @@ const (
 	Leave Control = "leave"
 )
 
-// meetPress clicks one of Meet's buttons; "missing" when the button is not there.
-var meetPress = map[Control]string{
-	Mic:   `["Turn off microphone","Turn on microphone"]`,
-	Cam:   `["Turn off camera","Turn on camera"]`,
-	Hand:  `["Raise hand","Lower hand"]`,
-	Leave: `["Leave call"]`,
-}
-
 // Press works a call control in the call State last saw. It re-reads the call afterwards (Refresh) so the key
 // shows the new state within a second.
 func (p *Poller) Press(ctx context.Context, ctl Control) error {
 	c := p.State().Call
 	defer p.Refresh("call")
 	switch c.App {
-	case "meet":
-		labels, ok := meetPress[ctl]
-		if !ok || !ValidTabID(c.Window) || !ValidTabID(c.Tab) {
-			return errors.New("NO CONTROL")
+	case "meet", "teams":
+		if p.calls == nil {
+			return errors.New("NO EXTENSION")
 		}
-		js := `(function(){var l=` + labels + `;for(var i=0;i<l.length;i++){var e=document.querySelector('button[aria-label^="'+l[i]+'"]');if(e){e.click();return "ok"}}return "missing"})()`
-		out, err := p.run(ctx, osascript, "-e", meetScript(c.Window, c.Tab, js))
-		if err != nil {
-			return errors.New(refusal(out, err))
-		}
-		if strings.TrimSpace(string(out)) != "ok" {
-			return errors.New("NOT THERE")
-		}
-		return nil
+		return p.calls.Press(ctl)
 	case "zoom":
 		item := zoomItem(c.menu, ctl)
 		if item == "" {

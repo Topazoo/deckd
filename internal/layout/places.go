@@ -185,6 +185,16 @@ func morePage(in Input) [N]Key {
 			Hold:   &Action{Kind: "awakeStop", Label: "stop keeping awake"},
 			HoldMs: int(DoHold.Milliseconds()), Ident: "more:awake:on"}
 	}
+	if k, ok := macMicKey(in); ok {
+		items = append(items, k)
+	}
+	if k, ok := meetingsKey(in); ok {
+		items = append(items, k)
+	}
+	if k, ok := autoKey(in); ok {
+		items = append(items, k)
+	}
+	items = append(items, offHome(in)...)
 	for _, a := range in.Cfg.Apps {
 		if a == "1Password" {
 			continue // its key is the signing prompt on a chat
@@ -208,3 +218,50 @@ func morePage(in Input) [N]Key {
 	}
 	return listPage(in, "MORE", "", items, nil)
 }
+
+// offHomeOrder is the order MORE lists the place keys a grid leaves off home, so nothing is out of reach.
+var offHomeOrder = []string{"artifacts", "docs", "sites", "slack", "browser", "aws", "prs", "plans", "commands", "usage", "allchats", "newchat"}
+
+// offHome is a key for each place the home grid leaves out.
+func offHome(in Input) []Key {
+	on := map[string]bool{}
+	for _, row := range gridOf(in) {
+		for _, name := range row {
+			on[name] = true
+		}
+	}
+	var out []Key
+	for _, name := range offHomeOrder {
+		if on[name] {
+			continue
+		}
+		t, ok := tile(name)
+		if !ok {
+			continue
+		}
+		for _, k := range t.Keys(in, 1) {
+			if k.Face.Name != "" {
+				out = append(out, k)
+			}
+		}
+	}
+	return out
+}
+
+// macMicKey mutes and unmutes the Mac's own microphone, for calls the deck does not know (a Slack huddle, the Teams
+// app). ok is false until the level has been read.
+func macMicKey(in Input) (Key, bool) {
+	m := in.Apps.MacMic
+	if !m.Known {
+		return Key{}, false
+	}
+	if m.Volume == 0 {
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MAC MIC MUTED", State: "TAP TO UNMUTE", Lane: face.Turn},
+			Tap: &Action{Kind: "macMic", Label: "unmute the Mac's microphone"}, Ident: "more:macmic:off"}, true
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "microphone", Name: "MAC MIC ON", State: "TAP TO MUTE", Lane: face.Quiet},
+		Tap: &Action{Kind: "macMic", Label: "mute the Mac's microphone"}, Ident: "more:macmic:on"}, true
+}
+
+// macMuted reports whether the Mac's own microphone is muted: worth seeing from home, and in a call.
+func macMuted(in Input) bool { return in.Apps.MacMic.Known && in.Apps.MacMic.Volume == 0 }

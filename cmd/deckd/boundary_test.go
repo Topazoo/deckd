@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// The deck talks to the network in two places only: its WebSocket to the Stream Deck app on 127.0.0.1 (package deck)
-// and the preview page on 127.0.0.1 (package preview). Everything else, including every engine and action package,
+// The deck talks to the network in three places only, all on 127.0.0.1: its WebSocket to the Stream Deck app (package
+// deck), the preview page (package preview), and the calls browser extension's WebSocket (package bridge). Everything else, including every engine and action package,
 // must not be able to reach the network even through its imports. GitHub and AWS are reached only by running the
 // gh and aws programs the person already uses. This test keeps it so: a new import that pulls in net fails here.
 func TestOnlyTheDeckLinkAndThePreviewCanReachTheNetwork(t *testing.T) {
@@ -19,7 +19,8 @@ func TestOnlyTheDeckLinkAndThePreviewCanReachTheNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := map[string]bool{"github.com/topazoo/deckd/cmd/deckd": true, "github.com/topazoo/deckd/internal/deck": true, "github.com/topazoo/deckd/internal/preview": true}
+	allowed := map[string]bool{"github.com/topazoo/deckd/cmd/deckd": true, "github.com/topazoo/deckd/internal/deck": true, "github.com/topazoo/deckd/internal/preview": true,
+		"github.com/topazoo/deckd/internal/bridge": true}
 	network := map[string]bool{"net": true, "net/http": true, "crypto/tls": true, "net/rpc": true, "net/smtp": true}
 	checked := 0
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -30,7 +31,7 @@ func TestOnlyTheDeckLinkAndThePreviewCanReachTheNetwork(t *testing.T) {
 		}
 		for _, d := range strings.Fields(deps) {
 			if network[d] {
-				t.Errorf("%s can reach the network (through %s); only %v may", pkg, d, []string{"internal/deck", "internal/preview"})
+				t.Errorf("%s can reach the network (through %s); only %v may", pkg, d, []string{"internal/deck", "internal/preview", "internal/bridge"})
 			}
 		}
 	}

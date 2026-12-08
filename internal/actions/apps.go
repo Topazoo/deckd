@@ -28,27 +28,25 @@ func refusedLines(word string) []string {
 		return []string{"MACOS SAID NO.", "ALLOW STREAM DECK", "IN AUTOMATION"}
 	case "ACCESSIBILITY":
 		return []string{"NEEDS ACCESS.", "ADD STREAM DECK", "TO ACCESSIBILITY"}
-	case "JAVASCRIPT":
-		return []string{"IN DIA: VIEW >", "DEVELOPER > ALLOW", "JAVASCRIPT FROM", "APPLE EVENTS"}
 	}
 	return nil
 }
 
-// focusTab brings a Dia tab forward. a.ID is "<window id>/<tab id>".
+// focusTab brings a browser tab forward. a.ID is "<window id>/<tab id>".
 func focusTab(ctx context.Context, e *Env, a layout.Action) Result {
 	w, t, ok := strings.Cut(a.ID, "/")
 	if !ok || !apps.ValidTabID(w) || !apps.ValidTabID(t) {
 		return Result{Word: "NO TAB"}
 	}
-	cmd := []string{osascript, "(focus Dia tab " + a.ID + ")"}
+	cmd := []string{osascript, "(focus " + e.Cfg.Browser + " tab " + a.ID + ")"}
 	if e.DryRun {
 		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
 	}
-	if err := apps.FocusTab(ctx, e.Run.Output, w, t); err != nil {
+	if err := apps.FocusTab(ctx, e.Run.Output, e.Cfg.Browser, w, t); err != nil {
 		return Result{Word: "NO TAB", Lines: refusedLines(err.Error()), Cmd: cmd, Out: err.Error()}
 	}
 	if e.Apps != nil {
-		e.Apps.Refresh("dia")
+		e.Apps.Refresh("browser")
 	}
 	return Result{OK: true, Cmd: cmd}
 }
@@ -96,15 +94,19 @@ func pressCall(ctx context.Context, e *Env, ctl apps.Control) Result {
 	return Result{OK: true, Cmd: cmd}
 }
 
-// callFront brings the call forward: the meeting's Dia tab, or Zoom.
+// callFront brings the call forward: the meeting's browser tab, or Zoom.
 func callFront(ctx context.Context, e *Env, a layout.Action) Result {
 	if e.Apps == nil {
 		return Result{Word: "NO CALL"}
 	}
 	c := e.Apps.State().Call
 	switch c.App {
-	case "meet":
-		return focusTab(ctx, e, layout.Action{ID: c.Window + "/" + c.Tab})
+	case "meet", "teams":
+		t, ok := e.Apps.CallTab()
+		if !ok {
+			return Result{Word: "NO TAB"}
+		}
+		return focusTab(ctx, e, layout.Action{ID: t.Window + "/" + t.ID})
 	case "zoom":
 		cmd := []string{open, "-a", "zoom.us"}
 		if e.DryRun {
@@ -139,13 +141,13 @@ func openSettings(ctx context.Context, e *Env, a layout.Action) Result {
 	return Result{OK: true, Cmd: cmd}
 }
 
-// openTab focuses a Dia tab that already shows u, so a link opens where it is open instead of in a second tab.
+// openTab focuses a browser tab that already shows u, so a link opens where it is open instead of in a second tab.
 // It reports whether it did.
 func openTab(ctx context.Context, e *Env, u string) (Result, bool) {
-	if e.Apps == nil || !strings.EqualFold(e.Cfg.Browser, "Dia") || !e.Cfg.OpensInBrowser(u) {
+	if e.Apps == nil || !apps.Supported(e.Cfg.Browser) || !e.Cfg.OpensInBrowser(u) {
 		return Result{}, false
 	}
-	t, ok := apps.TabFor(e.Apps.State().Dia, u)
+	t, ok := apps.TabFor(e.Apps.State().Browser, u)
 	if !ok {
 		return Result{}, false
 	}

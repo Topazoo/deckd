@@ -14,6 +14,7 @@ import (
 	"context"
 
 	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/auto"
 	"sort"
 	"strings"
 	"sync"
@@ -108,7 +109,9 @@ type Env struct {
 	// AwakePath is where the deck writes down the caffeinate KEEP AWAKE started, so a restart can still stop it.
 	AwakePath string
 	// Apps reads and works the desktop apps (Dia tabs, call controls); nil: those keys do nothing.
-	Apps  *apps.Poller
+	Apps *apps.Poller
+	// Auto approves a colleague's pull requests while on (package auto); nil: its keys do nothing.
+	Auto  *auto.Watcher
 	awake awake
 }
 

@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/auto"
+	"github.com/topazoo/deckd/internal/calendar"
 	"strings"
 	"sync"
 	"time"
@@ -40,21 +42,23 @@ type Outcome = layout.Outcome
 // Config wires the runtime to the world. Every func is called from the runtime's own goroutine except Perform,
 // which runs on its own goroutine per action.
 type Config struct {
-	Send    func(msg any) error
-	Draw    func(face.Key) ([]byte, error)
-	Snap    func() live.Snapshot
-	Perform func(ctx context.Context, a layout.Action, hold bool) Outcome // hold: it came from a completed hold
-	Now     func() time.Time
-	Idle    func() (idle time.Duration, locked bool) // nil: never away
-	Log     func(format string, args ...any)
-	Memory  *layout.Memory
-	Cfg     *config.Config
-	Layout  func(layout.Input) [layout.N]layout.Key // default layout.Layout; tests and other layouts replace it
-	Ext     func() map[string]any                   // data from extension sources (script tiles), by name
-	Apps    func() apps.State                       // the desktop apps (package apps); nil: none
-	Clip    func() string                           // reads the clipboard; called only on a tap of a copied-link start
-	Awake   func(now time.Time) time.Time           // when KEEP AWAKE's caffeinate ends; nil or zero: not running
-	Sent    func(i int, png []byte)                 // after key i's picture went to the app (deckd mirrors it to a file)
+	Send     func(msg any) error
+	Draw     func(face.Key) ([]byte, error)
+	Snap     func() live.Snapshot
+	Perform  func(ctx context.Context, a layout.Action, hold bool) Outcome // hold: it came from a completed hold
+	Now      func() time.Time
+	Idle     func() (idle time.Duration, locked bool) // nil: never away
+	Log      func(format string, args ...any)
+	Memory   *layout.Memory
+	Cfg      *config.Config
+	Layout   func(layout.Input) [layout.N]layout.Key // default layout.Layout; tests and other layouts replace it
+	Ext      func() map[string]any                   // data from extension sources (script tiles), by name
+	Apps     func() apps.State                       // the desktop apps (package apps); nil: none
+	Auto     func() auto.State                       // auto-approve (package auto); nil: none
+	Calendar func() calendar.State                   // meetings (package calendar); nil: none
+	Clip     func() string                           // reads the clipboard; called only on a tap of a copied-link start
+	Awake    func(now time.Time) time.Time           // when KEEP AWAKE's caffeinate ends; nil or zero: not running
+	Sent     func(i int, png []byte)                 // after key i's picture went to the app (deckd mirrors it to a file)
 }
 
 type press struct {
@@ -379,6 +383,12 @@ func (r *Runtime) frame() {
 	}
 	if r.cfg.Apps != nil {
 		in.Apps = r.cfg.Apps()
+	}
+	if r.cfg.Auto != nil {
+		in.Auto = r.cfg.Auto()
+	}
+	if r.cfg.Calendar != nil {
+		in.Calendar = r.cfg.Calendar()
 	}
 	keys := r.keys // a layout that fails keeps the last frame (and the deck runs on)
 	safe.Do("layout", func() { keys = r.cfg.Layout(in) })

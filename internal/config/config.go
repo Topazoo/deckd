@@ -84,6 +84,12 @@ type Config struct {
 	// CallRow is the home row (1 to 3) that turns into the call's controls while a Zoom or Meet call is on: mic,
 	// camera, hand, leave, and the call itself. 0: the bottom row; -1: never.
 	CallRow int `json:"callRow,omitempty"`
+	// AutoApprove approves a colleague's pull requests that a review bot approved, while you have it on. Off unless
+	// set, and even then off until a hold on the deck turns it on.
+	AutoApprove AutoApprove `json:"autoApprove,omitempty"`
+	// CalendarEmail is your address in the calendar feed, so meetings you declined stay off the deck. The feed's own
+	// address is never here: it lives in the Keychain (see package calendar).
+	CalendarEmail string `json:"calendarEmail,omitempty"`
 
 	problems []string // found while loading: refused names and kinds
 }
@@ -298,6 +304,11 @@ func (c *Config) fill() {
 	c.Docs = c.keepLinks("docs", c.Docs)
 	c.Sites = c.keepLinks("sites", c.Sites)
 	c.fillApps()
+	c.fillAuto()
+	if c.CalendarEmail != "" && !email.MatchString(c.CalendarEmail) {
+		c.problems = append(c.problems, fmt.Sprintf("calendarEmail %q is not an email address; declined meetings will show", c.CalendarEmail))
+		c.CalendarEmail = ""
+	}
 	for name, l := range c.Links {
 		if kept := c.keepLinks("links."+name, []Link{l}); len(kept) == 1 {
 			c.Links[name] = kept[0]

@@ -14,6 +14,8 @@ package layout
 
 import (
 	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/auto"
+	"github.com/topazoo/deckd/internal/calendar"
 	"time"
 
 	"github.com/topazoo/deckd/internal/config"
@@ -106,7 +108,9 @@ type Input struct {
 	// AwakeUntil is when the caffeinate KEEP AWAKE started ends; zero when the Mac may sleep.
 	AwakeUntil time.Time
 	Ext        map[string]any // data from extension sources, by source name
-	Apps       apps.State     // the desktop apps: Dia's tabs, a call, Slack's badge, AWS roles
+	Apps       apps.State     // the desktop apps: browser tabs, a call, Slack's badge, AWS roles
+	Auto       auto.State     // auto-approve: on or off, and their pull requests
+	Calendar   calendar.State // the next day's meetings, from the calendar feed
 }
 
 // Layout returns the 15 keys for the input. It updates Mem (chat keys, seen marks) as a side effect, which is its

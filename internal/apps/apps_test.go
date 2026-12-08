@@ -41,23 +41,23 @@ func tabRec(window, id, active, pinned, url, title string) string {
 }
 
 func newPoller(f *fake, front string) *Poller {
-	p := New(&config.Config{}, f.run, func() string { return front }, nil)
+	p := New(&config.Config{Browser: "Dia"}, f.run, func() string { return front }, nil)
 	p.now = func() time.Time { return t0 }
 	return p
 }
 
-func TestDiaTabsAndTheOneInFront(t *testing.T) {
+func TestTabsAndTheOneInFront(t *testing.T) {
 	f := &fake{rules: []rule{{match: "osascript", out: tabs(
 		tabRec("w1", "t1", "false", "true", "https://mail.google.com/mail/u/0/", "Inbox"),
 		tabRec("w1", "t2", "true", "false", "https://github.com/ledgerly/api/pull/42", "feat: thing by someone · Pull Request #42"),
 		tabRec("w2", "t3", "true", "false", "missing value", "New Tab"),
 	)}}}
 	p := newPoller(f, "Dia")
-	changed, refused := p.readDia(context.Background(), true, t0)
+	changed, refused := p.readTabs(context.Background(), true, t0)
 	if !changed || refused {
 		t.Fatalf("changed %v refused %v", changed, refused)
 	}
-	d := p.State().Dia
+	d := p.State().Browser
 	if !d.Running || len(d.Tabs) != 3 {
 		t.Fatalf("dia %+v", d)
 	}
@@ -70,22 +70,22 @@ func TestDiaTabsAndTheOneInFront(t *testing.T) {
 	if _, ok := TabFor(d, "https://github.com/ledgerly/api/pull/43"); ok {
 		t.Fatal("TabFor found another PR")
 	}
-	// Dia behind another app: no tab is in front, and the one seen keeps when it was seen.
+	// The browser behind another app: no tab is in front, and the one seen keeps when it was seen.
 	p.now = func() time.Time { return t0.Add(time.Minute) }
-	p.readDia(context.Background(), false, t0.Add(time.Minute))
-	d = p.State().Dia
+	p.readTabs(context.Background(), false, t0.Add(time.Minute))
+	d = p.State().Browser
 	if d.Tabs[1].Front || !d.Tabs[1].Seen.Equal(t0) {
 		t.Fatalf("behind: %+v", d.Tabs[1])
 	}
 }
 
-func TestDiaRefusedKeepsTheLastTabs(t *testing.T) {
+func TestRefusedKeepsTheLastTabs(t *testing.T) {
 	f := &fake{rules: []rule{{match: "osascript", out: tabs(tabRec("w1", "t1", "true", "false", "https://a.example/", "A"))}}}
 	p := newPoller(f, "")
-	p.readDia(context.Background(), false, t0)
+	p.readTabs(context.Background(), false, t0)
 	f.rules = []rule{{match: "osascript", out: "execution error: Not authorized to send Apple events to Dia. (-1743)", err: errors.New("exit status 1")}}
-	_, refused := p.readDia(context.Background(), false, t0)
-	d := p.State().Dia
+	_, refused := p.readTabs(context.Background(), false, t0)
+	d := p.State().Browser
 	if !refused || d.Err != "ALLOW" || len(d.Tabs) != 1 {
 		t.Fatalf("refused %v dia %+v", refused, d)
 	}
@@ -96,8 +96,19 @@ func TestBadTabIDsAreDropped(t *testing.T) {
 	if len(got) != 1 || got[0].ID != "t2" {
 		t.Fatalf("parsed %+v", got)
 	}
-	if err := FocusTab(context.Background(), (&fake{}).run, "w1", `x" & quit`); err == nil {
+	if err := FocusTab(context.Background(), (&fake{}).run, "Dia", "w1", `x" & quit`); err == nil {
 		t.Fatal("FocusTab took an id with a quote")
+	}
+	// Ids reach the script as arguments, never as script text.
+	f := &fake{rules: []rule{{match: "osascript", out: "ok"}}}
+	if err := FocusTab(context.Background(), f.run, "Google Chrome", "7", "1234"); err != nil {
+		t.Fatal(err)
+	}
+	if last := f.ran[0]; !strings.HasSuffix(last, " 7 1234") || !strings.Contains(last, "set active tab index of w to i") {
+		t.Fatalf("chrome focus ran %q", last)
+	}
+	if err := FocusTab(context.Background(), f.run, "Netscape", "7", "1234"); err == nil {
+		t.Fatal("focused a tab in a browser the deck does not know")
 	}
 }
 
@@ -133,40 +144,34 @@ func TestZoomWithoutAccessibilitySaysSo(t *testing.T) {
 	}
 }
 
-func TestMeetCallReadAndPressedInItsTab(t *testing.T) {
+// A call in a browser tab comes from a call source (the browser extension, package bridge); a press goes back to it,
+// and the call's tab is found by the meeting's address.
+type fakeCalls struct {
+	c       Call
+	pressed []Control
+}
+
+func (f *fakeCalls) Call() (Call, bool)      { return f.c, f.c.App != "" }
+func (f *fakeCalls) Press(ctl Control) error { f.pressed = append(f.pressed, ctl); return nil }
+
+func TestACallFromTheBrowserExtension(t *testing.T) {
 	f := &fake{rules: []rule{
 		{match: "pgrep", err: errors.New("exit status 1")},
-		{match: "javascript", out: "call,off,on,down\n"},
 		{match: "osascript", out: tabs(tabRec("w1", "t9", "true", "false", "https://meet.google.com/abc-defg-hij?authuser=0", "Meet: standup"))},
 	}}
 	p := newPoller(f, "Dia")
-	p.readDia(context.Background(), true, t0)
+	src := &fakeCalls{c: Call{App: "meet", URL: "https://meet.google.com/abc-defg-hij", Joined: true, Mic: "off", Cam: "on", Hand: "down", Leave: true}}
+	p.SetCalls(src)
+	p.readTabs(context.Background(), true, t0)
 	p.readCall(context.Background(), t0)
-	c := p.State().Call
-	if c.App != "meet" || !c.Joined || c.Mic != "off" || c.Cam != "on" || c.Hand != "down" || c.Tab != "t9" || !c.Leave {
+	if c := p.State().Call; c.App != "meet" || !c.Joined || c.Mic != "off" || !c.Since.Equal(t0) {
 		t.Fatalf("meet %+v", c)
 	}
-	f.rules = append([]rule{{match: "javascript", out: "ok"}}, f.rules...)
-	if err := p.Press(context.Background(), Cam); err != nil {
-		t.Fatal(err)
+	if tab, ok := p.CallTab(); !ok || tab.ID != "t9" {
+		t.Fatalf("the call's tab: %+v %v", tab, ok)
 	}
-	last := f.ran[len(f.ran)-1]
-	if !strings.Contains(last, `whose id is "t9"`) || !strings.Contains(last, `Turn off camera`) {
-		t.Fatalf("pressed with %q", last)
-	}
-}
-
-func TestMeetWithJavaScriptOffSaysSo(t *testing.T) {
-	f := &fake{rules: []rule{
-		{match: "pgrep", err: errors.New("exit status 1")},
-		{match: "javascript", out: "execution error: Executing JavaScript through AppleScript is turned off. To turn it on, from the menu bar, go to View > Developer > Allow JavaScript from Apple Events.", err: errors.New("exit status 1")},
-		{match: "osascript", out: tabs(tabRec("w1", "t9", "true", "false", "https://meet.google.com/abc-defg-hij", "Meet"))},
-	}}
-	p := newPoller(f, "Dia")
-	p.readDia(context.Background(), true, t0)
-	p.readCall(context.Background(), t0)
-	if c := p.State().Call; c.App != "meet" || c.Err != "JAVASCRIPT" {
-		t.Fatalf("meet %+v", c)
+	if err := p.Press(context.Background(), Cam); err != nil || len(src.pressed) != 1 || src.pressed[0] != Cam {
+		t.Fatalf("press: %v %v", err, src.pressed)
 	}
 }
 
@@ -176,7 +181,7 @@ func TestNoCallWithoutZoomOrAMeetingTab(t *testing.T) {
 		{match: "osascript", out: tabs(tabRec("w1", "t1", "true", "false", "https://meet.google.com/landing", "Meet"))},
 	}}
 	p := newPoller(f, "Dia")
-	p.readDia(context.Background(), true, t0)
+	p.readTabs(context.Background(), true, t0)
 	p.readCall(context.Background(), t0)
 	if c := p.State().Call; c.App != "" {
 		t.Fatalf("call %+v", c)
@@ -219,5 +224,17 @@ func TestAppleScriptQuoting(t *testing.T) {
 	}
 	if zoomItem([]string{`Mute audio" & quit`}, Mic) != "" {
 		t.Fatal("zoomItem took a name with a quote")
+	}
+}
+
+func TestMacMicReads(t *testing.T) {
+	for out, want := range map[string]MacMic{"27\n": {Volume: 27, Known: true}, "0\n": {Volume: 0, Known: true}, "missing value\n": {}, "140\n": {}} {
+		got, _ := ReadMic(context.Background(), func(ctx context.Context, name string, args ...string) ([]byte, error) { return []byte(out), nil })
+		if got != want {
+			t.Errorf("%q: %+v, want %+v", out, got, want)
+		}
+	}
+	if _, err := SetMic(context.Background(), func(ctx context.Context, name string, args ...string) ([]byte, error) { return []byte("27\n"), nil }, 0); err == nil {
+		t.Error("a level that did not change read as set")
 	}
 }
