@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +86,7 @@ type device struct {
 }
 
 type press struct {
+	ctx   string // the key it is on: only its own key up ends it
 	at    time.Time
 	key   layout.Key // frozen at the press
 	armed bool       // its hold may fire
@@ -178,11 +180,15 @@ const SignInMax = 10 * time.Minute
 
 // Runtime is the deck's state. All methods are safe to call from any goroutine.
 type Runtime struct {
-	cfg       Config
-	mu        sync.Mutex
-	ctxAt     map[string]int
-	atCtx     [layout.N]string
-	sent      [layout.N]string // hash of the face last sent
+	cfg   Config
+	mu    sync.Mutex
+	ctxAt map[string]int // the app's context for a key -> its place
+	// atCtx is the contexts showing each place, one for each device: two decks on deckd's profile both show every key.
+	// With one context for each place, the second deck's keys took the first's places and the first went dead (audit
+	// 2026-12-08, lifecycle 9).
+	atCtx     [layout.N][]string
+	ctxDev    map[string]string // context -> the device it is on
+	sent      map[string]string // context -> hash of the face last sent to it
 	keys      [layout.N]layout.Key
 	identAt   [layout.N]time.Time
 	timedHome time.Time // when a page last went home on its own (ViewTimeout), not by a press
@@ -228,7 +234,8 @@ func New(cfg Config) *Runtime {
 	if cfg.Layout == nil {
 		cfg.Layout = layout.Layout
 	}
-	r := &Runtime{cfg: cfg, ctxAt: map[string]int{}, flashes: map[string]flash{}, says: map[int]sayFace{}, inflight: map[string]bool{},
+	r := &Runtime{cfg: cfg, ctxAt: map[string]int{}, ctxDev: map[string]string{}, sent: map[string]string{},
+		flashes: map[string]flash{}, says: map[int]sayFace{}, inflight: map[string]bool{},
 		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64),
 		devices: map[string]*device{}, shownOn: map[string]bool{}, askedOn: map[string]bool{}}
 	r.view = layout.View{Name: "home", Entered: cfg.Now()}
@@ -354,8 +361,23 @@ func (r *Runtime) inCall() bool {
 	return false
 }
 
-// Shown is how many of the deck's keys the Stream Deck app has said are on the device. It stays 0 while the device
-// shows another profile: the app announces a key (willAppear) only when its profile is on the device.
+// dropCtx forgets a key the app no longer shows, and a press on it (under mu).
+func (r *Runtime) dropCtx(c string) {
+	i, ok := r.ctxAt[c]
+	if !ok {
+		return
+	}
+	delete(r.ctxAt, c)
+	delete(r.ctxDev, c)
+	delete(r.sent, c)
+	r.atCtx[i] = slices.DeleteFunc(r.atCtx[i], func(x string) bool { return x == c })
+	if p := r.press[i]; p != nil && p.ctx == c {
+		r.press[i] = nil
+	}
+}
+
+// Shown is how many of the deck's keys the Stream Deck app has said are on the devices (15 a deck). It stays 0 while
+// no device shows deckd's profile: the app announces a key (willAppear) only when its profile is on the device.
 func (r *Runtime) Shown() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -374,14 +396,22 @@ func (r *Runtime) Handle(ev Event) {
 			return
 		}
 		r.mu.Lock()
-		if old := r.atCtx[i]; old != "" && old != ev.Context {
-			delete(r.ctxAt, old)
+		if at, ok := r.ctxAt[ev.Context]; ok && at != i {
+			r.dropCtx(ev.Context) // the app moved it
+		}
+		for _, c := range slices.Clone(r.atCtx[i]) {
+			if c != ev.Context && r.ctxDev[c] == ev.Device {
+				r.dropCtx(c) // this device's older key at this place
+			}
 		}
 		first := len(r.ctxAt) == 0
 		r.shownOn[ev.Device] = true
+		if _, ok := r.ctxAt[ev.Context]; !ok {
+			r.atCtx[i] = append(r.atCtx[i], ev.Context)
+		}
 		r.ctxAt[ev.Context] = i
-		r.atCtx[i] = ev.Context
-		r.sent[i] = ""
+		r.ctxDev[ev.Context] = ev.Device
+		r.sent[ev.Context] = ""
 		r.mu.Unlock()
 		if first {
 			r.cfg.Log("keys: the device shows deckd's profile")
@@ -391,13 +421,7 @@ func (r *Runtime) Handle(ev Event) {
 	case "willDisappear":
 		r.mu.Lock()
 		_, had := r.ctxAt[ev.Context]
-		if i, ok := r.ctxAt[ev.Context]; ok {
-			delete(r.ctxAt, ev.Context)
-			if r.atCtx[i] == ev.Context {
-				r.atCtx[i], r.sent[i] = "", ""
-			}
-			r.press[i] = nil
-		}
+		r.dropCtx(ev.Context)
 		gone := had && len(r.ctxAt) == 0
 		r.mu.Unlock()
 		if gone {
@@ -417,7 +441,7 @@ func (r *Runtime) Handle(ev Event) {
 		if ev.Event == "deviceDidConnect" {
 			r.connected(ev)
 		}
-		r.sent = [layout.N]string{}
+		clear(r.sent)
 		r.mu.Unlock()
 		r.checkIdle()
 		r.Kick()
@@ -441,7 +465,7 @@ func (r *Runtime) keyDown(ctx string) {
 		return
 	}
 	now := r.cfg.Now()
-	p := &press{at: now, key: r.keys[i]}
+	p := &press{ctx: ctx, at: now, key: r.keys[i]}
 	onHome := false
 	if wake {
 		p.wake = true // the first press after away only wakes: its key showed no words
@@ -486,8 +510,14 @@ func (r *Runtime) keyUp(ctx string) {
 		return
 	}
 	p := r.press[i]
+	if p != nil && p.ctx != ctx {
+		r.mu.Unlock() // the same place pressed on the other deck: that press is not this key's to end
+		return
+	}
 	r.press[i] = nil
-	r.sent[i] = "" // redraw without the fill
+	for _, c := range r.atCtx[i] {
+		r.sent[c] = "" // redraw without the fill
+	}
 	now := r.cfg.Now()
 	r.lastPress = now
 	var tap *layout.Action
@@ -661,22 +691,27 @@ func (r *Runtime) frame() {
 	r.keys = keys
 	r.settlePending(snap, now)
 	var out []struct {
-		i   int
-		f   face.Key
-		ctx string
+		i    int
+		f    face.Key
+		ctxs []string
 	}
 	for i := range keys {
 		f := r.faceOf(i, now)
 		h := hash(f)
-		if r.atCtx[i] == "" || h == r.sent[i] {
-			continue
+		var to []string
+		for _, c := range r.atCtx[i] {
+			if r.sent[c] != h {
+				r.sent[c] = h
+				to = append(to, c)
+			}
 		}
-		r.sent[i] = h
-		out = append(out, struct {
-			i   int
-			f   face.Key
-			ctx string
-		}{i, f, r.atCtx[i]})
+		if len(to) > 0 {
+			out = append(out, struct {
+				i    int
+				f    face.Key
+				ctxs []string
+			}{i, f, to})
+		}
 	}
 	r.mu.Unlock()
 	for _, i := range fire {
@@ -695,12 +730,20 @@ func (r *Runtime) frame() {
 			r.cfg.Log("draw key %d: %v", o.i, err)
 			continue
 		}
-		if err := r.cfg.Send(setImage(o.ctx, png)); err != nil {
-			r.cfg.Log("send key %d: %v", o.i, err)
-			r.mu.Lock()
-			r.sent[o.i] = ""
-			r.mu.Unlock()
-		} else if r.cfg.Sent != nil {
+		sent := false
+		for _, c := range o.ctxs {
+			if err := r.cfg.Send(setImage(c, png)); err != nil {
+				r.cfg.Log("send key %d: %v", o.i, err)
+				r.mu.Lock()
+				if _, ok := r.sent[c]; ok {
+					r.sent[c] = ""
+				}
+				r.mu.Unlock()
+				continue
+			}
+			sent = true
+		}
+		if sent && r.cfg.Sent != nil {
 			r.cfg.Sent(o.i, png)
 		}
 	}
