@@ -65,6 +65,7 @@ type Action struct {
 	Heads   map[string]string `json:"heads,omitempty"`
 	Hours   int               `json:"hours,omitempty"`
 	Text    string            `json:"text,omitempty"`
+	Want    string            `json:"want,omitempty"`  // for call: the state the press is for (mic off, hand up...)
 	Lines   []string          `json:"lines,omitempty"` // for say: words shown on the key for a moment
 	Label   string            `json:"label,omitempty"` // for the receipt
 }

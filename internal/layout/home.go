@@ -471,8 +471,11 @@ func moreKey(in Input) Key {
 	k := Key{Face: face.Key{Kind: face.Tile, Icon: "dots-three-outline", Name: "MORE", Mark: face.MarkPage, Lane: face.Quiet},
 		Tap: &Action{Kind: "view", View: "more", Label: "more"}, Ident: "more"}
 	switch awake, approving := awakeNow(in), in.Auto.On; {
-	case macMuted(in): // nobody hears you in any call: the most important thing behind this key
-		k.Face.State, k.Face.StateLane = "MAC MIC MUTED", face.Turn
+	case macMuted(in):
+		// Nobody hears you in any call. The key says so and what to do about it: a hold unmutes the Mac, a tap still
+		// opens MORE. It used to say only MAC MIC MUTED, so a press meant to unmute opened MORE (note 58).
+		k.Face.State, k.Face.StateLane = "HOLD TO UNMUTE MIC", face.Turn
+		k.Hold, k.HoldMs = &Action{Kind: "macMic", Text: "on", Label: "unmute the Mac's microphone"}, int(DoHold.Milliseconds())
 	case awake && approving:
 		k.Face.State, k.Face.StateLane = "AWAKE, APPROVING", face.Work
 	case awake: // a Mac that will not sleep is worth seeing from home: the way to stop it is behind this key

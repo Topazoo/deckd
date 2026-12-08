@@ -295,6 +295,11 @@ func cantTell(name, ident, app string) Key {
 
 // callKeys are the call's controls: mic, camera, hand, leave (a hold), and the call itself. When the deck cannot
 // read the call it says what to turn on in their place.
+//
+// A control keeps one ident whichever state it shows (call:mic for MIC ON and MUTED), so the word its press ends with
+// shows on the face it turns into, and a second tap waits for the first instead of flipping the state back (note
+// 58). Each tap names the state it is for (Want), so a tap that lands after the state changed under it, say the host
+// muted him, presses nothing.
 func callKeys(in Input) []Key {
 	c := in.Apps.Call
 	app := map[string]string{"zoom": "ZOOM", "meet": "MEET", "teams": "TEAMS"}[c.App]
@@ -318,11 +323,11 @@ func callKeys(in Input) []Key {
 		return []Key{allow, blank(), blank(), blank(), front}
 	}
 	mic := Key{Face: face.Key{Kind: face.Tile, Icon: "microphone", Name: "MIC ON", State: "TAP TO MUTE", Lane: face.Work},
-		Tap: &Action{Kind: "call", Text: "mic", Label: "mute"}, Ident: "call:mic:on"}
+		Tap: &Action{Kind: "call", Text: "mic", Want: "off", Label: "mute"}, Ident: "call:mic"}
 	switch {
 	case c.Mic == "off":
 		mic = Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MUTED", State: "TAP TO UNMUTE", Lane: face.Quiet},
-			Tap: &Action{Kind: "call", Text: "mic", Label: "unmute"}, Ident: "call:mic:off"}
+			Tap: &Action{Kind: "call", Text: "mic", Want: "on", Label: "unmute"}, Ident: "call:mic"}
 	case macMuted(in):
 		// The call's mic is on (or unread), but the Mac's own microphone is at zero, so the call hears nothing. What
 		// you want from this key then is to be heard: it unmutes the Mac. (The Mac mic key on MORE is out of reach
@@ -334,11 +339,11 @@ func callKeys(in Input) []Key {
 		mic = cantTell("MIC", "call:mic:unknown", app)
 	}
 	cam := Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "CAMERA ON", State: "TAP TO STOP", Lane: face.Work},
-		Tap: &Action{Kind: "call", Text: "cam", Label: "camera off"}, Ident: "call:cam:on"}
+		Tap: &Action{Kind: "call", Text: "cam", Want: "off", Label: "camera off"}, Ident: "call:cam"}
 	switch c.Cam {
 	case "off":
 		cam = Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera-slash", Name: "CAMERA OFF", State: "TAP TO START", Lane: face.Quiet},
-			Tap: &Action{Kind: "call", Text: "cam", Label: "camera on"}, Ident: "call:cam:off"}
+			Tap: &Action{Kind: "call", Text: "cam", Want: "on", Label: "camera on"}, Ident: "call:cam"}
 	case "":
 		// Guessing ON here made a tap over a camera that was off turn it on: see cantTell.
 		cam = cantTell("CAMERA", "call:cam:unknown", app)
@@ -347,10 +352,10 @@ func callKeys(in Input) []Key {
 	switch c.Hand {
 	case "up":
 		hand = Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "HAND UP", State: "TAP TO LOWER", Lane: face.Turn},
-			Tap: &Action{Kind: "call", Text: "hand", Label: "lower hand"}, Ident: "call:hand:up"}
+			Tap: &Action{Kind: "call", Text: "hand", Want: "down", Label: "lower hand"}, Ident: "call:hand"}
 	case "down":
 		hand = Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "RAISE HAND", Lane: face.Quiet},
-			Tap: &Action{Kind: "call", Text: "hand", Label: "raise hand"}, Ident: "call:hand:down"}
+			Tap: &Action{Kind: "call", Text: "hand", Want: "up", Label: "raise hand"}, Ident: "call:hand"}
 	}
 	leave := blank()
 	if c.Leave {

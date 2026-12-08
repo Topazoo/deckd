@@ -90,8 +90,30 @@ func busyWord(a *layout.Action) string {
 		return "MERGING"
 	case a.Kind == "awake":
 		return "STARTING"
+	case a.Kind == "call":
+		switch a.Text + " " + a.Want {
+		case "mic off":
+			return "MUTING"
+		case "mic on":
+			return "UNMUTING"
+		case "cam off":
+			return "STOPPING"
+		case "cam on":
+			return "STARTING"
+		case "hand up":
+			return "RAISING"
+		case "hand down":
+			return "LOWERING"
+		}
+		return "SENDING"
 	}
 	return "RUNNING"
+}
+
+// showsRunning is an action whose key shows a turning ring and its busy word while it runs: a hold, or a call press,
+// which waits up to two seconds for the call to report (actions.callControl).
+func showsRunning(a *layout.Action, key layout.Key) bool {
+	return a == key.Hold || a.Kind == "call"
 }
 
 type pending struct {
@@ -669,7 +691,7 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 	}
 	if key.Ident != "" {
 		r.inflight[key.Ident] = true
-		if a == key.Hold {
+		if showsRunning(a, key) {
 			r.flashes[key.Ident] = flash{word: busyWord(a), busy: true, until: now.Add(SentMax)}
 		}
 	}

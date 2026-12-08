@@ -3,6 +3,7 @@ package actions
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/config"
@@ -72,12 +73,87 @@ func openSlack(ctx context.Context, e *Env, a layout.Action) Result {
 }
 
 // callControl flips a call's mic, camera or hand. a.Text names it.
+// callReadBack is how long a call press waits for the call to report the state it was for. The Meet extension reports
+// about 300 ms after its click, and Zoom's menu is read again right after the click.
+const callReadBack = 2 * time.Second
+
+// callControl presses a call's mic, camera or hand and says what came of it. The key names the state the press is for
+// (a.Want; none: the other one). A press finds it already there and says ALREADY, pressing nothing; or it presses,
+// waits for the call to report that state and says DONE, while the key turns over to it ("DONE" over "MUTED"). A
+// press the call ignores says NO CHANGE. It used to answer OK at once with no word, so the key showed nothing, and a
+// second quick tap undid the first (note 58).
 func callControl(ctx context.Context, e *Env, a layout.Action) Result {
 	ctl := apps.Control(a.Text)
 	if ctl != apps.Mic && ctl != apps.Cam && ctl != apps.Hand {
 		return Result{Word: "NO CONTROL"}
 	}
-	return pressCall(ctx, e, ctl)
+	cmd := []string{"(call " + string(ctl) + " " + a.Want + ")"}
+	if e.Apps == nil {
+		return Result{Word: "NO CALL", Cmd: cmd}
+	}
+	now, want := callState(e.Apps.State().Call, ctl), a.Want
+	switch {
+	case now == "":
+		return Result{Word: "CAN'T TELL", Cmd: cmd} // never flip what the deck cannot read (layout's cantTell)
+	case want == "":
+		want = otherState(ctl, now)
+	case want == now:
+		return Result{OK: true, Word: "ALREADY", Cmd: cmd, Out: "already " + string(ctl) + " " + want}
+	}
+	if e.DryRun {
+		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
+	}
+	if err := e.Apps.Press(ctx, ctl); err != nil {
+		return Result{Word: err.Error(), Lines: refusedLines(err.Error()), Cmd: cmd, Out: err.Error()}
+	}
+	deadline, nudged := time.Now().Add(callReadBack), time.Now()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		c := e.Apps.State().Call
+		switch {
+		case c.App == "":
+			return Result{Word: "CALL ENDED", Cmd: cmd}
+		case callState(c, ctl) == want:
+			return Result{OK: true, Word: "DONE", Cmd: cmd, Out: string(ctl) + " " + want}
+		case !time.Now().Before(deadline):
+			return Result{Word: "NO CHANGE", Cmd: cmd, Out: "the call still reads " + string(ctl) + " " + callState(c, ctl)}
+		}
+		if time.Since(nudged) >= 400*time.Millisecond {
+			e.Apps.Refresh("call") // Zoom's menu can lag its click; the Meet extension's report asks for a read itself
+			nudged = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return Result{Word: "NO CHANGE", Cmd: cmd, Out: ctx.Err().Error()}
+		case <-tick.C:
+		}
+	}
+}
+
+// callState is a call control's state as last read: "on" or "off" (mic, camera), "up" or "down" (hand), "" unread.
+func callState(c apps.Call, ctl apps.Control) string {
+	switch ctl {
+	case apps.Mic:
+		return c.Mic
+	case apps.Cam:
+		return c.Cam
+	case apps.Hand:
+		return c.Hand
+	}
+	return ""
+}
+
+func otherState(ctl apps.Control, s string) string {
+	switch {
+	case ctl == apps.Hand && s == "up":
+		return "down"
+	case ctl == apps.Hand:
+		return "up"
+	case s == "on":
+		return "off"
+	}
+	return "on"
 }
 
 func leaveCall(ctx context.Context, e *Env, a layout.Action) Result {

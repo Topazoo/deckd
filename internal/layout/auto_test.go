@@ -103,8 +103,11 @@ func TestMacMicKeys(t *testing.T) {
 	x.Apps.MacMic.Volume = 0
 	x.View = View{}
 	for _, k := range Layout(x) {
-		if k.Ident == "more" && k.Face.State != "MAC MIC MUTED" {
-			t.Fatalf("home's MORE key with the Mac muted: %+v", k.Face)
+		// MORE keeps its tap, the page, and says what a hold does: unmute the Mac. It used to say MAC MIC MUTED with
+		// no way to act on it, so a press meant to unmute opened MORE (note 58).
+		if k.Ident == "more" && (k.Face.Name != "MORE" || k.Face.State != "HOLD TO UNMUTE MIC" || k.Tap == nil || k.Tap.View != "more" ||
+			k.Hold == nil || k.Hold.Kind != "macMic" || k.Hold.Text != "on" || k.HoldMs != 1000) {
+			t.Fatalf("home's MORE key with the Mac muted: %+v tap %+v hold %+v %d ms", k.Face, k.Tap, k.Hold, k.HoldMs)
 		}
 	}
 	// In a call whose mic is on, with the Mac muted, the call's mic key unmutes the Mac: MORE is out of reach while
@@ -124,7 +127,7 @@ func TestMacMicKeys(t *testing.T) {
 	}
 	x.Apps.MacMic.Volume = 40
 	for _, k := range Layout(x) {
-		if k.Ident == "call:mic:on" && (k.Tap == nil || k.Tap.Kind != "call") {
+		if k.Ident == "call:mic" && (k.Tap == nil || k.Tap.Kind != "call") {
 			t.Fatalf("with the Mac on, the call's mic key works the call: %+v", k.Tap)
 		}
 	}
