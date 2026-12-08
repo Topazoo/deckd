@@ -69,6 +69,7 @@ type Poller struct {
 	busy     map[string]bool // reads running now (under mu)
 	again    map[string]bool // reads asked for by name while they ran: they run once more
 
+	awsMisses  int              // role reads in a row that some role could not answer (awsNext; on the aws read's goroutine)
 	signIn     func() time.Time // when the AWS sign-in ends, from the hub; nil: not followed (see SetSignIn)
 	signInSeen time.Time        // the end time Poll last saw (under mu)
 
@@ -219,7 +220,10 @@ func (p *Poller) reads() []read {
 			}
 			return changed, callEvery
 		}},
-		{"aws", func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readAWS(ctx, now), awsEvery }},
+		{"aws", func(ctx context.Context, now time.Time) (bool, time.Duration) {
+			changed := p.readAWS(ctx, now)
+			return changed, p.awsNext()
+		}},
 		{"mic", func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readMic(ctx), micEvery }},
 	}
 }

@@ -57,6 +57,7 @@ import (
 	"github.com/topazoo/deckd/internal/scripts"
 	"github.com/topazoo/deckd/internal/sources"
 	"github.com/topazoo/deckd/internal/version"
+	"github.com/topazoo/deckd/internal/wake"
 )
 
 func main() {
@@ -337,6 +338,8 @@ func previewCmd(args []string) int {
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
 	go loginLater(ctx, cfg, logf, kick)
+	slept := &sleeper{logf: logf, hub: hub, desk: desk, zoneAtStart: zoneLink(), zoneNow: zoneLink, redraw: kick}
+	go wake.Watch(ctx, slept.woke)
 	go desk.Run(ctx)
 	go approver.Run(ctx)
 	go meetings.Run(ctx)
@@ -462,6 +465,65 @@ func watchSettings(ctx context.Context, running *config.Config, ready chan<- str
 // process and starts the plugin again.
 func restartPlugin() error {
 	return exec.Command("/usr/bin/open", "streamdeck://plugins/restart/"+bundle.PluginUUID).Run() // #nosec G204 -- a fixed link
+}
+
+// refresher reads again on a wake: the hub and the apps poller.
+type refresher interface{ Refresh(names ...string) }
+
+// sleeper reads again what a sleep made old. Go's clock stops while the Mac sleeps, so the pollers waited out the rest
+// of their intervals after a wake, up to 10 minutes for AWS's roles (audit 2026-12-08, lifecycle 11). Go also reads
+// the time zone at the start only, so after travel the deck showed times in the old zone (lifecycle 12).
+type sleeper struct {
+	logf        func(string, ...any)
+	hub, desk   refresher
+	zoneAtStart string        // the time zone link at the start (zoneLink); "" never moves
+	zoneNow     func() string // the link now
+	restart     func() error  // asks the Stream Deck app to restart deckd; nil in a preview
+	redraw      func()
+	asked       bool // a restart was asked for (wake.Watch calls woke on one goroutine)
+}
+
+func (s *sleeper) woke(slept time.Duration) {
+	s.logf("woke after about %s asleep: reading GitHub, AWS and the apps again", slept.Round(time.Minute))
+	s.hub.Refresh("github", "agents", "focus")
+	s.desk.Refresh("aws", "browser", "call", "slack", "mic")
+	if now := s.zoneNow(); s.zoneAtStart != "" && now != "" && now != s.zoneAtStart && !s.asked {
+		from, to := zoneName(s.zoneAtStart), zoneName(now)
+		if s.restart == nil {
+			s.logf("time zone: %s now, %s at the start: restart deckd preview to show times in %s", to, from, to)
+		} else {
+			s.asked = true
+			s.logf("time zone: %s now, %s at the start: asking the Stream Deck app to restart deckd, which reads it at its start", to, from)
+			if err := s.restart(); err != nil {
+				s.logf("time zone: the restart was not asked for (%v): quit and reopen the Stream Deck app", err)
+			}
+		}
+	}
+	s.redraw()
+}
+
+// zoneFile is the link macOS keeps to the time zone. Go reads the local zone from it once, at the start.
+const zoneFile = "/etc/localtime"
+
+// zoneLink is where zoneFile points now; "" when TZ is set (Go took the zone from it, which a move does not change)
+// or the link does not read.
+func zoneLink() string {
+	if _, set := os.LookupEnv("TZ"); set {
+		return ""
+	}
+	l, err := os.Readlink(zoneFile)
+	if err != nil {
+		return ""
+	}
+	return l
+}
+
+// zoneName is a zone link's name: America/Los_Angeles for /var/db/timezone/zoneinfo/America/Los_Angeles.
+func zoneName(link string) string {
+	if _, n, ok := strings.Cut(link, "zoneinfo/"); ok {
+		return n
+	}
+	return link
 }
 
 // loginEvery is how often the deck asks gh for your login while it does not know it.
@@ -886,6 +948,13 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	}, layout.SetSettingsProblem, restartPlugin)
+	slept := &sleeper{logf: logf, hub: hub, desk: desk, zoneAtStart: zoneLink(), zoneNow: zoneLink, restart: restartPlugin,
+		redraw: func() {
+			if r := rt.Load(); r != nil {
+				r.Kick()
+			}
+		}}
+	go wake.Watch(ctx, slept.woke)
 	go loginLater(ctx, cfg, logf, func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()

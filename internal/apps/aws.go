@@ -71,6 +71,28 @@ func (p *Poller) readAWS(ctx context.Context, now time.Time) bool {
 	return changed
 }
 
+// awsNext is how long until the roles are read again: awsEvery, but after a read that some role could not answer
+// (CAN'T CHECK: often no network yet just after the Mac wakes, when the deck reads the roles again) 1, 2, 4 and 8
+// minutes, then awsEvery. One read before the Wi-Fi came back used to show CAN'T CHECK for 10 minutes.
+func (p *Poller) awsNext() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	unanswered := false
+	for _, r := range p.st.AWS.Roles {
+		unanswered = unanswered || r.Err == "CAN'T CHECK"
+	}
+	if !unanswered {
+		p.awsMisses = 0
+		return awsEvery
+	}
+	next := refusedEvery << p.awsMisses
+	if next >= awsEvery {
+		return awsEvery
+	}
+	p.awsMisses++
+	return next
+}
+
 // roleRefusal reads the AWS CLI's error. The CLI's words, not its exit code, tell a role that is not yours from a
 // sign-in that ran out.
 func roleRefusal(out string) string {
