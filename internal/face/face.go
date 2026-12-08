@@ -100,7 +100,9 @@ type Key struct {
 	// Subject is what the key acts on, shown under a passing word (MERGED, API SPEC #640); empty: the key's Name.
 	Subject string
 
-	StateLane Lane // Count: the colour of the small line under the label ("1 FAILING" in red); None keeps the key's
+	// StateLane is the colour of the small line under the label on a Count ("1 FAILING" in red) and on a quiet Tile
+	// (MORE's HOLD TO UNMUTE MIC in amber). None keeps the key's own colour.
+	StateLane Lane
 
 	// States any kind can be in.
 	Dim    bool     // seen, or its tab is in front: everything drawn at about half brightness

@@ -221,6 +221,9 @@ func (d *drawer) drawLines(lines []string, ys []float64, size float64, col color
 func (d *drawer) tile(k face.Key) {
 	t := toneOf(k.Lane)
 	iconCol, wordCol, stateCol := d.background(t, false)
+	if t == tonePlain && !k.Dim {
+		stateCol = laneInk(k.StateLane, stateCol)
+	}
 	if k.Quote {
 		d.quoted(k.Name, wordCol)
 		d.mark(k.Mark, wordCol)
@@ -277,6 +280,23 @@ func (d *drawer) tile(k face.Key) {
 		}
 	}
 	d.mark(k.Mark, wordCol)
+}
+
+// laneInk is the colour a quiet tile's state line takes from its StateLane, as a count's does: one more thing the key
+// says, in that lane's colour on a grey key (MORE's HOLD TO UNMUTE MIC in amber). It drew grey whatever StateLane said
+// (2026-12-08). None keeps col.
+func laneInk(l face.Lane, col color.NRGBA) color.NRGBA {
+	switch l {
+	case face.Stall, face.Notice:
+		return tRedInk
+	case face.Turn, face.Decide, face.Warn:
+		return tAmber
+	case face.Work:
+		return tBlue
+	case face.OK:
+		return tGreen
+	}
+	return col
 }
 
 // LinkNameFits reports whether a button with no icon and a state line (a link a chat touched) shows name whole.
