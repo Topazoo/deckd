@@ -226,3 +226,15 @@ func TestAppleScriptQuoting(t *testing.T) {
 		t.Fatal("zoomItem took a name with a quote")
 	}
 }
+
+func TestMacMicReads(t *testing.T) {
+	for out, want := range map[string]MacMic{"27\n": {Volume: 27, Known: true}, "0\n": {Volume: 0, Known: true}, "missing value\n": {}, "140\n": {}} {
+		got, _ := ReadMic(context.Background(), func(ctx context.Context, name string, args ...string) ([]byte, error) { return []byte(out), nil })
+		if got != want {
+			t.Errorf("%q: %+v, want %+v", out, got, want)
+		}
+	}
+	if _, err := SetMic(context.Background(), func(ctx context.Context, name string, args ...string) ([]byte, error) { return []byte("27\n"), nil }, 0); err == nil {
+		t.Error("a level that did not change read as set")
+	}
+}

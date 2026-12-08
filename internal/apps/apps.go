@@ -27,10 +27,11 @@ import (
 
 // State is everything the apps said at their last reads.
 type State struct {
-	Browser Tabs  `json:"browser"`
-	Call    Call  `json:"call"`
-	Slack   Slack `json:"slack"`
-	AWS     AWS   `json:"aws"`
+	Browser Tabs   `json:"browser"`
+	Call    Call   `json:"call"`
+	Slack   Slack  `json:"slack"`
+	AWS     AWS    `json:"aws"`
+	MacMic  MacMic `json:"macMic"`
 }
 
 // Runner runs a program and returns its combined output. Tests replace it.
@@ -97,7 +98,7 @@ func (p *Poller) State() State {
 	return st
 }
 
-// Refresh reads the named parts now ("browser", "call", "slack", "aws").
+// Refresh reads the named parts now ("browser", "call", "slack", "aws", "mic").
 func (p *Poller) Refresh(names ...string) {
 	for _, n := range names {
 		select {
@@ -181,6 +182,10 @@ func (p *Poller) Poll(ctx context.Context) {
 	if due("aws") {
 		safe.Do("apps aws", func() { changed = p.readAWS(ctx, now) || changed })
 		after("aws", awsEvery)
+	}
+	if due("mic") {
+		safe.Do("apps mic", func() { changed = p.readMic(ctx) || changed })
+		after("mic", micEvery)
 	}
 	if changed && p.kick != nil {
 		p.kick()

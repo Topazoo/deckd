@@ -456,6 +456,8 @@ func moreKey(in Input) Key {
 	k := Key{Face: face.Key{Kind: face.Tile, Icon: "dots-three-outline", Name: "MORE", Mark: face.MarkPage, Lane: face.Quiet},
 		Tap: &Action{Kind: "view", View: "more", Label: "more"}, Ident: "more"}
 	switch awake, approving := awakeNow(in), in.Auto.On; {
+	case macMuted(in): // nobody hears you in any call: the most important thing behind this key
+		k.Face.State, k.Face.StateLane = "MAC MIC MUTED", face.Turn
 	case awake && approving:
 		k.Face.State, k.Face.StateLane = "AWAKE, APPROVING", face.Work
 	case awake: // a Mac that will not sleep is worth seeing from home: the way to stop it is behind this key

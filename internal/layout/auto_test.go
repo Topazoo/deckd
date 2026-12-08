@@ -1,9 +1,11 @@
 package layout
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/auto"
 	"github.com/topazoo/deckd/internal/face"
 )
@@ -76,5 +78,46 @@ func TestMoreHasWhatHomeLeavesOut(t *testing.T) {
 	}
 	if !found["artifacts"] || found["docs"] {
 		t.Fatalf("the default home has no artifacts key, so MORE has one; docs is on home: %v", found)
+	}
+}
+
+// The Mac's own microphone: a key on MORE once its level is read; muted, home's MORE key and a call's mic key say so.
+func TestMacMicKeys(t *testing.T) {
+	x := inp(t, snapOf(), NewMemory())
+	x.View = View{Name: "more"}
+	for _, k := range Layout(x) {
+		if strings.HasPrefix(k.Ident, "more:macmic") {
+			t.Fatal("a mic key before the level was read")
+		}
+	}
+	x.Apps.MacMic = apps.MacMic{Volume: 27, Known: true}
+	var on Key
+	for _, k := range Layout(x) {
+		if k.Ident == "more:macmic:on" {
+			on = k
+		}
+	}
+	if on.Face.Name != "MAC MIC ON" || on.Tap == nil || on.Tap.Kind != "macMic" {
+		t.Fatalf("the mic key: %+v %+v", on.Face, on.Tap)
+	}
+	x.Apps.MacMic.Volume = 0
+	x.View = View{}
+	for _, k := range Layout(x) {
+		if k.Ident == "more" && k.Face.State != "MAC MIC MUTED" {
+			t.Fatalf("home's MORE key with the Mac muted: %+v", k.Face)
+		}
+	}
+	x.Apps.Call = apps.Call{App: "zoom", Mic: "on", Cam: "on"}
+	found := false
+	for _, k := range Layout(x) {
+		if k.Ident == "call:mic:on" {
+			found = true
+			if k.Face.State != "BUT MAC MUTED" {
+				t.Fatalf("the call's mic is on but the Mac is muted: %+v", k.Face)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no call mic key")
 	}
 }

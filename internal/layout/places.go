@@ -185,6 +185,9 @@ func morePage(in Input) [N]Key {
 			Hold:   &Action{Kind: "awakeStop", Label: "stop keeping awake"},
 			HoldMs: int(DoHold.Milliseconds()), Ident: "more:awake:on"}
 	}
+	if k, ok := macMicKey(in); ok {
+		items = append(items, k)
+	}
 	if k, ok := autoKey(in); ok {
 		items = append(items, k)
 	}
@@ -241,3 +244,21 @@ func offHome(in Input) []Key {
 	}
 	return out
 }
+
+// macMicKey mutes and unmutes the Mac's own microphone, for calls the deck does not know (a Slack huddle, the Teams
+// app). ok is false until the level has been read.
+func macMicKey(in Input) (Key, bool) {
+	m := in.Apps.MacMic
+	if !m.Known {
+		return Key{}, false
+	}
+	if m.Volume == 0 {
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MAC MIC MUTED", State: "TAP TO UNMUTE", Lane: face.Turn},
+			Tap: &Action{Kind: "macMic", Label: "unmute the Mac's microphone"}, Ident: "more:macmic:off"}, true
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "microphone", Name: "MAC MIC ON", State: "TAP TO MUTE", Lane: face.Quiet},
+		Tap: &Action{Kind: "macMic", Label: "mute the Mac's microphone"}, Ident: "more:macmic:on"}, true
+}
+
+// macMuted reports whether the Mac's own microphone is muted: worth seeing from home, and in a call.
+func macMuted(in Input) bool { return in.Apps.MacMic.Known && in.Apps.MacMic.Volume == 0 }

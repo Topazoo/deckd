@@ -304,6 +304,8 @@ func callKeys(in Input) []Key {
 	if c.Mic == "off" {
 		mic = Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MUTED", State: "TAP TO UNMUTE", Lane: face.Quiet},
 			Tap: &Action{Kind: "call", Text: "mic", Label: "unmute"}, Ident: "call:mic:off"}
+	} else if macMuted(in) { // the call hears nothing anyway: the Mac's own microphone is at zero (MORE unmutes it)
+		mic.Face.State, mic.Face.Lane = "BUT MAC MUTED", face.Turn
 	}
 	cam := Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "CAMERA ON", State: "TAP TO STOP", Lane: face.Work},
 		Tap: &Action{Kind: "call", Text: "cam", Label: "camera off"}, Ident: "call:cam:on"}
