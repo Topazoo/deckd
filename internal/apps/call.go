@@ -168,16 +168,19 @@ func (p *Poller) Press(ctx context.Context, ctl Control) error {
 // zoomItem is the Meeting menu item that works ctl, by the names Zoom showed at the last read; "" when none does.
 // Only names Zoom itself showed are ever clicked.
 func zoomItem(menu []string, ctl Control) string {
-	prefixes := map[Control][]string{
+	// Whole names, in order of preference: LEAVE takes "Leave meeting" over "End meeting", and never an item that
+	// ends the meeting for everyone. It took the first item starting with "leave meeting" or "end meeting", so a
+	// host's menu listing "End meeting for all" first would have ended the call for all (audit 2026-12-08).
+	names := map[Control][]string{
 		Mic:   {"mute audio", "unmute audio"},
 		Cam:   {"start video", "stop video"},
 		Hand:  {"raise hand", "lower hand"},
 		Leave: {"leave meeting", "end meeting"},
 	}[ctl]
-	for _, n := range menu {
-		l := strings.ToLower(n)
-		for _, pre := range prefixes {
-			if strings.HasPrefix(l, pre) && plainName.MatchString(n) {
+	for _, want := range names {
+		for _, n := range menu {
+			l := strings.TrimRight(strings.ToLower(strings.TrimSpace(n)), ".\u2026")
+			if l == want && plainName.MatchString(n) {
 				return n
 			}
 		}
