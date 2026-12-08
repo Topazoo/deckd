@@ -155,6 +155,11 @@ be any program that prints JSON, and a browser is two AppleScript scripts. [EXTE
 through one tested example that has every part, and [ARCHITECTURE.md](ARCHITECTURE.md) shows how a change on your
 Mac reaches a key and how a press reaches an action.
 
+A fork you install on a Mac that also runs deckd needs its own plugin id: change `PluginUUID` in
+`internal/bundle/bundle.go`. Two builds under one id replace each other's plugin without a word, and both keep their
+state in `~/.deckd` (`stateDir` in `cmd/deckd/main.go`, `.deckd` in `internal/engine/live`). `deckd doctor` names
+the build the Stream Deck app runs, by commit and SHA-256, and `~/.deckd/deckd.log` names it at each start.
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) for what deckd reads, what it can change, what it trusts and how to report a problem.

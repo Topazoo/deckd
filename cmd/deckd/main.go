@@ -55,6 +55,7 @@ import (
 	"github.com/topazoo/deckd/internal/replay"
 	"github.com/topazoo/deckd/internal/scripts"
 	"github.com/topazoo/deckd/internal/sources"
+	"github.com/topazoo/deckd/internal/version"
 )
 
 func main() {
@@ -381,8 +382,7 @@ func install(args []string) int {
 	from := fs.String("from", filepath.Join("dist", bundle.PluginUUID+".sdPlugin"), "the built plugin folder")
 	yes := fs.Bool("yes", false, "really copy it")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
-	home, _ := os.UserHomeDir()
-	to := filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "Plugins", bundle.PluginUUID+".sdPlugin")
+	to := pluginDir()
 	if _, err := os.Stat(filepath.Join(*from, "manifest.json")); err != nil {
 		fmt.Fprintln(os.Stderr, "no built plugin at", *from, "(run deckd bundle first)")
 		return 1
@@ -404,12 +404,77 @@ func install(args []string) int {
 	return 0
 }
 
-// doctor checks what the deck needs and prints one line each.
-// version is set at release time with -ldflags "-X main.version=v1.2.3".
-var version = "dev"
+// pluginDir is where the Stream Deck app keeps deckd's plugin.
+func pluginDir() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "Plugins", bundle.PluginUUID+".sdPlugin")
+}
+
+// startLine is the log's first line from each plugin start. It names the build, so the log tells two builds apart.
+func startLine(pid int, b version.Build) string {
+	return fmt.Sprintf("start, pid %d, %s", pid, b)
+}
+
+// lastStart reads the deck's log for its last start: when, and the build it named ("" from a build that names none).
+func lastStart(log string) (at, build string) {
+	for _, l := range strings.Split(log, "\n") {
+		if len(l) < 25 { // "2006-01-02 15:04:05.000 " and a word
+			continue
+		}
+		if msg := l[24:]; strings.HasPrefix(msg, "start, pid ") {
+			at, build = l[:19], ""
+			if _, rest, ok := strings.Cut(strings.TrimPrefix(msg, "start, pid "), ", "); ok {
+				build = rest
+			}
+		}
+	}
+	return at, build
+}
+
+// pluginBuild says which build the Stream Deck app runs: the binary in its plugin folder, and the build the deck's
+// log named when it last started. Another copy of deckd installed under the same plugin id replaces this one without
+// a word (on 2026-12-08, five times in a morning), so doctor names both and says when either is not this build.
+func pluginBuild(dir string, self version.Build, logPath string) (bool, string) {
+	var m struct{ Name, Version string }
+	b, err := os.ReadFile(filepath.Join(dir, "manifest.json")) // #nosec G304 -- the app's folder for deckd's plugin id
+	if err != nil {
+		return false, "not installed at " + dir + ": deckd bundle, then deckd install -yes"
+	}
+	_ = json.Unmarshal(b, &m) // a manifest that does not read names no version
+	installed := version.File(filepath.Join(dir, "bin", "deckd"))
+	plug := "plugin " + orNone(clipWord(m.Version))
+	if !installed.Same(self) {
+		return false, "the app's plugin is another build: " + installed.String() + " (" + plug + "); this deckd is " +
+			self.String() + ": deckd bundle, then deckd install -yes, then quit and reopen the Stream Deck app"
+	}
+	log, err := os.ReadFile(logPath) // #nosec G304 -- the deck's own log, in its state folder
+	if err != nil {
+		return true, "installed (" + plug + "); no start in the deck's log yet"
+	}
+	at, build := lastStart(string(log))
+	switch {
+	case at == "":
+		return true, "installed (" + plug + "); no start in the deck's log yet"
+	case build == "":
+		return false, "installed (" + plug + "), but the deck started at " + at + " from a build that names no build (an " +
+			"older deckd or another copy): quit and reopen the Stream Deck app"
+	case build != self.String():
+		return false, "installed (" + plug + "), but the deck started at " + at + " as " + clipWord(build) +
+			": quit and reopen the Stream Deck app"
+	}
+	return true, "the app runs this build (" + plug + "), since " + at
+}
+
+// clipWord keeps a word read from another program's file to a line's length.
+func clipWord(s string) string {
+	if r := []rune(s); len(r) > 80 {
+		return string(r[:80])
+	}
+	return s
+}
 
 func doctor() int {
-	fmt.Printf("     %-16s %s\n", "version", version)
+	fmt.Printf("     %-16s %s\n", "version", version.Self())
 	bad := 0
 	say := func(ok bool, what, detail string) {
 		mark := "ok  "
@@ -468,6 +533,8 @@ func doctor() int {
 	_, err = os.Stat("/Applications/Elgato Stream Deck.app")
 	say(err == nil, "stream deck app", errText(err))
 	if err == nil {
+		ok, detail := pluginBuild(pluginDir(), version.Self(), filepath.Join(stateDir(), "deckd.log"))
+		say(ok, "plugin", detail)
 		deviceProfiles(say)
 	}
 	fmt.Printf("     %-16s %s\n", "actions", strings.Join(actions.Kinds(), ", "))
@@ -596,7 +663,7 @@ func plugin(args []string) int {
 	}
 	dir := stateDir()
 	logf := openLog(filepath.Join(dir, "deckd.log"))
-	logf("start, pid %d", os.Getpid())
+	logf("%s", startLine(os.Getpid(), version.Self()))
 	cfg := setup(logf)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
