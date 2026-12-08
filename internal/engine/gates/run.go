@@ -85,6 +85,8 @@ func Preflight(g Gate, pr *github.PR, now time.Time) Check {
 		word = "MERGED"
 	case pr.State == "CLOSED":
 		word = "CLOSED"
+	case !Mine(pr.Author) && Login() == "":
+		word = "NO LOGIN" // gh has not said who you are (yet)
 	case !Mine(pr.Author):
 		word = "NOT YOURS"
 	case g.MatchHead != "" && !strings.HasPrefix(pr.HeadOid, g.MatchHead):

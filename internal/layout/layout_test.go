@@ -73,7 +73,7 @@ func pr(key string, mut ...func(*github.PR)) github.PR {
 	repo, n, _ := strings.Cut(key, "#")
 	num := 42
 	fmt.Sscan(n, &num)
-	p := github.PR{Key: key, Repo: repo, Number: num, Title: "feat(api): add the ledger export", State: "OPEN", Author: gates.Me,
+	p := github.PR{Key: key, Repo: repo, Number: num, Title: "feat(api): add the ledger export", State: "OPEN", Author: gates.Login(),
 		Mergeable: "MERGEABLE", Checks: "pass", Review: "APPROVED", Bot: "approved", MergeState: "CLEAN", HeadOid: strings.Repeat("c", 40),
 		ReadAt: t0, URL: "https://github.com/" + repo + "/pull/" + n}
 	for _, f := range mut {

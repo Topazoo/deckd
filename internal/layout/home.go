@@ -347,6 +347,10 @@ func prsKey(in Input) Key {
 	if src := in.Snap.Sources["github"]; src.At.IsZero() && src.Error != "" {
 		return Key{Ident: "prs", Face: face.Key{Kind: face.Tile, Icon: "git-pull-request", Name: "PRS", State: "NO GITHUB DATA", Lane: face.Quiet}}
 	}
+	// gh has not said who you are, so no PR counts as yours; the deck asks again each minute (audit 2026-12-08).
+	if gates.Login() == "" {
+		return Key{Ident: "prs", Face: face.Key{Kind: face.Tile, Icon: "git-pull-request", Name: "PRS", State: "NO GITHUB LOGIN", Lane: face.Quiet}}
+	}
 	prs := myPRs(in)
 	ready, failing := 0, 0
 	for _, p := range prs {

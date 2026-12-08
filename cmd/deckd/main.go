@@ -102,7 +102,7 @@ func setup(logf func(string, ...any)) *config.Config {
 	for _, p := range cfg.Check() {
 		logf("config: %s", p)
 	}
-	gates.Me = cfg.Login(github.GH)
+	gates.SetMe(cfg.Login(github.GH))
 	gates.TrustedAuthors = cfg.TrustedAuthors
 	github.Bot = cfg.ReviewBot
 	github.AtlantisUser = cfg.AtlantisUser
@@ -112,8 +112,8 @@ func setup(logf func(string, ...any)) *config.Config {
 	model.SetJiraKeys(cfg.JiraKeys)
 	label.AddGeneric(cfg.LabelDrop...)
 	layout.ReceiptsPath = filepath.Join(stateDir(), "receipts.jsonl")
-	if gates.Me == "" {
-		logf("github login unknown: every gate will refuse (set githubLogin, or sign in to gh)")
+	if gates.Login() == "" {
+		logf("github login unknown: every gate refuses until gh answers (asked again each minute), or set githubLogin")
 	}
 	return cfg
 }
@@ -335,6 +335,7 @@ func previewCmd(args []string) int {
 	}
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
+	go loginLater(ctx, cfg, logf, kick)
 	go desk.Run(ctx)
 	go approver.Run(ctx)
 	go meetings.Run(ctx)
@@ -424,6 +425,33 @@ func install(args []string) int {
 	}
 	fmt.Println("  after each install, press the extension's reload button on that page")
 	return 0
+}
+
+// loginEvery is how often the deck asks gh for your login while it does not know it.
+var loginEvery = time.Minute
+
+// loginLater asks gh for your GitHub login every loginEvery while the deck does not know it, keeps the first answer and
+// redraws. Read only at the start, a start before the network was up, or while gh's sign-in had lapsed, left every PR
+// not yours until a restart (audit 2026-12-08).
+func loginLater(ctx context.Context, cfg *config.Config, logf func(string, ...any), redraw func()) {
+	if gates.Login() != "" {
+		return
+	}
+	t := time.NewTicker(loginEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if l := cfg.Login(github.GH); l != "" {
+				gates.SetMe(l)
+				logf("github login: %s (gh answered after the start)", l)
+				redraw()
+				return
+			}
+		}
+	}
 }
 
 // callsKey gives the calls bridge its pairing key, from the extension's folder that deckd install writes. Without one
@@ -816,6 +844,11 @@ func plugin(args []string) int {
 	rt.Store(r)
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
+	go loginLater(ctx, cfg, logf, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	})
 	go desk.Run(ctx)
 	go approver.Run(ctx)
 	go meetings.Run(ctx)

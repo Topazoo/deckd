@@ -24,7 +24,8 @@ import (
 
 // Config is the whole settings file.
 type Config struct {
-	// GitHubLogin is whose PRs the deck may merge. Empty: read from `gh api user` at start.
+	// GitHubLogin is whose PRs the deck may merge. Empty: read from `gh api user` at start, and each minute after
+	// until gh answers.
 	GitHubLogin string `json:"githubLogin,omitempty"`
 	// TrustedAuthors are other PR authors whose PRs the deck may merge (bots you merge for). Empty by default.
 	TrustedAuthors []string `json:"trustedAuthors,omitempty"`

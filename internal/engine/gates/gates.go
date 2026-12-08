@@ -17,11 +17,22 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
-// Me is the GitHub login whose PRs the deck may run gates for, set at start from the config or `gh api user`. While
-// it is empty every PR is refused (NOT YOURS), so a deck that does not know who you are runs nothing.
-var Me = ""
+// me is the GitHub login whose PRs the deck may run gates for (SetMe, Login).
+var me atomic.Value
+
+// SetMe sets the GitHub login whose PRs the deck may run gates for: at start from the settings or `gh api user`, and
+// later when gh answers only after the start. While it is empty every PR is refused (NO LOGIN), so a deck that does
+// not know who you are runs nothing.
+func SetMe(login string) { me.Store(login) }
+
+// Login is the login SetMe set, or "".
+func Login() string {
+	l, _ := me.Load().(string)
+	return l
+}
 
 // TrustedAuthors are other PR authors the deck may run gates for, such as a bot that opens PRs you merge. Empty
 // unless the config names them.
@@ -29,10 +40,11 @@ var TrustedAuthors []string
 
 // Mine reports whether the deck may run a gate on a PR by this author.
 func Mine(author string) bool {
-	if Me == "" || author == "" {
+	l := Login()
+	if l == "" || author == "" {
 		return false
 	}
-	if author == Me {
+	if author == l {
 		return true
 	}
 	for _, t := range TrustedAuthors {
