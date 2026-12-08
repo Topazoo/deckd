@@ -118,7 +118,9 @@ func listPage(in Input, title, state string, items []Key, fixed *Key) [N]Key {
 		if next == 0 {
 			f.Icon, f.Name, f.State = "caret-double-left", "FIRST PAGE", fmt.Sprintf("%d OF %d", parts, parts)
 		}
-		k[last] = Key{Face: f, Tap: &Action{Kind: "page", Page: next, Label: "page"}, Ident: fmt.Sprintf("page:%s:%d", in.View.Name, next)}
+		// One ident on every part: with the part's number in it, NEXT changed after each tap, and the guard after a
+		// key changes dropped a quick second tap with no word (audit 2026-12-08).
+		k[last] = Key{Face: f, Tap: &Action{Kind: "page", Page: next, Label: "page"}, Ident: "page:" + in.View.Name + ":next"}
 	}
 	return k
 }

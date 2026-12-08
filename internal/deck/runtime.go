@@ -151,6 +151,7 @@ type Runtime struct {
 	sent      [layout.N]string // hash of the face last sent
 	keys      [layout.N]layout.Key
 	identAt   [layout.N]time.Time
+	timedHome time.Time // when a page last went home on its own (ViewTimeout), not by a press
 	press     [layout.N]*press
 	view      layout.View
 	flashes   map[string]flash // by ident
@@ -367,9 +368,15 @@ func (r *Runtime) keyDown(ctx string) {
 	}
 	now := r.cfg.Now()
 	p := &press{at: now, key: r.keys[i]}
+	onHome := false
 	if wake {
 		p.wake = true // the first press after away only wakes: its key showed no words
 		r.away = false
+	} else if now.Sub(r.timedHome) < layout.HomeGuard && !r.identAt[i].Before(r.timedHome) {
+		// The page went home on its own a moment ago (ViewTimeout): this press was meant for the page, BACK most
+		// likely, and would raise home's chat there and grey it as seen (audit 2026-12-08). It does nothing and
+		// the key says the deck is on home.
+		p.stale, onHome = true, true
 	} else if now.Sub(r.identAt[i]) < layout.TapGuard {
 		// BACK sits where home's first chat sits, so one press too many coming back would open a chat. A key
 		// that became something else this recently cannot have been read yet.
@@ -387,6 +394,9 @@ func (r *Runtime) keyDown(ctx string) {
 	r.lastPress = now
 	if !p.wake {
 		delete(r.says, i) // a new press ends the key's passing word: after a tap's "hold for 1 second", the hold's fill shows
+	}
+	if onHome {
+		r.says[i] = sayFace{f: face.Key{Kind: face.Flat, Name: "ON HOME", State: "PAGE CLOSED", Lane: face.Quiet}, until: now.Add(layout.HomeGuard)}
 	}
 	if r.view.Name == "home" {
 		r.cfg.Memory.Press(i, now) // memory knows which keys are spots (a spot never changes owner just after a press)
@@ -457,6 +467,7 @@ func (r *Runtime) frame() {
 	now := r.cfg.Now()
 	if r.view.Name != "home" && now.Sub(r.view.Entered) > layout.ViewTimeout && now.Sub(r.lastPress) > layout.ViewTimeout && !r.anyPress() {
 		r.view, r.stack = layout.View{Name: "home", Entered: now}, nil
+		r.timedHome = now
 	}
 	if !r.popAt.IsZero() && !now.Before(r.popAt) {
 		if r.view.Name == r.popFrom.Name && r.view.ID == r.popFrom.ID {

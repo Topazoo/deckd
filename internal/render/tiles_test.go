@@ -118,7 +118,8 @@ func mockScreens() map[string][15]face.Key {
 			{Kind: face.Chat, Name: "billing-api", State: "YOUR TURN", Lane: face.Turn, Age: "9M", Flash: "SET ASIDE", FlashOK: true},
 			{Kind: face.Flat, Name: "CANCELLED", Lane: face.Quiet},
 			{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD TO", "MERGE"}, State: "1 SECOND", Lane: face.Turn, HoldFill: 0.01},
-			x, x, x, x, x,
+			{Kind: face.Flat, Name: "ON HOME", State: "PAGE CLOSED", Lane: face.Quiet},
+			x, x, x, x,
 		},
 	}
 }
