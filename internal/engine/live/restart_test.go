@@ -66,7 +66,7 @@ func TestAPublishedLinkSurvivesARestart(t *testing.T) {
 	longTurn(f, -29*time.Minute)
 	f.append(reply("Tests pass.", -time.Minute))
 	f.waitFor("the later turn", func(s Snapshot) bool { x := one(s); return x != nil && strings.Contains(x.LastText, "Tests pass") })
-	f.cancel()
+	f.stop()
 	f.start()
 	f.waitFor("the published link after a restart", has)
 }
