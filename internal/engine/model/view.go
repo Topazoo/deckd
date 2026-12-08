@@ -19,9 +19,6 @@ const (
 // QuietAfter is how long a finished turn counts as waiting before it goes quiet.
 const QuietAfter = 180 * time.Minute
 
-// errorShownFor is how long an API error keeps a session in the stall lane.
-const errorShownFor = 30 * time.Minute
-
 // View is the deck's reading of a session at one moment.
 type View struct {
 	Lane, State string
@@ -34,7 +31,7 @@ func Busy(status string) bool { return status == "busy" || status == "shell" }
 
 // FinalAsks reports whether the last reply asks you something, by the deck's ask rules (package ask) on its last
 // paragraph.
-func (s *Session) FinalAsks() bool { return ask.Ask(ask.Ending(s.LastText)) != nil }
+func (s *Session) FinalAsks() bool { return ask.AskAtEnd(s.LastText) != nil }
 
 // View combines Claude Code's live status (busy, idle, shell, waiting; "" when unknown) with the transcript state.
 //
@@ -67,20 +64,27 @@ func (s *Session) View(status string, now time.Time) View {
 		if s.Todo != nil && s.Todo.Total > 0 {
 			v.State = fmt.Sprintf("STEP %d/%d", min(s.Todo.Done+1, s.Todo.Total), s.Todo.Total)
 		}
+	case s.Error != nil && !busy:
+		// Whoever started the turn, and until Claude's next real output or something you do after it: a /loop turn
+		// that could not reach the API sat grey for 12 hours, and a 401 just after a bang showed IDLE (audit
+		// 2026-12-08). It comes before Answered, which a bang before the error would otherwise win.
+		v.Lane, v.State, v.Since = LaneStall, "API ERROR", s.Error.At
+		if s.Error.Kind == "authentication_failed" {
+			v.State = "LOG IN"
+		}
 	case s.Answered():
 		v.Lane, v.State, v.Since = LaneQuiet, "IDLE", s.AnsweredAt
-	case s.Error != nil && now.Sub(s.Error.At) < errorShownFor && !busy:
-		v.Lane, v.State, v.Since = LaneStall, "API ERROR", s.Error.At
-		if s.LastOrigin != Person {
-			v.Lane, v.State = LaneQuiet, "UPDATED"
-		}
 	case len(s.Offers) > 0 && s.EndReason == "done":
 		v.Lane, v.State = LaneDecide, s.Offers[0].Verb
 		if len(s.Offers) > 1 {
 			v.State += fmt.Sprintf(" +%d", len(s.Offers)-1)
 		}
-	case s.EndReason == "done" && (s.LastOrigin == Person || s.FinalAsks()):
+	case s.EndReason == "done" && (s.LastOrigin == Person || s.FinalAsks() || s.Asked != nil):
 		end := s.EndedAt
+		if s.LastOrigin != Person && !s.FinalAsks() && !s.AskedAt.IsZero() {
+			// An earlier question still open after a turn you did not start: it has waited since it was asked.
+			end, v.Since = s.AskedAt, s.AskedAt
+		}
 		if end.IsZero() {
 			end = now
 		}

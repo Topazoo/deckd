@@ -20,6 +20,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/topazoo/deckd/internal/engine/ask"
 )
 
 // Origin is who started a turn: the latest prompt's sender. Every prompt sets it, isMeta ones included.
@@ -95,6 +97,7 @@ type Limit struct {
 type APIError struct {
 	At   time.Time
 	Text string
+	Kind string // Claude Code's error field: "server_error", "authentication_failed", "invalid_request"...
 }
 
 // Offer is a "! " command line Claude left for you at the end of a turn.
@@ -164,9 +167,13 @@ type Session struct {
 	LastPersonPromptAt time.Time
 	FirstPrompt        string
 
-	Question   *Question
-	Limit      *Limit
-	Error      *APIError
+	Question *Question
+	Limit    *Limit
+	Error    *APIError
+	// Asked is what a finished turn's reply asked of you while you have not answered it (AskAtEnd). It holds through
+	// turns you did not start (a task report, a peer, a /loop fire) until your prompt, a bang or a local slash command.
+	Asked      *ask.Result
+	AskedAt    time.Time
 	LastText   string
 	LastTextAt time.Time
 	Offers     []Offer
@@ -473,7 +480,9 @@ func (s *Session) assistant(e *record, m *message, at time.Time) {
 			s.Limit = l
 			s.endTurn(at, "limit")
 		} else {
-			s.Error = &APIError{At: at, Text: clip(t, 160)}
+			var kind string
+			_ = json.Unmarshal(e.Error, &kind) // a string in every error record read (2026-11-24 to 12-08); else ""
+			s.Error = &APIError{At: at, Text: clip(t, 160), Kind: kind}
 		}
 		return
 	}
@@ -594,7 +603,7 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 	s.LastPromptAt = at
 	if origin == Person {
 		s.LastPersonPromptAt = at
-		s.Error, s.Recap = nil, nil
+		s.Error, s.Recap, s.Asked = nil, nil, nil
 		// The output of a bang comes next to the bang, tagged as your prompt: Claude Code hands it to Claude, which
 		// replies in a turn of yours (2026-10-20 to 12-07: 1,278 of 1,293 such lines were followed by Claude's output, a
 		// median 3.5 s later). It is not a request to go on, so a usage limit waits for Claude's next real output, and
@@ -608,8 +617,19 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 // answer records the person's own action in the session (a bang or a local slash command). After a finished turn it answers
 // that turn: the offered commands and Claude Code's recap of what it needed are done with, and the key stops asking.
 func (s *Session) answer(at time.Time) {
+	if s.Error != nil && at.After(s.Error.At) {
+		s.Error = nil // you have seen it: a /login, or anything you ran after it
+	}
 	if s.Turn == nil && !s.EndedAt.IsZero() && at.After(s.EndedAt) {
-		s.AnsweredAt, s.Recap = at, nil // a bang drops only the command it ran (above); the others still wait
+		s.AnsweredAt, s.Recap, s.Asked = at, nil, nil // a bang drops only the command it ran (above); the others still wait
+	}
+}
+
+// noteAsk records what the reply that ended a turn asks you, if anything; a reply that asks nothing leaves an earlier
+// question open.
+func (s *Session) noteAsk(at time.Time) {
+	if r := ask.AskAtEnd(s.LastText); r != nil {
+		s.Asked, s.AskedAt = r, at
 	}
 }
 
@@ -623,6 +643,7 @@ func (s *Session) endTurn(at time.Time, reason string) {
 		// the commands are in the second (86 of 296 offered commands in 7 days were lost reading only the first).
 		if !s.Answered() {
 			s.addOffers(OffersIn(s.LastText), at)
+			s.noteAsk(at)
 		}
 		s.EndedAt = at
 		return
@@ -634,6 +655,7 @@ func (s *Session) endTurn(at time.Time, reason string) {
 	s.EndReason = reason
 	if reason == "done" && fresh {
 		s.addOffers(OffersIn(s.LastText), at)
+		s.noteAsk(at)
 	}
 }
 
