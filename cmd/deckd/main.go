@@ -1,0 +1,587 @@
+// deckd is the deck engine and Stream Deck plugin in one binary.
+//
+//	deckd -port N -pluginUUID X -registerEvent E -info J   run as the Stream Deck plugin (the app passes these)
+//	deckd snap [-wait 3s] [-json]                            watch the live sessions briefly and print the picture
+//	deckd frame [-wait 12s] [-out deck.png] [-view home]     draw the live deck to a picture, no Stream Deck needed
+//	deckd doctor                                             check the settings and what the deck needs
+//	deckd preview [-port 0] [-live]                          the deck in a browser page on 127.0.0.1 (dry runs unless -live)
+//	deckd bundle [-out dist] [-native]                       build the plugin folder and the profile
+//	deckd install [-yes]                                     copy the built plugin into the Stream Deck app
+//	deckd statusline                                         Claude Code's statusLine command: keep the usage figures for the deck
+//	deckd replay [-turn-debounce 20s]                        answer the replay harness on stdin and stdout
+//	                                                         (tools/replay/ADAPTER.md: replay.mjs --engine "deckd replay")
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+	_ "time/tzdata" // usage-limit reset times name their zone; the plugin may start without the system zone files
+
+	"github.com/topazoo/deckd/internal/actions"
+	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/bundle"
+	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/deck"
+	"github.com/topazoo/deckd/internal/engine/gates"
+	"github.com/topazoo/deckd/internal/engine/github"
+	"github.com/topazoo/deckd/internal/engine/live"
+	"github.com/topazoo/deckd/internal/engine/model"
+	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/intake/safe"
+	"github.com/topazoo/deckd/internal/layout"
+	"github.com/topazoo/deckd/internal/preview"
+	"github.com/topazoo/deckd/internal/render"
+	"github.com/topazoo/deckd/internal/render/label"
+	"github.com/topazoo/deckd/internal/replay"
+	"github.com/topazoo/deckd/internal/scripts"
+)
+
+func main() {
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		switch os.Args[1] {
+		case "snap":
+			os.Exit(snap(os.Args[2:]))
+		case "frame":
+			os.Exit(frame(os.Args[2:]))
+		case "doctor":
+			os.Exit(doctor())
+		case "preview":
+			os.Exit(previewCmd(os.Args[2:]))
+		case "bundle":
+			os.Exit(bundleCmd(os.Args[2:]))
+		case "install":
+			os.Exit(install(os.Args[2:]))
+		case "replay":
+			os.Exit(replayCmd(os.Args[2:]))
+		case "statusline":
+			os.Exit(statusline())
+		}
+		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
+		os.Exit(2)
+	}
+	os.Exit(plugin(os.Args[1:]))
+}
+
+// stateDir is where the deck keeps its own files: receipts, spot memory, the log.
+func stateDir() string {
+	home, _ := os.UserHomeDir()
+	d := filepath.Join(home, ".deckd")
+	_ = os.MkdirAll(d, 0o700)
+	return d
+}
+
+// setup loads the config and applies it to the packages that read it.
+func setup(logf func(string, ...any)) *config.Config {
+	cfg, err := config.Load(config.Path())
+	if err != nil {
+		logf("config: %v (using defaults)", err)
+	}
+	for _, p := range cfg.Check() {
+		logf("config: %s", p)
+	}
+	gates.Me = cfg.Login(github.GH)
+	gates.TrustedAuthors = cfg.TrustedAuthors
+	github.Bot = cfg.ReviewBot
+	layout.SetRepoWords(cfg.RepoDrop, cfg.RepoShort)
+	model.SetLinkHosts(cfg.LinkHosts())
+	model.SetJiraKeys(cfg.JiraKeys)
+	label.AddGeneric(cfg.LabelDrop...)
+	layout.ReceiptsPath = filepath.Join(stateDir(), "receipts.jsonl")
+	if gates.Me == "" {
+		logf("github login unknown: every gate will refuse (set githubLogin, or sign in to gh)")
+	}
+	return cfg
+}
+
+func snap(args []string) int {
+	fs := flag.NewFlagSet("snap", flag.ExitOnError)
+	wait := fs.Duration("wait", 3*time.Second, "how long to watch before printing")
+	asJSON := fs.Bool("json", false, "print the whole picture as JSON")
+	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
+	setup(logf) // the same login, Review Bot and words as the deck, so this picture matches what the keys show
+	h, err := live.New(live.Config{Log: logf})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *wait)
+	defer cancel()
+	go h.Run(ctx)
+	<-ctx.Done()
+	s := h.Snapshot()
+	if *asJSON {
+		e := json.NewEncoder(os.Stdout)
+		e.SetIndent("", " ")
+		if err := e.Encode(s); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	names := make([]string, 0, len(s.Sources))
+	for k := range s.Sources {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		v := s.Sources[k]
+		fmt.Printf("source %-12s ok=%-5v stale=%-5v %s\n", k, v.OK, v.Stale, v.Error)
+	}
+	fmt.Printf("focus %s %s; signing %d; sso expires %s; prs %d\n", s.Focus.App, s.Focus.Tty, len(s.Signing), s.SSO.Local().Format("15:04"), len(s.PRs))
+	for _, x := range s.Sessions {
+		ask := ""
+		if x.Ask != nil {
+			ask = x.Ask.Verb + " " + x.Ask.Obj
+		}
+		fmt.Printf("%-8s %-6s %-6s %-10s %-12s gates=%d prs=%d links=%d focused=%v ask=%q activity=%q\n", x.ID[:8], x.Tty, x.Status, x.Lane, x.State, len(x.Gates), len(x.PRs), len(x.Links), x.Focused, ask, x.Activity)
+	}
+	return 0
+}
+
+// replayCmd feeds recorded transcript records through the engine and answers what each key would show, speaking the
+// replay harness's NDJSON exchange on stdin and stdout (tools/replay/ADAPTER.md). It reads no files and runs nothing:
+// the harness sends the records and the stand-in for Claude Code's live status.
+func replayCmd(args []string) int {
+	fs := flag.NewFlagSet("replay", flag.ExitOnError)
+	debounce := fs.Duration("turn-debounce", live.DefaultTurnDebounce, "how long a finished turn stays finished before its key lights (0: at once)")
+	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	d := *debounce
+	if d <= 0 {
+		d = -1 // Config: a negative wait lights at once
+	}
+	r := live.NewReplay(d)
+	err := replay.Serve(os.Stdin, os.Stdout, r)
+	fed, bad := r.Lines()
+	fmt.Fprintf(os.Stderr, "deckd replay: %d records fed, %d the engine could not read\n", fed, bad)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "deckd replay:", err)
+		return 1
+	}
+	return 0
+}
+
+// frame draws the live deck once, as the Stream Deck would show it, into a picture.
+func frame(args []string) int {
+	fs := flag.NewFlagSet("frame", flag.ExitOnError)
+	wait := fs.Duration("wait", 12*time.Second, "how long to watch before drawing (GitHub's first read takes a few seconds)")
+	out := fs.String("out", "deck.png", "where to write the picture")
+	view := fs.String("view", "home", "a page: home, chats, closed, prs, plans, commands, newchat, docs, sites, artifacts, more; or pr:<owner/repo#n>, plan:<command>")
+	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
+	cfg := setup(logf)
+	h, err := live.New(live.Config{Log: logf, SSOCheck: func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }})
+	if err != nil {
+		logf("%v", err)
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *wait)
+	defer cancel()
+	go h.Run(ctx)
+	<-ctx.Done()
+	v := layout.View{Name: *view, Entered: time.Now()}
+	if name, id, ok := strings.Cut(*view, ":"); ok {
+		v = layout.View{Name: name, ID: id, Entered: time.Now()}
+	}
+	mem := layout.Load(filepath.Join(stateDir(), "spots.json"))
+	keys := layout.Layout(layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg})
+	faces := make([]face.Key, len(keys))
+	for i, k := range keys {
+		faces[i] = k.Face
+	}
+	img, overflow := preview.Grid(faces, layout.Cols)
+	if err := os.WriteFile(*out, preview.PNG(img), 0o600); err != nil { // a picture of your real sessions: yours only
+		logf("%v", err)
+		return 1
+	}
+	for _, o := range overflow {
+		logf("overflow %s: %q", o.Where, o.Text)
+	}
+	fmt.Println(*out)
+	return 0
+}
+
+// previewCmd shows the live deck in a browser page. Presses go to the same runtime the device uses; actions are dry
+// runs (written to the receipts as such) unless -live is given.
+func previewCmd(args []string) int {
+	fs := flag.NewFlagSet("preview", flag.ExitOnError)
+	port := fs.Int("port", 0, "port on 127.0.0.1 (0 picks a free one)")
+	live_ := fs.Bool("live", false, "let presses really run actions (merges, applies, launchers)")
+	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
+	cfg := setup(logf)
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
+	var rt atomic.Pointer[deck.Runtime]
+	kick := func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	}
+	hub, err := live.New(live.Config{Log: logf, OnChange: kick, SSOCheck: func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }})
+	if err != nil {
+		logf("hub: %v", err)
+		return 1
+	}
+	srv := preview.New(func(i int, down bool) {
+		if r := rt.Load(); r != nil {
+			ev := deck.Event{Event: "keyUp", Context: "k" + strconv.Itoa(i)}
+			if down {
+				ev.Event = "keyDown"
+			}
+			r.Handle(ev)
+		}
+	})
+	desk := apps.New(cfg, apps.SystemRun, func() string { return hub.Snapshot().Focus.App }, kick)
+	env := &actions.Env{Cfg: cfg, Receipts: actions.NewReceipts(layout.ReceiptsPath), Hub: hub, Snap: hub.Snapshot,
+		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(), DryRun: !*live_,
+		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk}
+	scriptRunner := scripts.New(cfg, kick)
+	r := deck.New(deck.Config{
+		Ext:  scriptRunner.Results,
+		Apps: desk.State,
+		Send: func(msg any) error {
+			m, ok := msg.(map[string]any)
+			if !ok || m["event"] != "setImage" {
+				return nil
+			}
+			c, _ := m["context"].(string)
+			p, _ := m["payload"].(map[string]any)
+			img, _ := p["image"].(string)
+			if i, err := strconv.Atoi(strings.TrimPrefix(c, "k")); err == nil {
+				srv.SetImage(i, img)
+			}
+			return nil
+		},
+		Draw: func(f face.Key) ([]byte, error) {
+			b, _ := render.Draw(f)
+			return b, nil
+		},
+		Snap:    hub.Snapshot,
+		Perform: env.Perform,
+		Idle:    func() (time.Duration, bool) { return 0, false }, // the page is in front of you: never away
+		Log:     logf,
+		Memory:  layout.NewMemory(),
+		Cfg:     cfg,
+		Clip:    clipboard,
+		Awake:   env.AwakeUntil,
+	})
+	rt.Store(r)
+	for i := 0; i < layout.N; i++ {
+		ev := deck.Event{Event: "willAppear", Context: "k" + strconv.Itoa(i)}
+		ev.Payload.Coordinates = &struct {
+			Column int `json:"column"`
+			Row    int `json:"row"`
+		}{i % layout.Cols, i / layout.Cols}
+		ev.Payload.Controller = "Keypad"
+		r.Handle(ev)
+	}
+	url, err := srv.Listen(*port)
+	if err != nil {
+		logf("listen: %v", err)
+		return 1
+	}
+	scriptRunner.Start(ctx)
+	go hub.Run(ctx)
+	go desk.Run(ctx)
+	go r.Run(ctx)
+	mode := "dry runs: presses run nothing (start with -live to change that)"
+	if *live_ {
+		mode = "LIVE: holds run real merges, applies and launchers"
+	}
+	fmt.Printf("%s\n%s\nopen the address above in your browser; it carries this run's token. Ctrl-C stops.\n", url, mode)
+	<-ctx.Done()
+	return 0
+}
+
+// bundleCmd builds the plugin folder (with this binary inside) and the MK.2 profile.
+func bundleCmd(args []string) int {
+	fs := flag.NewFlagSet("bundle", flag.ExitOnError)
+	out := fs.String("out", "dist", "folder to write into")
+	native := fs.Bool("native", false, "let the app run the binary directly instead of through the Node starter")
+	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	self, err := os.Executable()
+	if err == nil {
+		dir, err2 := bundle.Plugin(*out, self, *native)
+		err = err2
+		if err == nil {
+			fmt.Println(dir)
+		}
+	}
+	if err == nil {
+		p := filepath.Join(*out, "deckd.streamDeckProfile")
+		if err = bundle.Profile(p, "mk2"); err == nil {
+			fmt.Println(p)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// install copies the built plugin folder into the Stream Deck app's plugins folder. Without -yes it only says what it
+// would do. The app loads a new plugin when it starts again; importing the profile is a double click on it.
+func install(args []string) int {
+	fs := flag.NewFlagSet("install", flag.ExitOnError)
+	from := fs.String("from", filepath.Join("dist", bundle.PluginUUID+".sdPlugin"), "the built plugin folder")
+	yes := fs.Bool("yes", false, "really copy it")
+	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	home, _ := os.UserHomeDir()
+	to := filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "Plugins", bundle.PluginUUID+".sdPlugin")
+	if _, err := os.Stat(filepath.Join(*from, "manifest.json")); err != nil {
+		fmt.Fprintln(os.Stderr, "no built plugin at", *from, "(run deckd bundle first)")
+		return 1
+	}
+	fmt.Printf("copy %s\n  to %s\n", *from, to)
+	if !*yes {
+		fmt.Println("not copied: run again with -yes, then quit and reopen the Stream Deck app")
+		return 0
+	}
+	if err := os.RemoveAll(to); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := bundle.CopyTree(*from, to); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println("copied: quit and reopen the Stream Deck app, then double-click the profile to import it")
+	return 0
+}
+
+// doctor checks what the deck needs and prints one line each.
+// version is set at release time with -ldflags "-X main.version=v1.2.3".
+var version = "dev"
+
+func doctor() int {
+	fmt.Printf("     %-16s %s\n", "version", version)
+	bad := 0
+	say := func(ok bool, what, detail string) {
+		mark := "ok  "
+		if !ok {
+			mark, bad = "FIX ", bad+1
+		}
+		fmt.Printf("%s %-16s %s\n", mark, what, detail)
+	}
+	cfg, err := config.Load(config.Path())
+	say(err == nil, "config", config.Path()+errText(err))
+	for _, p := range cfg.Check() {
+		say(false, "config", p)
+	}
+	for _, p := range layout.CheckGrid(cfg.Grid) {
+		say(false, "grid", p)
+	}
+	if len(cfg.Gates) == 0 {
+		fmt.Printf("     %-16s %s\n", "gates", "off: gate keys show status only (settings \"gates\": merge, apply)")
+	} else {
+		fmt.Printf("     %-16s %s\n", "gates", strings.Join(cfg.Gates, ", ")+": a completed hold runs them")
+	}
+	login := cfg.Login(github.GH)
+	say(login != "", "github login", orNone(login))
+	say(cfg.SSO() != "", "aws sso session", orNone(cfg.SSO()))
+	say(render.FontError() == nil, "fonts", errText(render.FontError()))
+	_, err = exec.LookPath("claude")
+	say(err == nil, "claude", errText(err))
+	_, err = os.Stat("/Applications/Elgato Stream Deck.app")
+	say(err == nil, "stream deck app", errText(err))
+	fmt.Printf("     %-16s %s\n", "actions", strings.Join(actions.Kinds(), ", "))
+	fmt.Printf("     %-16s %s\n", "tiles", strings.Join(layout.Tiles(), ", "))
+	if bad > 0 {
+		return 1
+	}
+	return 0
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return " (" + err.Error() + ")"
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "(none)"
+	}
+	return s
+}
+
+// plugin runs the deck: the hub reads, the runtime draws and takes presses, actions run what a press asks for.
+func plugin(args []string) int {
+	fs := flag.NewFlagSet("deckd", flag.ContinueOnError)
+	port := fs.Int("port", 0, "")
+	uuid := fs.String("pluginUUID", "", "")
+	register := fs.String("registerEvent", "", "")
+	fs.String("info", "", "")
+	if err := fs.Parse(args); err != nil || *port == 0 || *uuid == "" || *register == "" {
+		fmt.Fprintln(os.Stderr, "Start deckd from the Stream Deck app, or see `deckd frame` and `deckd doctor`.")
+		return 2
+	}
+	dir := stateDir()
+	logf := openLog(filepath.Join(dir, "deckd.log"))
+	logf("start, pid %d", os.Getpid())
+	cfg := setup(logf)
+
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
+
+	var rt atomic.Pointer[deck.Runtime]
+	hub, err := live.New(live.Config{Log: logf, SSOCheck: func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }, OnChange: func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	}})
+	if err != nil {
+		logf("hub: %v", err)
+		return 1
+	}
+	conn, err := deck.Dial(ctx, *port, *register, *uuid)
+	if err != nil {
+		logf("connect: %v", err)
+		return 1
+	}
+	defer conn.Close()
+
+	spots := filepath.Join(dir, "spots.json")
+	mem := layout.Load(spots)
+	desk := apps.New(cfg, apps.SystemRun, func() string { return hub.Snapshot().Focus.App }, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	})
+	env := &actions.Env{Cfg: cfg, Receipts: actions.NewReceipts(layout.ReceiptsPath), Hub: hub, Snap: hub.Snapshot,
+		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(),
+		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk}
+	var once sync.Map
+	var overflows atomic.Int64
+	// What the deck last sent to each key, as one picture: how to see the deck without standing at it.
+	mirror := preview.NewMirror(filepath.Join(stateDir(), "deck.png"), layout.N, layout.Cols)
+	scriptRunner := scripts.New(cfg, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	})
+	r := deck.New(deck.Config{
+		Ext:  scriptRunner.Results,
+		Apps: desk.State,
+		Send: conn.Send,
+		Sent: mirror.Key,
+		Draw: func(f face.Key) ([]byte, error) {
+			b, of := render.Draw(f)
+			for _, o := range of {
+				if overflows.Load() >= 500 {
+					break // logged once each, and no more than 500 remembered
+				}
+				if _, seen := once.LoadOrStore(o.Where+o.Text, true); !seen {
+					overflows.Add(1)
+					logf("overflow %s: %q", o.Where, o.Text)
+				}
+			}
+			return b, nil
+		},
+		Snap:    hub.Snapshot,
+		Perform: env.Perform,
+		Idle:    func() (time.Duration, bool) { return live.Idle(ctx) },
+		Log:     logf,
+		Memory:  mem,
+		Cfg:     cfg,
+		Clip:    clipboard,
+		Awake:   env.AwakeUntil,
+	})
+	rt.Store(r)
+	scriptRunner.Start(ctx)
+	go hub.Run(ctx)
+	go desk.Run(ctx)
+	go r.Run(ctx)
+	go func() {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				r.SaveMemory(spots)
+			}
+		}
+	}()
+	err = conn.Read(ctx, r.Handle)
+	logf("stop: %v", err)
+	r.SaveMemory(spots)
+	return 0
+}
+
+// clipboard reads the clipboard; only START's tap calls it.
+func clipboard() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/bin/pbpaste").Output()
+	if err != nil {
+		return ""
+	}
+	if len(out) > 2048 {
+		out = out[:2048]
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// rotating is the deck's log file: it starts again (keeping one old file) whenever it passes 4 MB, so a fault that
+// repeats every frame cannot fill the disk.
+type rotating struct {
+	mu   sync.Mutex
+	path string
+	f    *os.File
+	size int64
+}
+
+const logMax = 4 << 20
+
+func (r *rotating) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.f == nil || r.size+int64(len(p)) > logMax {
+		if r.f != nil {
+			_ = r.f.Close()
+			_ = os.Rename(r.path, r.path+".1")
+		} else if st, err := os.Stat(r.path); err == nil && st.Size() > logMax {
+			_ = os.Rename(r.path, r.path+".1")
+		}
+		f, err := os.OpenFile(r.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			r.f = nil
+			return len(p), nil // the deck runs on without a log
+		}
+		r.f = f
+		r.size = 0
+		if st, err := f.Stat(); err == nil {
+			r.size = st.Size()
+		}
+	}
+	n, err := r.f.Write(p)
+	r.size += int64(n)
+	return n, err
+}
+
+// openLog appends to the deck's log. Panics the deck contains are written there too, without their values.
+func openLog(path string) func(string, ...any) {
+	w := &rotating{path: path}
+	safe.SetLog(w)
+	return func(format string, a ...any) {
+		fmt.Fprintf(w, "%s "+format+"\n", append([]any{time.Now().Format("2006-01-02 15:04:05.000")}, a...)...)
+	}
+}

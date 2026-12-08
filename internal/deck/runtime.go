@@ -1,0 +1,735 @@
+// Package deck runs one Stream Deck MK.2: it turns key events into the press grammar, asks layout for the keys, and
+// sends only the images that changed.
+//
+// Press grammar (critic 3.5): a tap goes or looks; only a hold does. A tap is a release before 0.3 s on a key that
+// has a hold, or any release on a key that has none. A hold fires once its time is reached, on the key that names
+// the action, with the fill visible; releasing early cancels. No double press, no chords. The first press after
+// the away face only wakes the deck.
+package deck
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"github.com/topazoo/deckd/internal/apps"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/engine/gates"
+	"github.com/topazoo/deckd/internal/engine/live"
+	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/intake/safe"
+	"github.com/topazoo/deckd/internal/layout"
+)
+
+const (
+	TapMax    = 300 * time.Millisecond // on a key with a hold, a release before this is a tap
+	Frame     = 100 * time.Millisecond // at most 10 frames a second
+	AwayAfter = 10 * time.Minute       // without keyboard, mouse or a deck press
+	FlashFor  = 3 * time.Second
+	SentMax   = 2 * time.Minute // an apply waits this long for Atlantis to report, then says CHECK PR
+	SayFor    = 5 * time.Second
+)
+
+// Outcome is what an action did (layout.Outcome, kept here under its old name).
+type Outcome = layout.Outcome
+
+// Config wires the runtime to the world. Every func is called from the runtime's own goroutine except Perform,
+// which runs on its own goroutine per action.
+type Config struct {
+	Send    func(msg any) error
+	Draw    func(face.Key) ([]byte, error)
+	Snap    func() live.Snapshot
+	Perform func(ctx context.Context, a layout.Action, hold bool) Outcome // hold: it came from a completed hold
+	Now     func() time.Time
+	Idle    func() (idle time.Duration, locked bool) // nil: never away
+	Log     func(format string, args ...any)
+	Memory  *layout.Memory
+	Cfg     *config.Config
+	Layout  func(layout.Input) [layout.N]layout.Key // default layout.Layout; tests and other layouts replace it
+	Ext     func() map[string]any                   // data from extension sources (script tiles), by name
+	Apps    func() apps.State                       // the desktop apps (package apps); nil: none
+	Clip    func() string                           // reads the clipboard; called only on a tap of a copied-link start
+	Awake   func(now time.Time) time.Time           // when KEEP AWAKE's caffeinate ends; nil or zero: not running
+	Sent    func(i int, png []byte)                 // after key i's picture went to the app (deckd mirrors it to a file)
+}
+
+type press struct {
+	at    time.Time
+	key   layout.Key // frozen at the press
+	armed bool       // its hold may fire
+	fired bool
+	wake  bool // this press only woke the deck
+	stale bool // the key changed what it is just before the press: the press was meant for the key before it
+	stop  string
+}
+
+type flash struct {
+	word  string
+	why   string // under the word in place of the key's subject (NOT MERGED, then BEHIND MAIN)
+	ok    bool
+	busy  bool // under way: drawn with a turning ring
+	until time.Time
+}
+
+// busyWord is what a key says while its hold's action runs.
+func busyWord(a *layout.Action) string {
+	switch {
+	case a == nil:
+		return "WORKING"
+	case a.Kind == "gate" && a.Gate != nil && a.Gate.Kind == "apply":
+		return "APPLYING"
+	case a.Kind == "gate":
+		return "MERGING"
+	case a.Kind == "awake":
+		return "STARTING"
+	}
+	return "RUNNING"
+}
+
+type pending struct {
+	index int
+	key   layout.Key
+	since time.Time
+	prs   []string
+	gate  *gates.Gate
+}
+
+// Runtime is the deck's state. All methods are safe to call from any goroutine.
+type Runtime struct {
+	cfg       Config
+	mu        sync.Mutex
+	ctxAt     map[string]int
+	atCtx     [layout.N]string
+	sent      [layout.N]string // hash of the face last sent
+	keys      [layout.N]layout.Key
+	identAt   [layout.N]time.Time
+	press     [layout.N]*press
+	view      layout.View
+	flashes   map[string]flash // by ident
+	says      map[int]sayFace
+	inflight  map[string]bool // one shot: idents with an action running or waiting for its read-back
+	pend      map[string]pending
+	stack     []layout.View // the pages BACK returns to, the last on top
+	popAt     time.Time     // after a merge, the PR page goes back to the list once its result has shown
+	popFrom   layout.View
+	lastPress time.Time
+	away      bool
+	locked    bool
+	idleAt    time.Time
+	dirty     chan struct{}
+	actions   chan func()
+}
+
+type sayFace struct {
+	f     face.Key
+	until time.Time
+}
+
+// New makes a runtime.
+func New(cfg Config) *Runtime {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Log == nil {
+		cfg.Log = func(string, ...any) {}
+	}
+	if cfg.Memory == nil {
+		cfg.Memory = layout.NewMemory()
+	}
+	if cfg.Layout == nil {
+		cfg.Layout = layout.Layout
+	}
+	r := &Runtime{cfg: cfg, ctxAt: map[string]int{}, flashes: map[string]flash{}, says: map[int]sayFace{}, inflight: map[string]bool{},
+		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64)}
+	r.view = layout.View{Name: "home", Entered: cfg.Now()}
+	r.lastPress = cfg.Now()
+	return r
+}
+
+// Kick asks for a new frame soon (a snapshot changed).
+func (r *Runtime) Kick() {
+	select {
+	case r.dirty <- struct{}{}:
+	default:
+	}
+}
+
+// Run draws frames until ctx ends: on every kick, every Frame while a key is held, and every second otherwise.
+func (r *Runtime) Run(ctx context.Context) {
+	tick := time.NewTicker(Frame)
+	defer tick.Stop()
+	last := time.Time{}
+	idleT := time.NewTicker(5 * time.Second)
+	defer idleT.Stop()
+	r.checkIdle()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case f := <-r.actions:
+			f()
+		case <-idleT.C:
+			r.checkIdle()
+		case <-r.dirty:
+			r.frame()
+			last = r.cfg.Now()
+		case <-tick.C:
+			if r.holding() || r.cfg.Now().Sub(last) >= time.Second {
+				r.frame()
+				last = r.cfg.Now()
+			}
+		}
+	}
+}
+
+func (r *Runtime) holding() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range r.press {
+		if p != nil && p.armed && !p.fired {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runtime) checkIdle() {
+	if r.cfg.Idle == nil {
+		return
+	}
+	idle, locked := r.cfg.Idle()
+	r.mu.Lock()
+	now := r.cfg.Now()
+	r.idleAt = now.Add(-idle)
+	r.locked = locked
+	r.mu.Unlock()
+	r.Kick()
+}
+
+// awayNow: the screen is locked, or nobody touched keyboard, mouse or deck for AwayAfter.
+func (r *Runtime) awayNow(now time.Time) bool {
+	if r.cfg.Idle == nil {
+		return false
+	}
+	if r.locked {
+		return true
+	}
+	last := r.lastPress
+	if r.idleAt.After(last) {
+		last = r.idleAt
+	}
+	return now.Sub(last) >= AwayAfter
+}
+
+// Handle takes one event from the Stream Deck app.
+func (r *Runtime) Handle(ev Event) {
+	switch ev.Event {
+	case "willAppear":
+		if ev.Payload.Coordinates == nil {
+			return
+		}
+		i := ev.Payload.Coordinates.Row*layout.Cols + ev.Payload.Coordinates.Column
+		if i < 0 || i >= layout.N || ev.Payload.Coordinates.Column >= layout.Cols {
+			return
+		}
+		r.mu.Lock()
+		if old := r.atCtx[i]; old != "" && old != ev.Context {
+			delete(r.ctxAt, old)
+		}
+		r.ctxAt[ev.Context] = i
+		r.atCtx[i] = ev.Context
+		r.sent[i] = ""
+		r.mu.Unlock()
+		r.Kick()
+	case "willDisappear":
+		r.mu.Lock()
+		if i, ok := r.ctxAt[ev.Context]; ok {
+			delete(r.ctxAt, ev.Context)
+			if r.atCtx[i] == ev.Context {
+				r.atCtx[i], r.sent[i] = "", ""
+			}
+			r.press[i] = nil
+		}
+		r.mu.Unlock()
+	case "keyDown":
+		r.keyDown(ev.Context)
+	case "keyUp":
+		r.keyUp(ev.Context)
+	case "systemDidWakeUp", "deviceDidConnect":
+		r.mu.Lock()
+		r.sent = [layout.N]string{}
+		r.mu.Unlock()
+		r.checkIdle()
+		r.Kick()
+	}
+}
+
+func (r *Runtime) keyDown(ctx string) {
+	r.mu.Lock()
+	defer r.Kick()
+	defer r.mu.Unlock()
+	i, ok := r.ctxAt[ctx]
+	if !ok {
+		return
+	}
+	now := r.cfg.Now()
+	p := &press{at: now, key: r.keys[i]}
+	if r.away || r.awayNow(now) {
+		p.wake = true // the first press after away only wakes
+		r.away = false
+	} else if now.Sub(r.identAt[i]) < layout.TapGuard {
+		// Round 7: BACK sits where home's first chat sits, so one press too many coming back went to a chat. A key
+		// that became something else this recently cannot have been read yet.
+		p.stale = true
+	} else if k := p.key; k.Hold != nil && k.HoldMs > 0 {
+		switch {
+		case now.Sub(r.identAt[i]) < layout.HoldGuard:
+			p.stop = "WAIT"
+		case r.inflight[k.Ident]:
+			p.stop = busyWord(k.Hold) // it is already running: the press shows that, and does nothing
+		default:
+			p.armed = true
+		}
+	}
+	r.lastPress = now
+	if r.view.Name == "home" {
+		r.cfg.Memory.Press(i, now) // memory knows which keys are spots (a spot never changes owner just after a press)
+	}
+	r.press[i] = p
+}
+
+func (r *Runtime) keyUp(ctx string) {
+	r.mu.Lock()
+	i, ok := r.ctxAt[ctx]
+	if !ok {
+		r.mu.Unlock()
+		return
+	}
+	p := r.press[i]
+	r.press[i] = nil
+	r.sent[i] = "" // redraw without the fill
+	now := r.cfg.Now()
+	r.lastPress = now
+	var tap *layout.Action
+	switch {
+	case p == nil || p.wake || p.fired || p.stale:
+	case p.key.Hold != nil && now.Sub(p.at) >= TapMax:
+		// a hold let go early: cancelled, nothing happens
+	default:
+		tap = p.key.Tap
+	}
+	key := layout.Key{}
+	if p != nil {
+		key = p.key
+	}
+	r.mu.Unlock()
+	if tap != nil {
+		r.act(i, key, tap)
+	}
+	r.Kick()
+}
+
+// Frame computes the layout and sends what changed (Run calls it; tests call it with a fake clock).
+func (r *Runtime) Frame() { r.frame() }
+
+// Drain runs finished actions' follow-ups now (Run does this; tests call it).
+func (r *Runtime) Drain() {
+	for {
+		select {
+		case f := <-r.actions:
+			f()
+		default:
+			return
+		}
+	}
+}
+
+// frame computes the layout and sends what changed.
+func (r *Runtime) frame() {
+	snap := r.cfg.Snap()
+	r.mu.Lock()
+	now := r.cfg.Now()
+	if r.view.Name != "home" && now.Sub(r.view.Entered) > layout.ViewTimeout && now.Sub(r.lastPress) > layout.ViewTimeout && !r.anyPress() {
+		r.view, r.stack = layout.View{Name: "home", Entered: now}, nil
+	}
+	if !r.popAt.IsZero() && !now.Before(r.popAt) {
+		if r.view.Name == r.popFrom.Name && r.view.ID == r.popFrom.ID {
+			r.back(now)
+		}
+		r.popAt = time.Time{}
+	}
+	r.away = r.away || r.awayNow(now)
+	in := layout.Input{Snap: snap, Now: now, View: r.view, Mem: r.cfg.Memory, Cfg: r.cfg.Cfg, Away: r.away}
+	if r.cfg.Idle != nil {
+		last := r.lastPress
+		if r.idleAt.After(last) {
+			last = r.idleAt
+		}
+		in.IdleFor = max(0, now.Sub(last))
+	}
+	if r.cfg.Awake != nil {
+		in.AwakeUntil = r.cfg.Awake(now)
+	}
+	if r.cfg.Ext != nil {
+		in.Ext = r.cfg.Ext()
+	}
+	if r.cfg.Apps != nil {
+		in.Apps = r.cfg.Apps()
+	}
+	keys := r.keys // a layout that fails keeps the last frame (and the deck runs on)
+	safe.Do("layout", func() { keys = r.cfg.Layout(in) })
+	var fire []int
+	for i := range keys {
+		if keys[i].Ident != r.keys[i].Ident {
+			r.identAt[i] = now
+		}
+		if p := r.press[i]; p != nil && p.armed && !p.fired {
+			switch {
+			case keys[i].Ident != p.key.Ident:
+				p.armed, p.stop = false, "CHANGED" // the item under the finger changed: the hold cancels
+			case keys[i].Hold == nil:
+				p.armed, p.stop = false, firstNonEmpty(keys[i].Face.Refusal, "CHANGED")
+			case now.Sub(p.at) >= time.Duration(p.key.HoldMs)*time.Millisecond:
+				p.fired = true
+				fire = append(fire, i)
+			}
+		}
+	}
+	r.keys = keys
+	r.settlePending(snap, now)
+	var out []struct {
+		i   int
+		f   face.Key
+		ctx string
+	}
+	for i := range keys {
+		f := r.faceOf(i, now)
+		h := hash(f)
+		if r.atCtx[i] == "" || h == r.sent[i] {
+			continue
+		}
+		r.sent[i] = h
+		out = append(out, struct {
+			i   int
+			f   face.Key
+			ctx string
+		}{i, f, r.atCtx[i]})
+	}
+	r.mu.Unlock()
+	for _, i := range fire {
+		r.mu.Lock()
+		p := r.press[i]
+		r.mu.Unlock()
+		if p != nil {
+			r.act(i, p.key, p.key.Hold)
+		}
+	}
+	for _, o := range out {
+		var png []byte
+		err := errDraw
+		safe.Do("draw", func() { png, err = r.cfg.Draw(o.f) })
+		if err != nil {
+			r.cfg.Log("draw key %d: %v", o.i, err)
+			continue
+		}
+		if err := r.cfg.Send(setImage(o.ctx, png)); err != nil {
+			r.cfg.Log("send key %d: %v", o.i, err)
+			r.mu.Lock()
+			r.sent[o.i] = ""
+			r.mu.Unlock()
+		} else if r.cfg.Sent != nil {
+			r.cfg.Sent(o.i, png)
+		}
+	}
+}
+
+func (r *Runtime) anyPress() bool {
+	for _, p := range r.press {
+		if p != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// faceOf is what key i shows now: the frozen key with its fill while held, a passing word after an action, or the
+// live layout.
+func (r *Runtime) faceOf(i int, now time.Time) face.Key {
+	if s, ok := r.says[i]; ok {
+		if now.Before(s.until) {
+			return s.f
+		}
+		delete(r.says, i)
+	}
+	k := r.keys[i]
+	if p := r.press[i]; p != nil && !p.wake {
+		k = p.key
+		f := k.Face
+		switch {
+		case p.fired:
+			f.Flash, f.FlashBusy = busyWord(p.key.Hold), true
+		case p.stop != "" && r.inflight[p.key.Ident]:
+			f.Flash, f.FlashBusy = p.stop, true
+		case p.stop != "":
+			f.Flash, f.FlashOK = p.stop, false
+		case p.armed:
+			f.HoldFill = min(1, float64(now.Sub(p.at))/float64(time.Duration(p.key.HoldMs)*time.Millisecond))
+		}
+		return f
+	}
+	f := k.Face
+	if fl, ok := r.flashes[k.Ident]; ok && k.Ident != "" {
+		if now.Before(fl.until) || r.inflight[k.Ident] {
+			f.Flash, f.FlashOK, f.FlashBusy = fl.word, fl.ok, fl.busy
+			if fl.why != "" {
+				f.Subject = fl.why
+			}
+		} else {
+			delete(r.flashes, k.Ident)
+		}
+	}
+	return f
+}
+
+func hash(f face.Key) string {
+	b, _ := json.Marshal(f)
+	s := sha256.Sum256(b)
+	return string(s[:])
+}
+
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// back returns to the page before, or home. Called with mu held.
+func (r *Runtime) back(now time.Time) {
+	if n := len(r.stack); n > 0 {
+		r.view, r.stack = r.stack[n-1], r.stack[:n-1]
+		r.view.Entered = now
+		return
+	}
+	r.view = layout.View{Name: "home", Entered: now}
+}
+
+// maxStack bounds the pages BACK remembers; a deeper path drops its oldest page.
+const maxStack = 8
+
+// act runs a tap or a hold. Pages, flashes and the clipboard read stay inside the deck; everything else goes to
+// Perform on its own goroutine, one shot per key.
+func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
+	if a == nil {
+		return
+	}
+	now := r.cfg.Now()
+	switch a.Kind {
+	case "view":
+		r.mu.Lock()
+		if a.View != r.view.Name || a.ID != r.view.ID {
+			r.stack = append(r.stack, r.view)
+			if len(r.stack) > maxStack {
+				r.stack = r.stack[len(r.stack)-maxStack:]
+			}
+		}
+		r.view = layout.View{Name: a.View, ID: a.ID, Entered: now, Page: a.Page}
+		r.lastPress = now
+		r.mu.Unlock()
+		return
+	case "page": // another part of a long list, in place
+		r.mu.Lock()
+		r.view.Page, r.view.Entered = a.Page, now
+		r.mu.Unlock()
+		return
+	case "later": // set a chat aside until it changes: deck memory only, nothing outside moves
+		snap := r.cfg.Snap()
+		r.mu.Lock()
+		for _, s := range snap.Sessions {
+			if s.ID == a.Session {
+				r.cfg.Memory.SetAside(s.ID, s, now)
+			}
+		}
+		r.mu.Unlock()
+		return
+	case "back":
+		r.mu.Lock()
+		r.back(now)
+		r.mu.Unlock()
+		return
+	case "home":
+		r.mu.Lock()
+		r.view, r.stack = layout.View{Name: "home", Entered: now}, nil
+		r.mu.Unlock()
+		return
+	case "flash":
+		r.mu.Lock()
+		r.cfg.Memory.FlashKey(a.ID, now)
+		r.mu.Unlock()
+		return
+	case "say":
+		r.mu.Lock()
+		r.says[i] = sayFace{f: sayOf(a.Lines), until: now.Add(SayFor)}
+		r.mu.Unlock()
+		return
+	case "clipstart":
+		// The clipboard is read here, on this tap only, and goes no further than the launcher's own check.
+		var l *config.Launcher
+		if r.cfg.Cfg != nil {
+			for j := range r.cfg.Cfg.Launchers {
+				if r.cfg.Cfg.Launchers[j].Name == a.ID {
+					l = &r.cfg.Cfg.Launchers[j]
+				}
+			}
+		}
+		text := ""
+		if r.cfg.Clip != nil && l != nil {
+			text = strings.TrimSpace(r.cfg.Clip())
+		}
+		if l == nil || !l.Matches(text) {
+			r.mu.Lock()
+			r.says[i] = sayFace{f: sayOf([]string{"COPY A", strings.ToUpper(firstNonEmpty(a.ID, "")), "LINK FIRST"}), until: now.Add(SayFor)}
+			r.mu.Unlock()
+			return
+		}
+		a = &layout.Action{Kind: "start", URL: text, Label: a.Label}
+	}
+	r.mu.Lock()
+	if key.Ident != "" && r.inflight[key.Ident] {
+		r.mu.Unlock()
+		return // one shot
+	}
+	if key.Ident != "" {
+		r.inflight[key.Ident] = true
+		if a == key.Hold {
+			r.flashes[key.Ident] = flash{word: busyWord(a), busy: true, until: now.Add(SentMax)}
+		}
+	}
+	if a.Kind == "raise" || a.Kind == "app" {
+		for _, s := range r.cfg.Snap().Sessions {
+			if s.ID == a.Session {
+				r.cfg.Memory.MarkSeen(s, now) // a raised need counts as seen, so NEXT walks on
+			}
+		}
+	}
+	r.mu.Unlock()
+	hold := a == key.Hold
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		out := r.perform(ctx, *a, hold)
+		r.actions <- func() { r.finish(i, key, *a, out) }
+	}()
+}
+
+// perform runs an action outside the deck. A panic costs the action (FAILED) and is logged without its value,
+// which may quote what was being read.
+func (r *Runtime) perform(ctx context.Context, a layout.Action, hold bool) Outcome {
+	if r.cfg.Perform == nil {
+		return Outcome{Word: "OFF"}
+	}
+	out := Outcome{Word: "FAILED"}
+	safe.Do("action "+a.Kind, func() { out = r.cfg.Perform(ctx, a, hold) })
+	return out
+}
+
+var errDraw = errors.New("draw failed")
+
+func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome) {
+	r.mu.Lock()
+	defer r.Kick()
+	defer r.mu.Unlock()
+	now := r.cfg.Now()
+	if out.Pending {
+		r.pend[key.Ident] = pending{index: i, key: key, since: now, prs: prKeysOf(a), gate: a.Gate}
+		r.flashes[key.Ident] = flash{word: busyWord(&a), busy: true, until: now.Add(SentMax)}
+		return
+	}
+	delete(r.inflight, key.Ident)
+	if len(out.Lines) > 0 {
+		r.says[i] = sayFace{f: sayOf(out.Lines), until: now.Add(SayFor)}
+	}
+	if a.Kind == "gate" && out.OK && out.Word == "MERGED" && (r.view.Name == "pr" || r.view.Name == "plan") {
+		r.popAt, r.popFrom = now.Add(FlashFor), r.view // show MERGED, then back to the list
+	}
+	word, why := out.Word, ""
+	if word == "" && !out.OK {
+		word = "FAILED"
+	}
+	if a.Kind == "gate" && !out.OK {
+		if head, w, ok := layout.NotDone(a.Gate, word); ok {
+			word, why = head, w
+		}
+	}
+	if word == "" {
+		delete(r.flashes, key.Ident)
+		return
+	}
+	r.flashes[key.Ident] = flash{word: word, why: why, ok: out.OK, until: now.Add(FlashFor)}
+}
+
+// sayOf is words shown on a key for a moment, as a flat key breaks them (up to three lines).
+func sayOf(lines []string) face.Key {
+	return face.Key{Kind: face.Flat, Name: strings.Join(lines, " "), Lane: face.Quiet}
+}
+
+func prKeysOf(a layout.Action) []string {
+	if a.Gate == nil {
+		return nil
+	}
+	return a.Gate.Keys()
+}
+
+// settlePending reads an apply back. A merge reads itself back inside the gate run (MERGED or CHECK PR); an apply
+// waits here for Atlantis to report on the PR: APPLIED, APPLY FAILED, or CHECK PR when nothing settles within SentMax.
+func (r *Runtime) settlePending(snap live.Snapshot, now time.Time) {
+	for id, p := range r.pend {
+		if p.gate != nil && len(p.prs) == 1 {
+			if pr, ok := snap.PRs[p.prs[0]]; ok {
+				switch gates.ApplyResult(*p.gate, &pr) {
+				case "applied":
+					r.flashes[id] = flash{word: "APPLIED", ok: true, until: now.Add(FlashFor)}
+					delete(r.pend, id)
+					delete(r.inflight, id)
+					continue
+				case "failed":
+					r.flashes[id] = flash{word: "APPLY FAILED", until: now.Add(2 * FlashFor)}
+					delete(r.pend, id)
+					delete(r.inflight, id)
+					continue
+				}
+			}
+		}
+		if now.Sub(p.since) >= SentMax {
+			r.flashes[id] = flash{word: "CHECK PR", ok: false, until: now.Add(2 * FlashFor)}
+			delete(r.pend, id)
+			delete(r.inflight, id)
+		}
+	}
+}
+
+// SaveMemory writes the spot memory (spots, seen marks) so positions survive a restart.
+func (r *Runtime) SaveMemory(path string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.cfg.Memory.Save(path); err != nil {
+		r.cfg.Log("save memory: %v", err)
+	}
+}
+
+// View is the current view, for tests and logs.
+func (r *Runtime) View() layout.View {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.view
+}
+
+func setImage(ctx string, png []byte) map[string]any {
+	return map[string]any{"event": "setImage", "context": ctx, "payload": map[string]any{"image": "data:image/png;base64," + b64(png), "target": 0}}
+}

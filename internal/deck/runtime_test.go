@@ -1,0 +1,450 @@
+package deck
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/engine/gates"
+	"github.com/topazoo/deckd/internal/engine/github"
+	"github.com/topazoo/deckd/internal/engine/live"
+	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/layout"
+)
+
+type rig struct {
+	t     *testing.T
+	mu    sync.Mutex
+	now   time.Time
+	keys  [layout.N]layout.Key
+	sent  map[string]string // context -> last face JSON
+	sends int
+	done  chan string
+	ran   []string
+	r     *Runtime
+	idle  time.Duration
+	lock  bool
+}
+
+func newRig(t *testing.T) *rig {
+	g := &rig{t: t, now: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC), sent: map[string]string{}, done: make(chan string, 16)}
+	for i := range g.keys {
+		g.keys[i] = layout.Key{Face: face.Key{Kind: face.Blank}}
+	}
+	g.r = New(Config{
+		Send: func(msg any) error {
+			m := msg.(map[string]any)
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.sends++
+			p := m["payload"].(map[string]any)
+			g.sent[m["context"].(string)] = p["image"].(string)
+			return nil
+		},
+		Draw: func(f face.Key) ([]byte, error) { return json.Marshal(f) },
+		Snap: func() live.Snapshot { return live.Snapshot{} },
+		Perform: func(ctx context.Context, a layout.Action, hold bool) Outcome {
+			tag := fmt.Sprintf("%s hold=%v", a.Kind, hold)
+			g.mu.Lock()
+			g.ran = append(g.ran, tag)
+			g.mu.Unlock()
+			g.done <- tag
+			return Outcome{OK: true, Word: "DONE"}
+		},
+		Now:    func() time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.now },
+		Idle:   func() (time.Duration, bool) { return g.idle, g.lock },
+		Layout: func(in layout.Input) [layout.N]layout.Key { g.mu.Lock(); defer g.mu.Unlock(); return g.keys },
+	})
+	for i := 0; i < layout.N; i++ {
+		ev := Event{Event: "willAppear", Context: fmt.Sprintf("ctx%d", i)}
+		ev.Payload.Coordinates = &struct {
+			Column int `json:"column"`
+			Row    int `json:"row"`
+		}{i % 5, i / 5}
+		g.r.Handle(ev)
+	}
+	g.r.checkIdle()
+	g.r.Frame()
+	return g
+}
+
+func (g *rig) set(i int, k layout.Key) { g.mu.Lock(); g.keys[i] = k; g.mu.Unlock() }
+func (g *rig) wait(d time.Duration) {
+	// advance the clock in frame-sized steps, drawing each frame, as Run would
+	for step := Frame; d > 0; d -= step {
+		if d < step {
+			step = d
+		}
+		g.mu.Lock()
+		g.now = g.now.Add(step)
+		g.mu.Unlock()
+		g.r.Frame()
+	}
+}
+func (g *rig) down(i int) { g.r.Handle(Event{Event: "keyDown", Context: fmt.Sprintf("ctx%d", i)}) }
+func (g *rig) up(i int)   { g.r.Handle(Event{Event: "keyUp", Context: fmt.Sprintf("ctx%d", i)}) }
+
+// expect waits for one action to run, or for none.
+func (g *rig) expect(want string) {
+	g.t.Helper()
+	select {
+	case got := <-g.done:
+		if want == "" {
+			g.t.Fatalf("ran %q, want nothing", got)
+		}
+		if got != want {
+			g.t.Fatalf("ran %q, want %q", got, want)
+		}
+		time.Sleep(5 * time.Millisecond)
+		g.r.Drain()
+	case <-time.After(150 * time.Millisecond):
+		if want != "" {
+			g.t.Fatalf("nothing ran, want %q", want)
+		}
+	}
+}
+
+func (g *rig) face(i int) face.Key {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var f face.Key
+	raw, _ := base64.StdEncoding.DecodeString(g.sent[fmt.Sprintf("ctx%d", i)][len("data:image/png;base64,"):])
+	_ = json.Unmarshal(raw, &f)
+	return f
+}
+
+func gateKey() layout.Key {
+	return layout.Key{Face: face.Key{Kind: face.Tile, Name: "HOLD TO MERGE"}, Tap: &layout.Action{Kind: "url", URL: "https://x"},
+		Hold: &layout.Action{Kind: "gate"}, HoldMs: 1200, Ident: "gate:a"}
+}
+
+func TestTapOnAKeyWithoutAHold(t *testing.T) {
+	g := newRig(t)
+	g.set(0, layout.Key{Face: face.Key{Kind: face.Chat}, Tap: &layout.Action{Kind: "raise"}, Ident: "s:1"})
+	g.wait(2 * time.Second)
+	g.down(0)
+	g.wait(2 * time.Second) // any release is a tap when the key has no hold
+	g.up(0)
+	g.expect("raise hold=false")
+}
+
+func TestHoldFiresOnceAtItsTime(t *testing.T) {
+	g := newRig(t)
+	g.set(6, gateKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(1100 * time.Millisecond)
+	g.expect("") // not yet
+	if f := g.face(6); f.HoldFill < 0.8 || f.HoldFill >= 1 {
+		t.Fatalf("fill at 1.1 s = %v", f.HoldFill)
+	}
+	g.wait(200 * time.Millisecond)
+	g.expect("gate hold=true")
+	g.wait(2 * time.Second)
+	g.up(6)
+	g.expect("") // the release after a fired hold is not a tap
+}
+
+func TestShortPressOnAHoldKeyIsATapAndALongerOneCancels(t *testing.T) {
+	g := newRig(t)
+	g.set(6, gateKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(200 * time.Millisecond)
+	g.up(6)
+	g.expect("url hold=false")
+	g.down(6)
+	g.wait(700 * time.Millisecond)
+	g.up(6)
+	g.expect("") // let go early: cancelled
+}
+
+func TestAKeyThatJustChangedIgnoresHolds(t *testing.T) {
+	g := newRig(t)
+	g.set(6, gateKey())
+	g.wait(500 * time.Millisecond) // the key appeared 0.5 s ago
+	g.down(6)
+	g.wait(1500 * time.Millisecond)
+	g.expect("")
+	if f := g.face(6); f.Flash != "WAIT" {
+		t.Fatalf("held key says %q, want WAIT", f.Flash)
+	}
+	g.up(6)
+}
+
+func TestAChangeUnderTheFingerCancelsTheHold(t *testing.T) {
+	g := newRig(t)
+	g.set(6, gateKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(500 * time.Millisecond)
+	other := gateKey()
+	other.Ident = "gate:b"
+	g.set(6, other)
+	g.wait(1500 * time.Millisecond)
+	g.expect("")
+	if f := g.face(6); f.Flash != "CHANGED" || f.Name != "HOLD TO MERGE" {
+		t.Fatalf("held key shows %+v, want the frozen face with CHANGED", f)
+	}
+	g.up(6)
+}
+
+func TestOneShot(t *testing.T) {
+	g := newRig(t)
+	block := make(chan struct{})
+	g.r.cfg.Perform = func(ctx context.Context, a layout.Action, hold bool) Outcome {
+		g.done <- a.Kind
+		<-block // still running
+		return Outcome{OK: true, Word: "MERGED"}
+	}
+	g.set(6, gateKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(1300 * time.Millisecond)
+	g.expect("gate")
+	g.up(6)
+	g.down(6) // again while the first is running
+	g.wait(1300 * time.Millisecond)
+	g.up(6)
+	g.expect("")
+	if f := g.face(6); f.Flash != "MERGING" || !f.FlashBusy {
+		t.Fatalf("key says %q busy=%v while running, want MERGING", f.Flash, f.FlashBusy)
+	}
+	close(block)
+	time.Sleep(10 * time.Millisecond)
+	g.r.Drain()
+	g.wait(Frame)
+	if f := g.face(6); f.Flash != "MERGED" || !f.FlashOK {
+		t.Fatalf("key says %q ok=%v after, want MERGED", f.Flash, f.FlashOK)
+	}
+}
+
+func TestFirstPressAfterAwayOnlyWakes(t *testing.T) {
+	g := newRig(t)
+	g.set(0, layout.Key{Face: face.Key{Kind: face.Chat}, Tap: &layout.Action{Kind: "raise"}, Ident: "s:1"})
+	g.idle = 11 * time.Minute
+	g.wait(11 * time.Minute)
+	g.r.checkIdle()
+	g.down(0)
+	g.up(0)
+	g.expect("") // woke only
+	g.idle = 0
+	g.r.checkIdle()
+	g.wait(time.Second)
+	g.down(0)
+	g.up(0)
+	g.expect("raise hold=false")
+}
+
+func TestLockedScreenFiresNothing(t *testing.T) {
+	g := newRig(t)
+	g.set(6, gateKey())
+	g.lock = true
+	g.r.checkIdle()
+	g.wait(2 * time.Second)
+	for i := 0; i < 2; i++ {
+		g.down(6)
+		g.wait(1500 * time.Millisecond)
+		g.up(6)
+	}
+	g.expect("")
+}
+
+func TestPagesReturnHomeAfterAMinute(t *testing.T) {
+	g := newRig(t)
+	g.set(9, layout.Key{Face: face.Key{Kind: face.Count}, Tap: &layout.Action{Kind: "view", View: "prs"}, Ident: "prs"})
+	g.wait(2 * time.Second)
+	g.down(9)
+	g.up(9)
+	if v := g.r.View(); v.Name != "prs" {
+		t.Fatalf("view %q", v.Name)
+	}
+	g.wait(59 * time.Second)
+	if v := g.r.View(); v.Name != "prs" {
+		t.Fatalf("left early: %q", v.Name)
+	}
+	g.wait(2 * time.Second)
+	if v := g.r.View(); v.Name != "home" {
+		t.Fatalf("still in %q after 61 s", v.Name)
+	}
+	g.set(0, layout.Key{Face: face.Key{Kind: face.Tile}, Tap: &layout.Action{Kind: "back"}, Ident: "back"})
+	g.down(0)
+	g.up(0)
+	if v := g.r.View(); v.Name != "home" {
+		t.Fatalf("BACK after the timeout should stay home, not return to %q", v.Name)
+	}
+}
+
+// BACK walks back through the pages opened, each on the part of its list it was on; HOME forgets them.
+func TestBackReturnsThroughThePages(t *testing.T) {
+	g := newRig(t)
+	press := func(i int, a layout.Action) {
+		g.set(i, layout.Key{Face: face.Key{Kind: face.Tile}, Tap: &a, Ident: fmt.Sprintf("k%d:%s:%d", i, a.View, a.Page)})
+		g.wait(2 * time.Second)
+		g.down(i)
+		g.up(i)
+	}
+	press(3, layout.Action{Kind: "view", View: "chats"})
+	press(14, layout.Action{Kind: "page", Page: 1})
+	press(14, layout.Action{Kind: "view", View: "closed"})
+	if v := g.r.View(); v.Name != "closed" {
+		t.Fatalf("view %+v", v)
+	}
+	press(0, layout.Action{Kind: "back"})
+	if v := g.r.View(); v.Name != "chats" || v.Page != 1 {
+		t.Fatalf("BACK from closed gave %+v, want chats on its second part", v)
+	}
+	press(0, layout.Action{Kind: "back"})
+	if v := g.r.View(); v.Name != "home" {
+		t.Fatalf("BACK from chats gave %+v", v)
+	}
+	press(3, layout.Action{Kind: "view", View: "prs"})
+	press(2, layout.Action{Kind: "view", View: "pr", ID: "o/r#1"})
+	press(5, layout.Action{Kind: "home"})
+	press(0, layout.Action{Kind: "back"})
+	if v := g.r.View(); v.Name != "home" {
+		t.Fatalf("BACK after HOME gave %+v", v)
+	}
+}
+
+// After a merge from a PR's page, the page shows the result, then goes back to the list.
+func TestAMergeReturnsToTheList(t *testing.T) {
+	g := newRig(t)
+	g.r.cfg.Perform = func(ctx context.Context, a layout.Action, hold bool) Outcome {
+		g.done <- fmt.Sprintf("%s hold=%v", a.Kind, hold)
+		return Outcome{OK: true, Word: "MERGED"}
+	}
+	g.set(1, layout.Key{Face: face.Key{Kind: face.Tile}, Tap: &layout.Action{Kind: "view", View: "prs"}, Ident: "prs"})
+	g.set(2, layout.Key{Face: face.Key{Kind: face.Tile}, Tap: &layout.Action{Kind: "view", View: "pr", ID: "o/r#1"}, Ident: "pr"})
+	g.set(12, gateKey())
+	g.wait(2 * time.Second)
+	g.down(1)
+	g.up(1)
+	g.down(2)
+	g.up(2)
+	g.wait(2 * time.Second)
+	g.down(12)
+	g.wait(1300 * time.Millisecond)
+	g.up(12)
+	g.expect("gate hold=true")
+	g.wait(time.Second)
+	if v := g.r.View(); v.Name != "pr" {
+		t.Fatalf("left the PR page before MERGED showed: %+v", v)
+	}
+	if f := g.face(12); f.Flash != "MERGED" {
+		t.Fatalf("flash %q", f.Flash)
+	}
+	g.wait(3 * time.Second)
+	if v := g.r.View(); v.Name != "prs" {
+		t.Fatalf("after MERGED the page is %+v, want the list", v)
+	}
+}
+
+// A copied-link start reads the clipboard on its own tap only, and starts only a link its launcher takes.
+func TestClipStart(t *testing.T) {
+	g := newRig(t)
+	reads := 0
+	clip := "https://example.com/not-a-case"
+	g.r.cfg.Clip = func() string { reads++; return clip }
+	cfg := &config.Config{Launchers: []config.Launcher{{Name: "Case", Match: `https://cases\.example\.com/c/\d+`, Dir: t.TempDir(), Prompt: "/investigate {link}"}}}
+	b, _ := json.Marshal(cfg)
+	path := filepath.Join(t.TempDir(), "config.json")
+	os.WriteFile(path, b, 0o600)
+	cfg, _ = config.Load(path)
+	g.r.cfg.Cfg = cfg
+	g.set(2, layout.Key{Face: face.Key{Kind: face.Tile}, Tap: &layout.Action{Kind: "clipstart", ID: "Case"}, Ident: "start:Case"})
+	g.wait(5 * time.Second)
+	if reads != 0 {
+		t.Fatalf("the clipboard was read %d times without a tap", reads)
+	}
+	g.down(2)
+	g.up(2)
+	g.expect("")
+	g.wait(Frame)
+	if f := g.face(2); f.Name != "COPY A CASE LINK FIRST" {
+		t.Fatalf("a link no launcher takes should ask for one, got %+v", f)
+	}
+	clip = "https://cases.example.com/c/42"
+	g.wait(6 * time.Second)
+	g.down(2)
+	g.up(2)
+	g.expect("start hold=false")
+	if reads != 2 {
+		t.Fatalf("reads %d, want one per tap", reads)
+	}
+}
+
+func TestOnlyChangedKeysAreSent(t *testing.T) {
+	g := newRig(t)
+	g.wait(time.Second)
+	before := g.sends
+	g.wait(3 * time.Second)
+	if g.sends != before {
+		t.Fatalf("%d sends with nothing changed", g.sends-before)
+	}
+	g.set(3, layout.Key{Face: face.Key{Kind: face.Count, Name: "7"}, Ident: "x"})
+	g.wait(Frame)
+	if g.sends != before+1 {
+		t.Fatalf("%d sends for one changed key", g.sends-before)
+	}
+}
+
+// An apply says APPLYING while Atlantis works, then APPLIED (or APPLY FAILED) once the PR reports it.
+func TestAnApplyReadsBack(t *testing.T) {
+	for _, result := range []string{"applied", "failed"} {
+		g := newRig(t)
+		gate := gates.Gate{Kind: gates.Apply, Number: 7, Repo: "o/infra", Project: "prod"}
+		var mu sync.Mutex
+		snap := live.Snapshot{PRs: map[string]github.PR{}}
+		g.r.cfg.Snap = func() live.Snapshot { mu.Lock(); defer mu.Unlock(); return snap }
+		g.r.cfg.Perform = func(ctx context.Context, a layout.Action, hold bool) Outcome {
+			g.done <- fmt.Sprintf("%s hold=%v", a.Kind, hold)
+			return Outcome{OK: true, Pending: true}
+		}
+		g.set(12, layout.Key{Face: face.Key{Kind: face.Tile, Name: "HOLD TO APPLY"}, Hold: &layout.Action{Kind: "gate", Gate: &gate}, HoldMs: 1200, Ident: "apply"})
+		g.wait(2 * time.Second)
+		g.down(12)
+		g.wait(1300 * time.Millisecond)
+		if f := g.face(12); f.Flash != "APPLYING" || !f.FlashBusy {
+			t.Fatalf("while held after firing: %+v", f)
+		}
+		g.up(12)
+		g.expect("gate hold=true")
+		g.wait(time.Second)
+		if f := g.face(12); f.Flash != "APPLYING" || !f.FlashBusy {
+			t.Fatalf("while Atlantis works: flash %q busy %v", f.Flash, f.FlashBusy)
+		}
+		mu.Lock()
+		snap.PRs["o/infra#7"] = github.PR{Key: "o/infra#7", Atlantis: &github.Atlantis{Projects: []github.AtlantisProject{{Dir: "prod", Plan: "planned", Applied: result}}}}
+		mu.Unlock()
+		g.wait(time.Second)
+		want := map[string]string{"applied": "APPLIED", "failed": "APPLY FAILED"}[result]
+		if f := g.face(12); f.Flash != want || f.FlashOK != (result == "applied") {
+			t.Fatalf("after Atlantis said %s: flash %q ok %v", result, f.Flash, f.FlashOK)
+		}
+	}
+}
+
+// A press on a key that became something else a moment ago does nothing: one press too many after BACK must not
+// bring home's first chat forward. A moment later the same key works.
+func TestAKeyJustChangedIgnoresATap(t *testing.T) {
+	g := newRig(t)
+	g.set(0, layout.Key{Face: face.Key{Kind: face.Tile}, Tap: &layout.Action{Kind: "raise", Tty: "ttys001"}, Ident: "back"})
+	g.wait(2 * time.Second)
+	g.set(0, layout.Key{Face: face.Key{Kind: face.Chat}, Tap: &layout.Action{Kind: "raise", Tty: "ttys001"}, Ident: "chat:aa01"})
+	g.wait(Frame)
+	g.down(0)
+	g.up(0)
+	g.expect("")
+	g.wait(layout.TapGuard)
+	g.down(0)
+	g.up(0)
+	g.expect("raise hold=false")
+}

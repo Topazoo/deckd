@@ -1,0 +1,121 @@
+# Security
+
+deckd runs on your Mac, reads what your Claude Code sessions are doing, and can run a few things for you when
+you hold a key: a `gh pr merge`, an Atlantis apply, an AWS SSO sign-in, a new Claude Code session from a copied link.
+This page says what it reads, what it can change, what it trusts, and how each of those is checked.
+
+## Reporting a problem
+
+Please report security problems privately through GitHub: open the repository's **Security** tab and choose
+**Report a vulnerability**. Do not open a public issue for them. Include what you saw, the steps to see it again,
+and the version (`deckd doctor` prints it on its first line).
+
+Only the latest release is supported.
+
+## What the deck reads
+
+| What | Where | Why |
+|---|---|---|
+| Which Claude Code sessions are running | `~/.claude/sessions/<pid>.json`, the process table | the session keys |
+| What each session is doing | its transcript in `~/.claude/projects` (read only, from the end) | states, questions, offered commands, links |
+| Your pull requests | `gh` (your own sign-in; the deck never sees the token) | PR status and gates |
+| When your AWS sign-in runs out | `expiresAt` in `~/.aws/sso/cache`; the token itself is never kept or logged | the sign-in key |
+| Idle time and screen lock | `ioreg` | the away face, and nothing runs while the screen is locked |
+| The clipboard | only when you tap START, at most 2 KB, kept in memory | to see whether it holds a link a launcher takes |
+| Your settings | `~/.config/deckd/config.json` | everything that belongs to you |
+
+## What the deck can change, and what guards it
+
+Every action has one of three reaches, enforced in `internal/actions`:
+
+- **Look** stays inside the deck: views, flashes, refreshes.
+- **Go** brings something forward or puts text on your clipboard: a Terminal tab, a web page, a file, an app.
+- **Do** changes something outside: a merge, an apply, a sign-in, a new session, a script's own command.
+
+A tap can only Look or Go. A **Do** runs only from a completed hold, and these checks all apply:
+
+1. The key must have shown the same thing for 1.5 seconds before the press, and if it changes under your finger the
+   hold is cancelled. You cannot be tricked into confirming something that just appeared.
+2. A hold fires once. The key says SENT until the result is read back.
+3. Nothing runs while the screen is locked (as macOS reports it through `ioreg`), and the first press after you
+   have been away only wakes the deck.
+4. A receipt is written to `~/.deckd/receipts.jsonl` before the action runs. If it cannot be written, the
+   action does not run.
+
+On top of that, each kind of Do is off until your settings turn it on:
+
+| Do | Off until | Extra checks |
+|---|---|---|
+| merge | `"gates": ["merge"]` | the gate check below; the head commit must still be the one the key showed (`--match-head-commit`); `--admin` and `--auto` are never run from a key |
+| apply | `"gates": ["apply"]` | the gate check below; project, folder and workspace names are checked before they go into the comment |
+| sign-in | an SSO session in your settings or `~/.aws/config` | the approval in the browser stays yours |
+| new session | a launcher in your settings | the link must match your launcher's pattern and hold only letters, digits and `./_?=&%:+~#-` |
+| script hold | a `hold` command in your settings | the command comes from your settings only, never from what the script prints |
+
+The gate check runs again on a fresh read of the PR when the hold completes, and refuses with the first thing to
+fix: merged or closed, not your PR (or an author you list in `trustedAuthors`), a newer push than the key showed, a
+draft, a conflict, checks failing, missing or still running, no approving review, the review bot's verdict when you
+name one, behind its base, blocked, or PR data older than 30 seconds.
+
+Commands run without a shell, by absolute path, with checked arguments. The one exception is START, which types a
+line into a new Terminal window: its folder and prompt are single-quoted, and the tests prove the line reaches
+`claude` unchanged in sh, zsh and bash, and through AppleScript, with folder names and prompts full of quotes,
+`$(...)`, backticks and semicolons.
+
+## What the deck does not trust
+
+Transcripts hold text from anywhere: web pages Claude read, tool output, other people's PR titles. The deck treats
+all of it as untrusted.
+
+- **Text on keys.** Control characters, zero-width characters, text-direction overrides and tag characters are
+  removed before drawing, so text cannot hide or reorder what a key says. Long text is cut before it is measured.
+- **File paths.** A tap shows a file and never runs one. Documents and pictures open in their usual app; code and
+  data open as text; anything else (apps, `.command` and `.terminal` files, scripts, folders) is only shown in
+  Finder. A symlink is judged by the file it points to.
+- **Links.** Only `http` and `https` links open, in your browser.
+- **Offered commands.** A `gh pr merge` or `atlantis apply` that Claude offers becomes a gate only after every flag
+  and argument is checked. The command that runs is rebuilt from those checked parts, never copied from the text.
+- **Session ids.** An id that could name a path outside `~/.claude/projects` is refused.
+- **Script output** is JSON with a fixed set of fields, cut off at 64 KB while it is read, with a 10 second limit.
+- **A crash in reading or drawing** costs that one piece and the deck carries on: a transcript line that breaks the
+  reader is skipped, a key that fails to draw goes blank, and a layout that fails keeps the last frame. The log
+  records where it happened, never the text that caused it.
+
+## Your settings file
+
+The settings name commands the deck runs, so the deck ignores the file, and runs with everything off, when the file
+or its folder can be written by another user or belongs to someone else. `deckd doctor` says so and how to fix it.
+
+## The network
+
+The deck itself opens two kinds of connection, both on 127.0.0.1: its link to the Stream Deck app, and the preview
+page when you run `deckd preview`. It sends nothing anywhere else: no telemetry, no update checks. GitHub and AWS are
+reached only by the `gh` and `aws` programs you already use. A test (`cmd/deckd/boundary_test.go`) fails if any
+other package can reach the network, even through what it imports.
+
+The preview page (`deckd preview`) listens on 127.0.0.1 only, refuses any request addressed to another host name,
+and needs a token made fresh for each run. A press must come from the page itself, so another web page cannot press
+keys. Presses there are dry runs unless you start it with `-live`.
+
+## Files the deck writes
+
+All in `~/.deckd` (folder mode 0700, files 0600): `spots.json` (which key each session has), `receipts.jsonl`
+(every Go and Do action, before and after) and `deckd.log` (started again at 4 MB, keeping one older file).
+
+## What this does not protect against
+
+- **Another program running as you.** It can already do anything you can, including running `gh` itself.
+- **A `gh` or `aws` that is not what it claims to be.** The deck runs the ones it finds in `/opt/homebrew/bin`,
+  `/usr/local/bin` or your `PATH`.
+- **What you run yourself.** A merge you hold is still your merge, and a page you open is still a web page.
+
+## How this is checked
+
+- Unit tests for each guard above, and fuzz tests for the renderer, the settings file, link matching and the Stream
+  Deck app's messages.
+- On every push and pull request: `go vet`, the tests with the race detector, staticcheck, govulncheck and gosec
+  (`.github/workflows/ci.yml`), CodeQL, and OpenSSF Scorecard. Every action in those workflows is pinned to a commit,
+  and their token is read-only.
+- Each place gosec flags that was reviewed and judged safe carries a `#nosec` note saying why.
+- `go.mod` names the Go release builds must use, so a build never picks up a standard library with known
+  vulnerabilities.

@@ -1,0 +1,59 @@
+package layout
+
+import (
+	"strings"
+	"time"
+
+	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/scripts"
+)
+
+var scriptLanes = map[string]face.Lane{"decide": face.Decide, "stall": face.Stall, "turn": face.Turn, "work": face.Work, "ok": face.OK, "quiet": face.Quiet}
+
+// scriptKeys draws a script tile ("script:<name>" in the grid) from the script's last output.
+func scriptKeys(name string) Tile {
+	return TileFunc(func(in Input, n int) []Key {
+		return []Key{scriptKey(in, name)}
+	})
+}
+
+func scriptKey(in Input, name string) Key {
+	sc, configured := in.Cfg.Scripts[name]
+	r, ran := in.Ext["script:"+name].(scripts.Result)
+	ident := "script:" + name
+	switch {
+	case !configured:
+		return Key{Face: face.Key{Kind: face.Text, Lines: []string{"no script", name}, Lane: face.Stall}, Ident: ident}
+	case !ran:
+		return Key{Face: face.Key{Kind: face.Object, Head: strings.ToUpper(name), Name: "starting", Lane: face.Quiet}, Ident: ident}
+	case r.Good.IsZero():
+		return Key{Face: face.Key{Kind: face.Text, Lines: []string{name + " failed", r.Error}, Lane: face.Stall}, Ident: ident}
+	}
+	o := r.Out
+	f := face.Key{Kind: face.Object, Head: firstNonEmpty(o.Head, strings.ToUpper(name)), Name: o.Name, State: o.State, HeadRight: o.Right, Lane: face.Quiet}
+	if l, ok := scriptLanes[o.Lane]; ok {
+		f.Lane = l
+	}
+	stale := !r.OK || in.Now.Sub(r.Good) > 3*sc.Interval()
+	if stale {
+		m := int(in.Now.Sub(r.Good).Minutes())
+		f.StaleMin = &m
+	}
+	k := Key{Face: f, Ident: ident + "|" + o.Name + "|" + o.State}
+	switch {
+	case o.Open != "":
+		k.Tap = &Action{Kind: "url", URL: o.Open, Label: name}
+	case o.Copy != "":
+		k.Tap = &Action{Kind: "copy", Text: o.Copy, Label: name}
+	}
+	if sc.Hold != nil && o.Armed && !stale {
+		ms := sc.Hold.Ms
+		if ms < int(DoHold/time.Millisecond) {
+			ms = int(DoHold / time.Millisecond)
+		}
+		k.Hold = &Action{Kind: "run", Text: name, Label: firstNonEmpty(sc.Hold.Label, name)}
+		k.HoldMs = ms
+		k.Ident += "|armed"
+	}
+	return k
+}

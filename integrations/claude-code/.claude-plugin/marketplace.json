@@ -1,0 +1,6 @@
+{
+  "name": "deckd",
+  "description": "Local marketplace for the deckd Stream Deck helper plugin",
+  "owner": { "name": "deckd" },
+  "plugins": [{ "name": "deck-state", "source": "./" }]
+}

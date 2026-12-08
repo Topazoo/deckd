@@ -1,0 +1,67 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func write(t *testing.T, dir, body string, mode os.FileMode) string {
+	t.Helper()
+	p := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(p, mode)
+	return p
+}
+
+const withCommands = `{"gates":["merge","apply"],"launchers":[{"name":"x","match":"https://a\\.example\\.com/\\d+","dir":"/tmp","prompt":"/go {link}"}]}`
+
+// The settings name commands the deck runs, so a file or folder other users can write is refused whole.
+func TestSettingsOthersCanWriteAreRefused(t *testing.T) {
+	dir := t.TempDir()
+	c, err := Load(write(t, dir, withCommands, 0o600))
+	if err != nil || !c.GateOn("merge") || len(c.Launchers) != 1 {
+		t.Fatalf("private file refused: %v %+v", err, c)
+	}
+	for _, mode := range []os.FileMode{0o620, 0o602, 0o666} {
+		c, err = Load(write(t, dir, withCommands, mode))
+		if err == nil || c.GateOn("merge") || len(c.Launchers) != 0 {
+			t.Fatalf("mode %o: err %v, gates %v, launchers %d", mode, err, c.Gates, len(c.Launchers))
+		}
+	}
+	open := t.TempDir()
+	os.Chmod(open, 0o777)
+	if c, err = Load(write(t, open, withCommands, 0o600)); err == nil || c.GateOn("merge") {
+		t.Fatalf("file in a folder anyone can write was used: %v", err)
+	}
+	// A symlinked file is judged where it really lives.
+	link := filepath.Join(dir, "link.json")
+	os.Symlink(filepath.Join(open, "config.json"), link)
+	if _, err = Load(link); err == nil {
+		t.Fatal("a link to a file in an open folder was used")
+	}
+}
+
+func TestNamesThatCouldBeOptionsAreRefused(t *testing.T) {
+	dir := t.TempDir()
+	c, _ := Load(write(t, dir, `{"browser":"-n","apps":["1Password","--args"],"ssoSession":"-x","gates":["merge","deploy"]}`, 0o600))
+	if c.Browser != "" || len(c.Apps) != 1 || c.SSO() != "" {
+		t.Fatalf("browser %q apps %v sso %q", c.Browser, c.Apps, c.SSO())
+	}
+	p := strings.Join(c.Check(), "\n")
+	for _, want := range []string{`browser "-n"`, `"--args"`, `ssoSession "-x"`, `"deploy" is not a kind of gate`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("Check misses %s in:\n%s", want, p)
+		}
+	}
+	if !c.GateOn("merge") || c.GateOn("deploy") || c.GateOn("apply") {
+		t.Fatalf("gates %v", c.Gates)
+	}
+	var none *Config
+	if none.GateOn("merge") {
+		t.Fatal("no settings turned a gate on")
+	}
+}

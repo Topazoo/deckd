@@ -1,0 +1,103 @@
+package model
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/topazoo/deckd/internal/engine/ask"
+)
+
+// Lanes: what a session asks of you, in the order the deck ranks them.
+const (
+	LaneDecide = "decide" // a question, a plan, a permission prompt or an offered command
+	LaneStall  = "stall"  // stopped by a usage limit or an API error
+	LaneTurn   = "turn"   // finished and waiting for his next prompt
+	LaneWork   = "work"   // working
+	LaneQuiet  = "quiet"  // nothing asked
+)
+
+// QuietAfter is how long a finished turn counts as waiting before it goes quiet.
+const QuietAfter = 180 * time.Minute
+
+// errorShownFor is how long an API error keeps a session in the stall lane.
+const errorShownFor = 30 * time.Minute
+
+// View is the deck's reading of a session at one moment.
+type View struct {
+	Lane, State string
+	Since       time.Time // when the state began; zero when unknown
+	Background  bool      // Claude Code says busy but no turn is open (a background task)
+}
+
+// Busy reports whether a live status from Claude Code's session registry means the session is working.
+func Busy(status string) bool { return status == "busy" || status == "shell" }
+
+// FinalAsks reports whether the last reply asks you something, by the deck's ask rules (package ask) on its last
+// paragraph.
+func (s *Session) FinalAsks() bool { return ask.Ask(ask.Ending(s.LastText)) != nil }
+
+// View combines Claude Code's live status (busy, idle, shell, waiting; "" when unknown) with the transcript state.
+//
+// The light policy: a session asks for you (lanes decide, stall and turn) only for an exact wait (a permission
+// prompt, a question, a plan), an offered command, a usage limit, the end of a turn he started, or the end of a turn
+// someone else started (a peer, a task report, a /loop fire, auto-continue) whose last reply asks him something.
+// Any other finished turn shows UPDATED in the quiet lane. A bang or a local slash command you run after a turn
+// ends answers it. A usage limit holds through task reports and /loop fires that run into it again, and ends with
+// Claude's next real output or his prompt; past its reset time it shows RESUME until then. The deck holds the turn
+// lane back for a few seconds after a turn ends (live.Config.TurnDebounce); View does not.
+func (s *Session) View(status string, now time.Time) View {
+	busy := Busy(status)
+	v := View{Since: s.EndedAt, Background: busy && s.Turn == nil}
+	switch {
+	case status == "waiting" && s.Question == nil:
+		v.Lane, v.State, v.Since = LaneDecide, "APPROVE?", s.LastTextAt
+	case s.Question != nil:
+		v.Lane, v.State, v.Since = LaneDecide, "ANSWER?", s.Question.At
+		if s.Question.Tool == "ExitPlanMode" {
+			v.State = "PLAN OK?"
+		}
+	case s.Limit != nil && (s.Limit.ResetsAt.IsZero() || now.Before(s.Limit.ResetsAt)):
+		// Held through task reports and /loop fires that start a turn and run into the limit again.
+		v.Lane, v.State, v.Since = LaneStall, "LIMIT", s.Limit.At
+	case s.Limit != nil && !busy:
+		// Past the reset, until Claude's next real output or his prompt.
+		v.Lane, v.State, v.Since = LaneTurn, "RESUME", s.Limit.ResetsAt
+	case busy && s.Turn != nil:
+		v.Lane, v.State, v.Since = LaneWork, "WORKING", s.Turn.StartedAt
+		if s.Todo != nil && s.Todo.Total > 0 {
+			v.State = fmt.Sprintf("STEP %d/%d", min(s.Todo.Done+1, s.Todo.Total), s.Todo.Total)
+		}
+	case s.Answered():
+		v.Lane, v.State, v.Since = LaneQuiet, "IDLE", s.AnsweredAt
+	case s.Error != nil && now.Sub(s.Error.At) < errorShownFor && !busy:
+		v.Lane, v.State, v.Since = LaneStall, "API ERROR", s.Error.At
+		if s.LastOrigin != Person {
+			v.Lane, v.State = LaneQuiet, "UPDATED"
+		}
+	case len(s.Offers) > 0 && s.EndReason == "done":
+		v.Lane, v.State = LaneDecide, s.Offers[0].Verb
+		if len(s.Offers) > 1 {
+			v.State += fmt.Sprintf(" +%d", len(s.Offers)-1)
+		}
+	case s.EndReason == "done" && (s.LastOrigin == Person || s.FinalAsks()):
+		end := s.EndedAt
+		if end.IsZero() {
+			end = now
+		}
+		if now.Sub(end) > QuietAfter {
+			v.Lane, v.State = LaneQuiet, "QUIET"
+		} else {
+			v.Lane, v.State = LaneTurn, "YOUR TURN"
+		}
+	case busy:
+		v.Lane, v.State = LaneWork, "BACKGROUND"
+	case s.EndReason == "done":
+		v.Lane, v.State = LaneQuiet, "UPDATED"
+	default:
+		v.Lane, v.State = LaneQuiet, "IDLE"
+	}
+	return v
+}
+
+// NeedsYou reports whether a lane asks something of you.
+func NeedsYou(lane string) bool { return lane == LaneDecide || lane == LaneStall || lane == LaneTurn }
