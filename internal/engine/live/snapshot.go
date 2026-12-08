@@ -123,6 +123,14 @@ type SessionSnap struct {
 	LastBang   *model.Bang     `json:"lastBang"`
 }
 
+// SSOUntil is when the cached AWS sign-in ends (zero: none), without the copy Snapshot makes: the apps poller asks
+// every second, to read the AWS roles again after a sign-in.
+func (h *Hub) SSOUntil() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.desk.SSOExpires
+}
+
 // Snapshot returns the current picture.
 func (h *Hub) Snapshot() Snapshot {
 	h.mu.Lock()

@@ -36,7 +36,7 @@ func TestParsesHisMergeShapes(t *testing.T) {
 	}
 }
 
-// Six of his typed merges gave --delete-branch a value; the JavaScript parser read "=false" as true.
+// Six of the author's typed merges gave --delete-branch a value; the JavaScript parser read "=false" as true.
 func TestDeleteBranchValue(t *testing.T) {
 	for cmd, want := range map[string]bool{
 		"gh pr merge 1 --repo O/r --squash --delete-branch":       true,

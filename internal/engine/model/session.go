@@ -551,7 +551,7 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 		return
 	}
 	// A bang command the person typed in the session. It is their own action, not a prompt: the turn state does not move,
-	// but an offered command he has now run himself is no longer waiting for the deck.
+	// but an offered command you have now run yourself is no longer waiting for the deck.
 	if strings.HasPrefix(t, "<bash-input>") {
 		if mm := bangRx.FindStringSubmatch(t); mm != nil {
 			cmd := strings.TrimSpace(mm[1])
@@ -594,8 +594,8 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 	if origin == Person {
 		s.LastPersonPromptAt = at
 		s.Error, s.Offers, s.Recap = nil, nil, nil
-		// The output of a bang comes next to the bang, tagged as his prompt: Claude Code hands it to Claude, which
-		// replies in a turn of his (2026-10-20 to 12-07: 1,278 of 1,293 such lines were followed by Claude's output, a
+		// The output of a bang comes next to the bang, tagged as your prompt: Claude Code hands it to Claude, which
+		// replies in a turn of yours (2026-10-20 to 12-07: 1,278 of 1,293 such lines were followed by Claude's output, a
 		// median 3.5 s later). It is not a request to go on, so a usage limit waits for Claude's next real output.
 		if !strings.HasPrefix(t, "<bash-stdout>") && !strings.HasPrefix(t, "<bash-stderr>") {
 			s.Limit = nil

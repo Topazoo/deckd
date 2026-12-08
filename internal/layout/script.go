@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,6 +55,17 @@ func scriptKey(in Input, name string) Key {
 		k.Hold = &Action{Kind: "run", Text: name, Label: firstNonEmpty(sc.Hold.Label, name)}
 		k.HoldMs = ms
 		k.Ident += "|armed"
+		if k.Tap == nil { // a key whose only action is a hold says so when tapped
+			k.Tap = &Action{Kind: "say", Lines: []string{"HOLD FOR", holdWords(ms), "TO RUN " + strings.ToUpper(k.Hold.Label)}}
+		}
 	}
 	return k
+}
+
+// holdWords says how long to hold: 1 SECOND, 2.5 SECONDS.
+func holdWords(ms int) string {
+	if ms == 1000 {
+		return "1 SECOND"
+	}
+	return strconv.FormatFloat(float64(ms)/1000, 'f', -1, 64) + " SECONDS"
 }

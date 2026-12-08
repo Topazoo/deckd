@@ -64,12 +64,14 @@ func joinKey(in Input) (Key, bool) {
 		if e.Link == "" || in.Now.Before(e.Start.Add(-joinBefore)) || !in.Now.Before(e.Start.Add(joinAfter)) {
 			continue
 		}
-		state := "STARTS " + startWords(e, in.Now)
-		if !in.Now.Before(e.Start) {
-			state = "STARTED " + strings.ToUpper(Age(in.Now.Sub(e.Start))) + " AGO"
-			if in.Now.Sub(e.Start) < time.Minute {
-				state = "STARTS NOW"
-			}
+		var state string
+		switch since := in.Now.Sub(e.Start); {
+		case since >= time.Minute:
+			state = "STARTED " + strings.ToUpper(Age(since)) + " AGO"
+		case since > -time.Minute: // the minute either side of the start
+			state = "STARTS NOW"
+		default: // a minute or more to go: startWords says IN 3M (its own STARTS NOW is the case above)
+			state = "STARTS " + startWords(e, in.Now)
 		}
 		if macMuted(in) { // this key covers MORE, where a muted Mac mic shows: joining muted is what to know now
 			state = "MAC MIC MUTED"

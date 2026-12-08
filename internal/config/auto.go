@@ -10,7 +10,7 @@ import (
 // approved since their last commit. It is off until you turn it on with a hold on the deck, and turns itself off
 // after Hours. An empty Author means there is no such key.
 type AutoApprove struct {
-	// Name is the words on the key, such as "CHRIS".
+	// Name is the words on the key, such as "SAM".
 	Name string `json:"name"`
 	// Author is their GitHub login: only pull requests they opened are approved.
 	Author string `json:"author"`

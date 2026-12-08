@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -447,4 +448,151 @@ func TestAKeyJustChangedIgnoresATap(t *testing.T) {
 	g.down(0)
 	g.up(0)
 	g.expect("raise hold=false")
+}
+
+func TestTheLogSaysWhenTheKeysComeAndGo(t *testing.T) {
+	var mu sync.Mutex
+	var lines []string
+	r := New(Config{
+		Send:   func(msg any) error { return nil },
+		Draw:   func(f face.Key) ([]byte, error) { return json.Marshal(f) },
+		Snap:   func() live.Snapshot { return live.Snapshot{} },
+		Layout: func(in layout.Input) [layout.N]layout.Key { return [layout.N]layout.Key{} },
+		Log: func(format string, args ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			lines = append(lines, fmt.Sprintf(format, args...))
+		},
+	})
+	count := func(prefix string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, l := range lines {
+			if strings.HasPrefix(l, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+	appear := func() {
+		for i := 0; i < layout.N; i++ {
+			ev := Event{Event: "willAppear", Context: fmt.Sprintf("ctx%d", i)}
+			ev.Payload.Coordinates = &struct {
+				Column int `json:"column"`
+				Row    int `json:"row"`
+			}{i % layout.Cols, i / layout.Cols}
+			r.Handle(ev)
+		}
+	}
+	if r.Shown() != 0 {
+		t.Fatalf("shown before any key appeared: %d", r.Shown())
+	}
+	appear()
+	if r.Shown() != layout.N || count("keys: the device shows") != 1 {
+		t.Fatalf("after %d keys appeared: shown %d, lines %q", layout.N, r.Shown(), lines)
+	}
+	r.Handle(Event{Event: "willDisappear", Context: "not-a-key"})
+	for i := 0; i < layout.N; i++ {
+		r.Handle(Event{Event: "willDisappear", Context: fmt.Sprintf("ctx%d", i)})
+	}
+	if r.Shown() != 0 || count("keys: none shown") != 1 {
+		t.Fatalf("after every key went: shown %d, lines %q", r.Shown(), lines)
+	}
+	r.Handle(Event{Event: "willDisappear", Context: "ctx0"}) // again: nothing was shown, so no second line
+	appear()
+	if count("keys: the device shows") != 2 || count("keys: none shown") != 1 {
+		t.Fatalf("after the keys came back: lines %q", lines)
+	}
+}
+
+// In a call he may listen for ten minutes or more without touching keyboard, mouse or deck, and the call's keys are
+// what he presses then: quiet time in a call is not away, so the faces keep showing the mic and the first press
+// acts. A deck that went away before the call wakes once the call's keys are up. A locked screen still only wakes.
+func TestQuietTimeInACallIsNotAway(t *testing.T) {
+	g := newRig(t)
+	g.set(10, layout.Key{Face: face.Key{Kind: face.Chat}, Tap: &layout.Action{Kind: "raise"}, Ident: "s:1"})
+	g.idle = 11 * time.Minute
+	g.wait(11 * time.Minute) // away before the call
+	g.r.checkIdle()
+	g.wait(time.Second)
+	g.set(10, layout.Key{Face: face.Key{Kind: face.Tile, Name: "MIC ON"}, Tap: &layout.Action{Kind: "call", Text: "mic"}, Ident: "call:mic:on"})
+	g.wait(2 * time.Second) // the call starts: its keys come up
+	g.down(10)
+	g.up(10)
+	g.expect("call hold=false")
+	g.wait(11 * time.Minute) // still quiet, still in the call
+	g.r.checkIdle()
+	g.down(10)
+	g.up(10)
+	g.expect("call hold=false")
+	g.lock = true
+	g.r.checkIdle()
+	g.wait(2 * time.Second)
+	g.down(10)
+	g.up(10)
+	g.expect("")
+}
+
+func hintKey() layout.Key {
+	k := gateKey()
+	k.Tap = &layout.Action{Kind: "say", Lines: []string{"HOLD FOR", "1 SECOND", "TO MERGE"}}
+	return k
+}
+
+// A tap on a merge key says to hold it; holding it right after is the next thing anyone does, and the hint must not
+// hide the hold's fill (it stayed up for SayFor, 5 s, over the fill and the run's word).
+func TestAHoldRightAfterTheHintShowsItsFill(t *testing.T) {
+	g := newRig(t)
+	g.set(6, hintKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(100 * time.Millisecond)
+	g.up(6)
+	g.expect("") // a hint runs nothing
+	g.wait(Frame)
+	if f := g.face(6); f.Name != "HOLD FOR 1 SECOND TO MERGE" {
+		t.Fatalf("the tap shows %+v, want the hint", f)
+	}
+	g.wait(time.Second)
+	g.down(6)
+	g.wait(600 * time.Millisecond)
+	if f := g.face(6); f.HoldFill <= 0 || f.Name != "HOLD TO MERGE" {
+		t.Fatalf("held 0.6 s after the hint, the key shows %+v, want the key with its fill", f)
+	}
+	g.wait(700 * time.Millisecond)
+	g.expect("gate hold=true")
+	g.up(6)
+}
+
+// While a key's action runs, or shows its result, a tap on it changes nothing: the hint would cover MERGING or
+// MERGED.
+func TestATapDuringARunOrItsResultKeepsThatFace(t *testing.T) {
+	g := newRig(t)
+	g.set(6, hintKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(1300 * time.Millisecond)
+	g.expect("gate hold=true")
+	g.up(6)
+	g.wait(500 * time.Millisecond) // the result shows for FlashFor
+	g.down(6)
+	g.wait(100 * time.Millisecond)
+	g.up(6)
+	g.wait(Frame)
+	if f := g.face(6); f.Flash != "DONE" {
+		t.Fatalf("a tap during the result shows %+v, want DONE kept", f)
+	}
+	g.wait(FlashFor)
+	g.r.mu.Lock()
+	g.r.inflight["gate:a"] = true // as while a merge runs
+	g.r.mu.Unlock()
+	g.down(6)
+	g.wait(100 * time.Millisecond)
+	g.up(6)
+	g.expect("")
+	g.wait(Frame)
+	if f := g.face(6); f.Name == "HOLD FOR 1 SECOND TO MERGE" {
+		t.Fatalf("a tap while it runs shows the hint over the run: %+v", f)
+	}
 }

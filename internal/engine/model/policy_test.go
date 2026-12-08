@@ -73,7 +73,7 @@ func TestEveryPromptSetsTheOrigin(t *testing.T) {
 		rec  map[string]any
 		want Origin
 	}{
-		{"his prompt", prompt(time.Minute, "go on"), Person},
+		{"your prompt", prompt(time.Minute, "go on"), Person},
 		{"peer message", input(time.Minute, "peer", true, "<teammate-message>done</teammate-message>"), Agent},
 		{"peer message, not meta", input(time.Minute, "peer", false, "status?"), Agent},
 		{"task report", report(time.Minute), Notify},
@@ -128,9 +128,9 @@ func TestLightPolicy(t *testing.T) {
 		recs        []map[string]any
 		lane, state string
 	}{
-		{"his turn ends", "idle", []map[string]any{prompt(0, "fix it"), reply(time.Minute, "Fixed and pushed.")}, LaneTurn, "YOUR TURN"},
+		{"your turn ends", "idle", []map[string]any{prompt(0, "fix it"), reply(time.Minute, "Fixed and pushed.")}, LaneTurn, "YOUR TURN"},
 		{"peer turn ends with news", "idle", []map[string]any{input(0, "peer", true, "build is green"), reply(time.Minute, "Noted, carrying on.")}, LaneQuiet, "UPDATED"},
-		{"peer turn ends with a question for him", "idle", []map[string]any{input(0, "peer", true, "ready"), reply(time.Minute, "Should I merge #12 now? Your call.")}, LaneTurn, "YOUR TURN"},
+		{"peer turn ends with a question for you", "idle", []map[string]any{input(0, "peer", true, "ready"), reply(time.Minute, "Should I merge #12 now? Your call.")}, LaneTurn, "YOUR TURN"},
 		{"task report turn ends with news", "idle", []map[string]any{report(0), reply(time.Minute, "The build finished.")}, LaneQuiet, "UPDATED"},
 		{"task report turn offers a command", "idle", []map[string]any{report(0), reply(time.Minute, "Ready to merge:\n\n! gh pr merge 12 --repo acme/app --squash")}, LaneDecide, "MERGE"},
 		{"/loop turn ends with nothing new", "idle", []map[string]any{fire(0), input(time.Second, "scheduled", true, "/babysit"), reply(time.Minute, "Nothing new.")}, LaneQuiet, "UPDATED"},
@@ -138,7 +138,7 @@ func TestLightPolicy(t *testing.T) {
 		{"auto-continue turn ends", "idle", []map[string]any{input(0, "auto_continuation", true, "Continue."), reply(time.Minute, "Done with the rest.")}, LaneQuiet, "UPDATED"},
 		{"a question in a peer turn", "idle", []map[string]any{input(0, "peer", true, "go"), question(time.Minute)}, LaneDecide, "ANSWER?"},
 		{"a permission prompt in a /loop turn", "waiting", []map[string]any{fire(0), input(time.Second, "scheduled", true, "/babysit"), working(time.Minute)}, LaneDecide, "APPROVE?"},
-		{"an API error in his turn", "idle", []map[string]any{prompt(0, "go"), apiError(time.Minute)}, LaneStall, "API ERROR"},
+		{"an API error in your turn", "idle", []map[string]any{prompt(0, "go"), apiError(time.Minute)}, LaneStall, "API ERROR"},
 		{"an API error in a /loop turn", "idle", []map[string]any{fire(0), input(time.Second, "scheduled", true, "/babysit"), apiError(time.Minute)}, LaneQuiet, "UPDATED"},
 	}
 	for _, c := range cases {
@@ -201,7 +201,7 @@ func TestBangOrLocalSlashAnswersAFinishedTurn(t *testing.T) {
 		if v.Lane != LaneQuiet || v.State != "IDLE" || len(s.Offers) != 0 {
 			t.Errorf("%s: %s %s with %d offers, want IDLE and none", c.name, v.Lane, v.State, len(s.Offers))
 		}
-		// The next turn he starts lights again when it ends.
+		// The next turn you start lights again when it ends.
 		feedAll(t, s, prompt(3*time.Minute, "next"), reply(4*time.Minute, "Done."))
 		if v := s.View("idle", now); v.State != "YOUR TURN" {
 			t.Errorf("%s: next turn: %s, want YOUR TURN", c.name, v.State)
@@ -215,10 +215,10 @@ func TestBangOutputStartsHisTurn(t *testing.T) {
 	if v := s.View("idle", t0.Add(2*time.Minute)); v.State != "IDLE" {
 		t.Fatalf("after the bang: %s, want IDLE", v.State)
 	}
-	// Claude Code hands the bang's output to Claude as his prompt; the key stays quiet until Claude replies.
+	// Claude Code hands the bang's output to Claude as your prompt; the key stays quiet until Claude replies.
 	feedAll(t, s, bangOutput(2*time.Minute+time.Second))
 	if s.LastOrigin != Person || s.Turn == nil {
-		t.Fatalf("origin %v, turn %+v: the bang's output opens a turn of his", s.LastOrigin, s.Turn)
+		t.Fatalf("origin %v, turn %+v: the bang's output opens a turn of yours", s.LastOrigin, s.Turn)
 	}
 	if v := s.View("idle", t0.Add(2*time.Minute+2*time.Second)); v.State != "IDLE" {
 		t.Errorf("before Claude replies: %s, want IDLE", v.State)
@@ -247,7 +247,7 @@ func TestSlashCommandThatStartsATurnIsAPrompt(t *testing.T) {
 		map[string]any{"type": "user", "timestamp": at(2 * time.Minute), "turnOrigin": "human", "origin": map[string]any{"kind": "human"},
 			"message": map[string]any{"role": "user", "content": "<command-message>review</command-message>\n<command-name>/review</command-name>"}})
 	if s.LastOrigin != Person || s.Turn == nil || !s.AnsweredAt.IsZero() {
-		t.Errorf("origin %v, turn %+v, answered %v: want his prompt opening a turn", s.LastOrigin, s.Turn, s.AnsweredAt)
+		t.Errorf("origin %v, turn %+v, answered %v: want your prompt opening a turn", s.LastOrigin, s.Turn, s.AnsweredAt)
 	}
 }
 
@@ -308,7 +308,7 @@ func TestHisPromptOrRealOutputEndsALimitEarly(t *testing.T) {
 	s = New("x")
 	feedAll(t, s, prompt(0, "go"), limitHit(time.Minute), prompt(10*time.Minute, "try again"))
 	if s.Limit != nil {
-		t.Errorf("limit %+v after his prompt", s.Limit)
+		t.Errorf("limit %+v after your prompt", s.Limit)
 	}
 }
 

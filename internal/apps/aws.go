@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// Role is one AWS role he signs in to: a profile in ~/.aws/config on the deck's SSO session. OK says the role
-// answered (sts get-caller-identity) at the last check; Err says why not: NO ACCESS (the role is not his right now,
+// Role is one AWS role you sign in to: a profile in ~/.aws/config on the deck's SSO session. OK says the role
+// answered (sts get-caller-identity) at the last check; Err says why not: NO ACCESS (the role is not yours right now,
 // such as prod access that has to be requested), SIGNED OUT, or CAN'T CHECK.
 type Role struct {
 	Profile string    `json:"profile"`
@@ -28,8 +28,8 @@ type AWS struct {
 const awsRoles = 12
 
 func (p *Poller) readAWS(ctx context.Context, now time.Time) bool {
-	profiles := p.cfg.AWSRoleProfiles()
-	cli := awsCLI()
+	profiles := p.awsRoles()
+	cli := p.awsCLI()
 	if len(profiles) == 0 || cli == "" {
 		return false
 	}
@@ -56,6 +56,9 @@ func (p *Poller) readAWS(ctx context.Context, now time.Time) bool {
 		}(i, prof)
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return false // cut off by shutdown (or by deckd frame's wait): the unfinished roles say nothing about AWS
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	changed := len(roles) != len(p.st.AWS.Roles)
@@ -68,7 +71,7 @@ func (p *Poller) readAWS(ctx context.Context, now time.Time) bool {
 	return changed
 }
 
-// roleRefusal reads the AWS CLI's error. The CLI's words, not its exit code, tell a role that is not his from a
+// roleRefusal reads the AWS CLI's error. The CLI's words, not its exit code, tell a role that is not yours from a
 // sign-in that ran out.
 func roleRefusal(out string) string {
 	l := strings.ToLower(out)

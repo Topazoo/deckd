@@ -214,7 +214,7 @@ func Of(it Item) Label {
 	if len(content) > 0 {
 		ws = content
 	}
-	// One content word says too little ("Pylon" covers 1 session in 5): add the hint first.
+	// One content word says too little (a tool's name can cover many sessions): add the hint first.
 	if it.Hint != "" && len(ws) < 2 {
 		h := hintWords(it.Hint, it.Repo)
 		if len(h) > 2 {

@@ -145,7 +145,7 @@ type Script struct {
 type ScriptHold struct {
 	Run   []string `json:"run"`
 	Label string   `json:"label"`
-	Ms    int      `json:"ms"` // hold time; default 600, at least 600
+	Ms    int      `json:"ms"` // how long to hold, in milliseconds; at least one second, which is also the default
 }
 
 // Interval is Every as a duration.
@@ -189,10 +189,13 @@ func (l *Launcher) Matches(link string) bool {
 
 var safeLink = regexp.MustCompile(`^https://[A-Za-z0-9./_?=&%:+~#-]{1,400}$`)
 
-// Path is where the config lives.
+// Path is where the config lives: DECKD_CONFIG, else ~/.config/deckd/config.json. CLAUDE_DECK_CONFIG, the old
+// name, still counts, so a script written for it never falls through to your real settings.
 func Path() string {
-	if p := os.Getenv("CLAUDE_DECK_CONFIG"); p != "" {
-		return p
+	for _, env := range []string{"DECKD_CONFIG", "CLAUDE_DECK_CONFIG"} {
+		if p := os.Getenv(env); p != "" {
+			return p
+		}
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "deckd", "config.json")

@@ -221,7 +221,7 @@ func sessionsByID(in Input) map[string]live.SessionSnap {
 	return out
 }
 
-// chatsTile is the home chat row: the chats waiting on him, each on the key Memory gave it.
+// chatsTile is the home chat row: the chats waiting on you, each on the key Memory gave it.
 func chatsTile(in Input, n int) []Key {
 	out := make([]Key, n)
 	for i := range out {
@@ -255,7 +255,7 @@ func allChatsKey(in Input) Key {
 	switch {
 	case in.Mem.waitingOff > 0:
 		f.State, f.Lane = fmt.Sprintf("+%d WAITING", in.Mem.waitingOff), face.Turn
-		if working > 0 { // the working count stays (round 7: both readers saw it vanish when the key turned amber)
+		if working > 0 { // the working count stays, so it does not vanish when the key turns amber
 			f.Lines = []string{"ALL CHATS", fmt.Sprintf("%d WORKING", working)}
 		}
 	case working > 0:
@@ -289,8 +289,8 @@ func awsKey(in Input) Key {
 		f.Name, f.State, f.Lane, f.Mark = "SIGN IN TO AWS", "EXPIRED", face.Stall, face.MarkOut
 		k.Tap, k.Ident = &Action{Kind: "sso", Label: "aws sso login"}, "aws:expired"
 	default:
-		// Signed in: the key opens the AWS page, a key per role (round 9: with several roles one portal key did
-		// not say which role a press would use).
+		// Signed in: the key opens the AWS page, a key per role (with several roles, one portal key did not say
+		// which role a press would use).
 		f.State, f.Mark = "SIGNED IN", face.MarkPage
 		k.Tap = &Action{Kind: "view", View: "aws", Label: "aws"}
 	}
@@ -314,8 +314,8 @@ func count(n int, label []string, view, ident string) Key {
 
 func commandsKey(in Input) Key {
 	n := len(commandsOf(in))
-	// Named like PRS TO MERGE and PLANS TO APPLY: what you do with them. FROM CHATS left both round-7 readers unsure
-	// what a command from a chat was until they opened the page.
+	// Named like PRS TO MERGE and PLANS TO APPLY: what you do with them. FROM CHATS left readers unsure what a
+	// command from a chat was until they opened the page.
 	return count(n, []string{plural(n, "COMMAND TO RUN", "COMMANDS TO RUN")}, "commands", "commands")
 }
 
@@ -328,8 +328,10 @@ func plansKey(in Input) Key {
 	return k
 }
 
-// prsKey counts his PRs ready to merge, says how many fail their checks, and always opens his PR list while he has
-// open PRs (a count of zero would otherwise hide the list).
+// prsKey counts your PRs ready to merge, says how many fail their checks or have conflicts, and always opens your PR
+// list while you have open PRs (a count of zero would otherwise hide the list). Failing is counted with the PRs page's
+// own words (HAS CONFLICTS, CHECKS FAIL), so every PR the red count names sits right after the ready ones there; a
+// draft is shown as DRAFT, so a draft's failing checks are not counted.
 func prsKey(in Input) Key {
 	prs := myPRs(in)
 	ready, failing := 0, 0
@@ -337,7 +339,7 @@ func prsKey(in Input) Key {
 		if p.Ready {
 			ready++
 		}
-		if p.Checks == "fail" || p.Mergeable == "CONFLICTING" {
+		if _, lane, _ := prStatus(p); lane == face.Stall {
 			failing++
 		}
 	}
@@ -382,8 +384,8 @@ func usageKey(in Input) Key {
 		k.Face = face.Key{Kind: face.Tile, Icon: "sparkle", Name: "CLAUDE USE", State: "NOT READ YET", Mark: mark, Lane: face.Quiet}
 		return k
 	}
-	// Both limits, each in its own row and place, under CLAUDE USED: round 7's readers asked whether 36% was used or
-	// left, and read the switch from the weekly number to the 5-hour one as a jump. Near a limit its row turns amber
+	// Both limits, each in its own row and place, under CLAUDE USED: readers asked whether 36% was used or left,
+	// and read the switch from the weekly number to the 5-hour one as a jump. Near a limit its row turns amber
 	// (no fill: nothing to press; red stays for what a press fixes).
 	var bars []face.Bar
 	if u.Five != nil {
@@ -468,7 +470,7 @@ func moreKey(in Input) Key {
 	case awake && approving:
 		k.Face.State, k.Face.StateLane = "AWAKE, APPROVING", face.Work
 	case awake: // a Mac that will not sleep is worth seeing from home: the way to stop it is behind this key
-		// Says what is awake (round 7: "what is awake?"); "MAC AWAKE TILL 12:20AM" is too long for one line.
+		// Says what is awake, not just AWAKE; "MAC AWAKE TILL 12:20AM" is too long for one line.
 		t := clock(in.AwakeUntil)
 		k.Face.State, k.Face.StateLane = fitWords(19, "MAC AWAKE TILL "+t, "NO SLEEP TILL "+t, "AWAKE TILL "+t), face.Work
 	case approving: // approving in your name is worth seeing from home too
@@ -489,7 +491,7 @@ func linkTile(name string) Tile {
 	})
 }
 
-// command is a "! " line a chat left for him that the deck does not run itself (approvals, workflow runs, releases,
+// command is a "! " line a chat left for you that the deck does not run itself (approvals, workflow runs, releases,
 // scripts); merges and applies have their own keys.
 type command struct {
 	s live.SessionSnap

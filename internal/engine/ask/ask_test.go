@@ -2,7 +2,7 @@ package ask
 
 import "testing"
 
-// Invented recaps shaped like his real ones (the same cases as test/ask.test.mjs).
+// Invented recaps shaped like the author's real ones (the same cases as test/ask.test.mjs).
 func TestAsks(t *testing.T) {
 	cases := []struct{ text, verb, obj string }{
 		{"We are fixing the importer; PR #14 has its fixes staged but unsigned, so please approve the 1Password signing prompt. (turn off recaps in /config)", "APPROVE", "signing"},

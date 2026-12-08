@@ -56,12 +56,22 @@ type Poller struct {
 	want  chan string
 	seenF map[string]time.Time // tab id -> when it was last the tab in front
 	calls CallSource
+
+	awsCLI   func() string   // the AWS CLI's path; "" when it is not installed
+	awsRoles func() []string // the profiles to check
+	busy     map[string]bool // reads running now (under mu)
+	again    map[string]bool // reads asked for by name while they ran: they run once more
+
+	signIn     func() time.Time // when the AWS sign-in ends, from the hub; nil: not followed (see SetSignIn)
+	signInSeen time.Time        // the end time Poll last saw (under mu)
+
+	only map[string]bool // when set, the only reads that run (see Only)
 }
 
 // Cadences. Reads are cheap (one lsappinfo, pgrep or osascript each), but a call's controls must feel immediate.
 const (
 	slackEvery     = 5 * time.Second
-	tabsFrontEvery = 3 * time.Second // while the browser is in front: which tab he is on
+	tabsFrontEvery = 3 * time.Second // while the browser is in front: which tab you are on
 	tabsEvery      = 10 * time.Second
 	callEvery      = 3 * time.Second
 	refusedEvery   = time.Minute // a read macOS or the app refused: ask again this often
@@ -74,7 +84,8 @@ func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poll
 		run = SystemRun
 	}
 	p := &Poller{cfg: cfg, run: run, front: front, kick: kick, now: time.Now, next: map[string]time.Time{},
-		want: make(chan string, 8), seenF: map[string]time.Time{}}
+		want: make(chan string, 8), seenF: map[string]time.Time{}, awsCLI: awsCLI, awsRoles: cfg.AWSRoleProfiles,
+		busy: map[string]bool{}, again: map[string]bool{}}
 	return p
 }
 
@@ -87,6 +98,32 @@ type CallSource interface {
 
 // SetCalls gives the poller a call source. Call it before Run.
 func (p *Poller) SetCalls(c CallSource) { p.calls = c }
+
+// SetSignIn gives the poller the AWS sign-in's end time, as the hub reads it from the SSO token cache. When it moves
+// later while a role reads SIGNED OUT or CAN'T CHECK, the roles are read again at once, so after a sign-in (from the
+// deck or from Terminal) the role keys follow within a second, not at the next 10-minute read. Call it before Run.
+func (p *Poller) SetSignIn(until func() time.Time) { p.signIn = until }
+
+// followSignIn asks for the AWS read when the sign-in's end time moved later over roles that could not answer.
+func (p *Poller) followSignIn() {
+	if p.signIn == nil {
+		return
+	}
+	until := p.signIn()
+	p.mu.Lock()
+	moved := !p.signInSeen.IsZero() && until.After(p.signInSeen)
+	if until.After(p.signInSeen) {
+		p.signInSeen = until
+	}
+	stale := false
+	for _, r := range p.st.AWS.Roles {
+		stale = stale || r.Err == "SIGNED OUT" || r.Err == "CAN'T CHECK"
+	}
+	p.mu.Unlock()
+	if moved && stale {
+		p.ask("aws")
+	}
+}
 
 // State returns a copy of the latest state.
 func (p *Poller) State() State {
@@ -108,6 +145,17 @@ func (p *Poller) Refresh(names ...string) {
 	}
 }
 
+// Only limits the poller to the named reads; the others never run. `deckd frame` runs from a shell, where reading the
+// browser's tabs or Zoom's menu would make macOS ask on the shell's behalf; the Slack badge, the Mac's input level and
+// the AWS roles need no permission.
+func (p *Poller) Only(names ...string) *Poller {
+	p.only = map[string]bool{}
+	for _, n := range names {
+		p.only[n] = true
+	}
+	return p
+}
+
 // Run reads until ctx ends.
 func (p *Poller) Run(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
@@ -118,9 +166,7 @@ func (p *Poller) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case n := <-p.want:
-			p.mu.Lock()
-			p.next[n] = time.Time{}
-			p.mu.Unlock()
+			p.ask(n)
 			p.Poll(ctx)
 		case <-tick.C:
 			p.Poll(ctx)
@@ -128,67 +174,104 @@ func (p *Poller) Run(ctx context.Context) {
 	}
 }
 
-// Poll runs every read that is due. Run calls it; tests call it with a fake clock.
-func (p *Poller) Poll(ctx context.Context) {
-	now := p.now()
-	changed := false
-	due := func(name string) bool {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return !now.Before(p.next[name])
+// read is one app source. Each runs on its own goroutine, so a slow one never holds up another: Dia's tab list hung
+// for its full 8 seconds every 10 while macOS's "control Dia?" question waited unanswered, and 11 AWS roles take 5.7
+// seconds to check (both measured 2026-12-08), while a call's keys are read every 3 seconds. run returns whether the
+// state changed and when the source is next due.
+type read struct {
+	name string
+	run  func(ctx context.Context, now time.Time) (changed bool, next time.Duration)
+}
+
+func (p *Poller) reads() []read {
+	return []read{
+		{"slack", func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readSlack(ctx), slackEvery }},
+		{"browser", func(ctx context.Context, now time.Time) (bool, time.Duration) {
+			inFront := false
+			if p.front != nil {
+				f := p.front()
+				inFront = f != "" && f == p.cfg.Browser
+			}
+			changed, refused := p.readTabs(ctx, inFront, now)
+			switch {
+			case refused:
+				return changed, refusedEvery
+			case inFront:
+				return changed, tabsFrontEvery
+			}
+			return changed, tabsEvery
+		}},
+		{"call", func(ctx context.Context, now time.Time) (bool, time.Duration) {
+			changed, refused := p.readCall(ctx, now)
+			if refused {
+				return changed, refusedEvery
+			}
+			return changed, callEvery
+		}},
+		{"aws", func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readAWS(ctx, now), awsEvery }},
+		{"mic", func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readMic(ctx), micEvery }},
 	}
-	after := func(name string, d time.Duration) {
+}
+
+// ask is Refresh's work, done on Run's goroutine: a read running now runs once more when it ends, so it cannot report
+// the state from before the press; any other read is due at once. The check and the mark share one lock, so a read
+// ending in between cannot swallow the ask.
+func (p *Poller) ask(name string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.busy[name] {
+		p.again[name] = true
+		return
+	}
+	p.next[name] = time.Time{}
+}
+
+// Poll starts every read that is due and not already running, each on its own goroutine, and returns at once. A
+// running read is left alone: a tick never starts it twice, and a Refresh while it runs is marked by ask. Run calls
+// Poll every second; tests call it with a fake clock.
+func (p *Poller) Poll(ctx context.Context) {
+	p.followSignIn()
+	now := p.now()
+	for _, r := range p.reads() {
 		p.mu.Lock()
-		p.next[name] = now.Add(d)
+		switch {
+		case p.only != nil && !p.only[r.name]:
+		case p.busy[r.name]:
+		case !now.Add(tickSlack).Before(p.next[r.name]):
+			p.busy[r.name] = true
+			go p.runRead(ctx, r, now)
+		}
 		p.mu.Unlock()
 	}
-	frontApp := ""
-	if p.front != nil {
-		frontApp = p.front()
-	}
-	if due("slack") {
-		safe.Do("apps slack", func() { changed = p.readSlack(ctx) || changed })
-		after("slack", slackEvery)
-	}
-	if due("browser") {
-		var refused bool
-		safe.Do("apps browser", func() {
-			var c bool
-			c, refused = p.readTabs(ctx, frontApp != "" && frontApp == p.cfg.Browser, now)
-			changed = c || changed
-		})
-		switch {
-		case refused:
-			after("browser", refusedEvery)
-		case frontApp != "" && frontApp == p.cfg.Browser:
-			after("browser", tabsFrontEvery)
-		default:
-			after("browser", tabsEvery)
+}
+
+// tickSlack lets a read run on the tick just before it is due: Run ticks every second, so a 3-second read would
+// otherwise slip to 4 whenever a tick lands a moment early.
+const tickSlack = 200 * time.Millisecond
+
+// runRead runs one read, and once more if it was asked for while it ran (any number of asks make one more run: it
+// reads the state after all of them). The next read is due its interval after this one began (began is the tick that
+// started it), as the cadences mean.
+func (p *Poller) runRead(ctx context.Context, r read, began time.Time) {
+	for first := true; ; first = false {
+		if !first {
+			began = p.now()
 		}
-	}
-	if due("call") {
-		var refused bool
-		safe.Do("apps call", func() {
-			var c bool
-			c, refused = p.readCall(ctx, now)
-			changed = c || changed
-		})
-		if refused {
-			after("call", refusedEvery)
-		} else {
-			after("call", callEvery)
+		changed, next := false, refusedEvery // a read that panics is tried again after a while
+		safe.Do("apps "+r.name, func() { changed, next = r.run(ctx, began) })
+		if changed && p.kick != nil {
+			p.kick()
 		}
-	}
-	if due("aws") {
-		safe.Do("apps aws", func() { changed = p.readAWS(ctx, now) || changed })
-		after("aws", awsEvery)
-	}
-	if due("mic") {
-		safe.Do("apps mic", func() { changed = p.readMic(ctx) || changed })
-		after("mic", micEvery)
-	}
-	if changed && p.kick != nil {
-		p.kick()
+		p.mu.Lock()
+		p.next[r.name] = began.Add(next)
+		again := p.again[r.name] && ctx.Err() == nil
+		p.again[r.name] = false
+		if !again {
+			p.busy[r.name] = false
+			p.mu.Unlock()
+			return
+		}
+		p.mu.Unlock()
 	}
 }
 

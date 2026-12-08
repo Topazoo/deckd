@@ -70,7 +70,7 @@ func receipts(t *testing.T, env *Env) []Receipt {
 }
 
 // Only a hold changes something: a merge or apply, keeping the Mac awake, a script's hold, and any kind the deck does
-// not know. Signing in to AWS (the browser approval is his), starting a chat and handing a command to its chat open
+// not know. Signing in to AWS (the browser approval is yours), starting a chat and handing a command to its chat open
 // windows and are taps (TestTapsOnlyOpenWindows).
 func TestATapNeverChangesAnything(t *testing.T) {
 	env, calls := testEnv(t)

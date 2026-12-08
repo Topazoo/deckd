@@ -148,3 +148,18 @@ func TestNotAFeed(t *testing.T) {
 		t.Fatal("a sign-in page read as a calendar")
 	}
 }
+
+// A weekly meeting the organiser set in New York's zone shows at its Los Angeles time, the way Google's feed writes
+// it (the Meet link in X-GOOGLE-CONFERENCE and again in the description, with a phone link after it).
+func TestAMeetingSetInAnotherZone(t *testing.T) {
+	ics := feed(vevent("UID:ny1", "DTSTART;TZID=America/New_York:20261013T140000", "DTEND;TZID=America/New_York:20261013T143000",
+		"RRULE:FREQ=WEEKLY;BYDAY=TU", "SUMMARY:Bank data", "X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij",
+		`DESCRIPTION:Join with Google Meet: https://meet.google.com/abc-defg-hij\n\nJoin by phone\n(US) +1 555-0100 PIN: 1234\n\nMore phone numbers: https://tel.meet/abc-defg-hij?pin=1234`))
+	f := read(t, ics, day(2026, 12, 8, 0, 0), day(2026, 12, 9, 0, 0), "")
+	if got := strings.Join(starts(f), ", "); got != "Tue Dec 8 11:00" {
+		t.Fatalf("2 PM in New York is 11 AM here: %s", got)
+	}
+	if e := f.Events[0]; e.Link != "https://meet.google.com/abc-defg-hij" || e.End.Sub(e.Start) != 30*time.Minute {
+		t.Fatalf("%+v", e)
+	}
+}

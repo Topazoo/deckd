@@ -214,7 +214,7 @@ func (r *Runtime) checkIdle() {
 	r.Kick()
 }
 
-// awayNow: the screen is locked, or nobody touched keyboard, mouse or deck for AwayAfter.
+// awayNow: the screen is locked, or nobody touched keyboard, mouse or deck for AwayAfter, outside a call (inCall).
 func (r *Runtime) awayNow(now time.Time) bool {
 	if r.cfg.Idle == nil {
 		return false
@@ -222,11 +222,34 @@ func (r *Runtime) awayNow(now time.Time) bool {
 	if r.locked {
 		return true
 	}
+	if r.inCall() {
+		return false
+	}
 	last := r.lastPress
 	if r.idleAt.After(last) {
 		last = r.idleAt
 	}
 	return now.Sub(last) >= AwayAfter
+}
+
+// inCall: a call's keys are on the deck. In a call he may listen for ten minutes or more without touching keyboard,
+// mouse or deck, and those keys are what he presses then, so quiet time is not away: the faces keep showing the mic
+// and the first press acts. A locked screen is still away.
+func (r *Runtime) inCall() bool {
+	for _, k := range r.keys {
+		if strings.HasPrefix(k.Ident, "call:") {
+			return true
+		}
+	}
+	return false
+}
+
+// Shown is how many of the deck's keys the Stream Deck app has said are on the device. It stays 0 while the device
+// shows another profile: the app announces a key (willAppear) only when its profile is on the device.
+func (r *Runtime) Shown() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.ctxAt)
 }
 
 // Handle takes one event from the Stream Deck app.
@@ -244,13 +267,18 @@ func (r *Runtime) Handle(ev Event) {
 		if old := r.atCtx[i]; old != "" && old != ev.Context {
 			delete(r.ctxAt, old)
 		}
+		first := len(r.ctxAt) == 0
 		r.ctxAt[ev.Context] = i
 		r.atCtx[i] = ev.Context
 		r.sent[i] = ""
 		r.mu.Unlock()
+		if first {
+			r.cfg.Log("keys: the device shows deckd's profile")
+		}
 		r.Kick()
 	case "willDisappear":
 		r.mu.Lock()
+		_, had := r.ctxAt[ev.Context]
 		if i, ok := r.ctxAt[ev.Context]; ok {
 			delete(r.ctxAt, ev.Context)
 			if r.atCtx[i] == ev.Context {
@@ -258,7 +286,11 @@ func (r *Runtime) Handle(ev Event) {
 			}
 			r.press[i] = nil
 		}
+		gone := had && len(r.ctxAt) == 0
 		r.mu.Unlock()
+		if gone {
+			r.cfg.Log("keys: none shown; the device left deckd's profile, or slept")
+		}
 	case "keyDown":
 		r.keyDown(ev.Context)
 	case "keyUp":
@@ -286,7 +318,7 @@ func (r *Runtime) keyDown(ctx string) {
 		p.wake = true // the first press after away only wakes
 		r.away = false
 	} else if now.Sub(r.identAt[i]) < layout.TapGuard {
-		// Round 7: BACK sits where home's first chat sits, so one press too many coming back went to a chat. A key
+		// BACK sits where home's first chat sits, so one press too many coming back would open a chat. A key
 		// that became something else this recently cannot have been read yet.
 		p.stale = true
 	} else if k := p.key; k.Hold != nil && k.HoldMs > 0 {
@@ -300,6 +332,9 @@ func (r *Runtime) keyDown(ctx string) {
 		}
 	}
 	r.lastPress = now
+	if !p.wake {
+		delete(r.says, i) // a new press ends the key's passing word: after a tap's "hold for 1 second", the hold's fill shows
+	}
 	if r.view.Name == "home" {
 		r.cfg.Memory.Press(i, now) // memory knows which keys are spots (a spot never changes owner just after a press)
 	}
@@ -321,6 +356,8 @@ func (r *Runtime) keyUp(ctx string) {
 	var tap *layout.Action
 	switch {
 	case p == nil || p.wake || p.fired || p.stale:
+	case p.key.Ident != "" && r.inflight[p.key.Ident]:
+		// its action is running: the press showed that and does nothing
 	case p.key.Hold != nil && now.Sub(p.at) >= TapMax:
 		// a hold let go early: cancelled, nothing happens
 	default:
@@ -366,7 +403,11 @@ func (r *Runtime) frame() {
 		}
 		r.popAt = time.Time{}
 	}
-	r.away = r.away || r.awayNow(now)
+	if r.inCall() && !r.locked {
+		r.away = false // a deck that went away before the call wakes once the call's keys are up (inCall)
+	} else {
+		r.away = r.away || r.awayNow(now)
+	}
 	in := layout.Input{Snap: snap, Now: now, View: r.view, Mem: r.cfg.Memory, Cfg: r.cfg.Cfg, Away: r.away}
 	if r.cfg.Idle != nil {
 		last := r.lastPress
@@ -464,6 +505,15 @@ func (r *Runtime) anyPress() bool {
 		}
 	}
 	return false
+}
+
+// showsRun says whether the key with this ident shows its action running or the result. Called with mu held.
+func (r *Runtime) showsRun(ident string, now time.Time) bool {
+	if ident == "" {
+		return false
+	}
+	fl, ok := r.flashes[ident]
+	return r.inflight[ident] || ok && now.Before(fl.until)
 }
 
 // faceOf is what key i shows now: the frozen key with its fill while held, a passing word after an action, or the
@@ -585,7 +635,9 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 		return
 	case "say":
 		r.mu.Lock()
-		r.says[i] = sayFace{f: sayOf(a.Lines), until: now.Add(SayFor)}
+		if !r.showsRun(key.Ident, now) { // a passing word would cover the run's word or its result
+			r.says[i] = sayFace{f: sayOf(a.Lines), until: now.Add(SayFor)}
+		}
 		r.mu.Unlock()
 		return
 	case "clipstart":

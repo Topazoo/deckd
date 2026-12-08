@@ -18,7 +18,7 @@ type Tab struct {
 	URL     string    `json:"url"`
 	Active  bool      `json:"active"` // the selected tab of its window
 	Pinned  bool      `json:"pinned"`
-	Front   bool      `json:"front"`   // the tab he is looking at: the active tab of the front window while the browser is in front
+	Front   bool      `json:"front"`   // the tab you are looking at: the active tab of the front window while the browser is in front
 	Seen    time.Time `json:"seen"`    // when the deck last saw it in front; zero: not since the deck started
 	Window1 bool      `json:"window1"` // in the browser's front window
 }
@@ -330,7 +330,7 @@ func FocusTab(ctx context.Context, run Runner, app, window, tab string) error {
 	return nil
 }
 
-// TabFor finds an open tab showing u (samePage). The front window's tabs win, then the one he looked at last.
+// TabFor finds an open tab showing u (samePage). The front window's tabs win, then the one you looked at last.
 func TabFor(d Tabs, u string) (Tab, bool) {
 	want := samePage(u)
 	if want == "" {

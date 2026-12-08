@@ -34,7 +34,7 @@ func SetRepoWords(drop []string, short map[string]string) {
 }
 
 // ShortRepo is a repo or folder name as keys show it, with the configured words dropped and shortened:
-// "service-card-subscription" -> "card subs" when "service" is dropped and "subscription" shortens to "subs". Every
+// "service-order-subscription" -> "order subs" when "service" is dropped and "subscription" shortens to "subs". Every
 // key that names a repo uses it, so one repo has one name across the deck.
 func ShortRepo(r string) string {
 	r = filepath.Base(strings.TrimSpace(r))
@@ -124,11 +124,20 @@ func DisplayName(s live.SessionSnap) string {
 		return w
 	}
 	l := label.Of(labelItem(s))
-	if len(l.Lines) == 0 {
-		return ShortRepo(s.Repo)
+	if len(l.Lines) == 0 || nameless(labelItem(s)) {
+		return repoName(s.Repo)
 	}
 	return strings.Join(l.Lines, " ")
 }
+
+// nameless is a chat with neither a name nor a title yet (a new chat before its first reply, or one closed before
+// it had one). label.Of answers "?" for it, as label.mjs does; the deck names it by its folder instead.
+func nameless(it label.Item) bool {
+	return strings.TrimSpace(it.Name) == "" && strings.TrimSpace(it.Title) == ""
+}
+
+// repoName is a nameless chat's name: its folder, shortened as the deck shortens repos, else CHAT.
+func repoName(repo string) string { return firstNonEmpty(ShortRepo(repo), "chat") }
 
 // distinctNames labels sessions shown together so no two read the same (each label adds its own next word).
 func distinctNames(ss []live.SessionSnap) map[string]string {
@@ -138,10 +147,10 @@ func distinctNames(ss []live.SessionSnap) map[string]string {
 	}
 	short := map[string]string{}
 	for i, l := range label.Distinct(items) {
-		if len(l.L.Lines) > 0 {
+		if len(l.L.Lines) > 0 && !nameless(items[i]) {
 			short[ss[i].ID] = strings.Join(l.L.Lines, " ")
 		} else {
-			short[ss[i].ID] = ShortRepo(ss[i].Repo)
+			short[ss[i].ID] = repoName(ss[i].Repo)
 		}
 	}
 	// Whole names where they fit; any name two chats would share goes back to the labels that tell them apart.
@@ -249,7 +258,7 @@ func GateOn(c *config.Config, g gates.Gate) bool {
 	return c.GateOn(g.Kind)
 }
 
-// myPRs are his open PRs that his live chats mention, as GitHub last said.
+// myPRs are your open PRs that your live chats mention, as GitHub last said.
 func myPRs(in Input) []github.PR {
 	seen := map[string]bool{}
 	var out []github.PR

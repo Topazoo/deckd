@@ -56,8 +56,8 @@ func TestAWSPageHasAKeyPerRole(t *testing.T) {
 		dev.Tap.URL != "https://example.awsapps.com/start/#/console?account_id=111111111111&role_name=FullAccess" {
 		t.Fatalf("a role: account name, role words, the console in that role: %+v %+v", dev.Face, dev.Tap)
 	}
-	if prod.Face.Name != "PROD" || !prod.Face.Dim || !strings.Contains(prod.Face.State, "NO ACCESS") {
-		t.Fatalf("a role AWS refuses now is grey and says so: %+v", prod.Face)
+	if strings.Join(prod.Face.Lines, "/") != "PROD/INFRA READ-WRITE" || !prod.Face.Dim || prod.Face.State != "NO ACCESS NOW" {
+		t.Fatalf("a role AWS refuses now is grey, says so, and still names its account and role: %+v", prod.Face)
 	}
 	x.Snap.SSO = t0.Add(-time.Minute)
 	if k := Layout(x)[2]; k.Face.Name != "SIGN IN TO AWS" || k.Tap == nil || k.Tap.Kind != "sso" {
@@ -76,7 +76,7 @@ func TestRoleWords(t *testing.T) {
 	}
 }
 
-// Slack's Dock badge is a number for mentions and direct messages (they ask him something: amber) and a dot for
+// Slack's Dock badge is a number for mentions and direct messages (they ask you something: amber) and a dot for
 // other new posts (grey); its page opens Slack, then each configured channel.
 func TestSlackKeyAndChannels(t *testing.T) {
 	cfg := testCfg(t, config.Config{Slack: config.Slack{Team: "T0ABC1234", Channels: []config.SlackChannel{{Name: "team-core", ID: "C0ABC1234"}}}})
@@ -97,7 +97,7 @@ func TestSlackKeyAndChannels(t *testing.T) {
 	}
 }
 
-// The browser page lists Dia's tabs, the ones he was on lately first, each named in a few words.
+// The browser page lists Dia's tabs, the ones you were on lately first, each named in a few words.
 func TestBrowserPageListsRecentTabsFirst(t *testing.T) {
 	cfg := testCfg(t, config.Config{Browser: "Dia"})
 	x := inp(t, snapOf(), NewMemory())
@@ -164,4 +164,23 @@ func TestACallTakesTheBottomRow(t *testing.T) {
 	if k := Layout(x)[10]; k.Tap != nil && k.Tap.Kind == "call" {
 		t.Fatalf("callRow -1: never: %+v", k.Face)
 	}
+}
+
+// The AWS page's sign-in key follows home's AWS key: when the sign-in ended and AWS could not be asked (offline,
+// say), it says CAN'T CHECK, not EXPIRED in red, since the sign-in may be fine. A tap still signs in.
+func TestAWSPageWhenItCannotCheck(t *testing.T) {
+	s := snapOf()
+	s.SSO, s.SSOUnsure = t0.Add(-time.Hour), true
+	x := inp(t, s, NewMemory())
+	x.Cfg = testCfg(t, config.Config{SSOSession: "work"})
+	x.View = View{Name: "aws"}
+	for _, k := range Layout(x) {
+		if k.Tap != nil && k.Tap.Kind == "sso" {
+			if k.Face.State != "CAN'T CHECK" || k.Face.Lane == face.Stall {
+				t.Fatalf("unsure sign-in on the AWS page drawn as %q / %q, lane %v", k.Face.Name, k.Face.State, k.Face.Lane)
+			}
+			return
+		}
+	}
+	t.Fatal("no sign-in key on the AWS page")
 }

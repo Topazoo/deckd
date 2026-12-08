@@ -21,7 +21,7 @@ func TestAChatThatAsksToMergeOpensThePR(t *testing.T) {
 		view, id string
 		wantPage bool
 	}{
-		{"merge offer, his PR", withGate(chat("aa01", "api", "decide", "MERGE", time.Minute), "gh pr merge 42 --repo ledgerly/api --squash", &mine),
+		{"merge offer, your PR", withGate(chat("aa01", "api", "decide", "MERGE", time.Minute), "gh pr merge 42 --repo ledgerly/api --squash", &mine),
 			[]github.PR{mine}, "pr", "ledgerly/api#42", true},
 		{"apply offer", withGate(chat("aa02", "infra", "decide", "APPLY", time.Minute), "gh pr comment 512 --repo ledgerly/platform --body 'atlantis apply -p prod-platform'", nil),
 			nil, "plan", "", true},

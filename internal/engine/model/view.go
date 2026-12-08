@@ -11,7 +11,7 @@ import (
 const (
 	LaneDecide = "decide" // a question, a plan, a permission prompt or an offered command
 	LaneStall  = "stall"  // stopped by a usage limit or an API error
-	LaneTurn   = "turn"   // finished and waiting for his next prompt
+	LaneTurn   = "turn"   // finished and waiting for your next prompt
 	LaneWork   = "work"   // working
 	LaneQuiet  = "quiet"  // nothing asked
 )
@@ -39,11 +39,11 @@ func (s *Session) FinalAsks() bool { return ask.Ask(ask.Ending(s.LastText)) != n
 // View combines Claude Code's live status (busy, idle, shell, waiting; "" when unknown) with the transcript state.
 //
 // The light policy: a session asks for you (lanes decide, stall and turn) only for an exact wait (a permission
-// prompt, a question, a plan), an offered command, a usage limit, the end of a turn he started, or the end of a turn
-// someone else started (a peer, a task report, a /loop fire, auto-continue) whose last reply asks him something.
+// prompt, a question, a plan), an offered command, a usage limit, the end of a turn you started, or the end of a turn
+// someone else started (a peer, a task report, a /loop fire, auto-continue) whose last reply asks you something.
 // Any other finished turn shows UPDATED in the quiet lane. A bang or a local slash command you run after a turn
 // ends answers it. A usage limit holds through task reports and /loop fires that run into it again, and ends with
-// Claude's next real output or his prompt; past its reset time it shows RESUME until then. The deck holds the turn
+// Claude's next real output or your prompt; past its reset time it shows RESUME until then. The deck holds the turn
 // lane back for a few seconds after a turn ends (live.Config.TurnDebounce); View does not.
 func (s *Session) View(status string, now time.Time) View {
 	busy := Busy(status)
@@ -60,7 +60,7 @@ func (s *Session) View(status string, now time.Time) View {
 		// Held through task reports and /loop fires that start a turn and run into the limit again.
 		v.Lane, v.State, v.Since = LaneStall, "LIMIT", s.Limit.At
 	case s.Limit != nil && !busy:
-		// Past the reset, until Claude's next real output or his prompt.
+		// Past the reset, until Claude's next real output or your prompt.
 		v.Lane, v.State, v.Since = LaneTurn, "RESUME", s.Limit.ResetsAt
 	case busy && s.Turn != nil:
 		v.Lane, v.State, v.Since = LaneWork, "WORKING", s.Turn.StartedAt

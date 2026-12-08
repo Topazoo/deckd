@@ -15,13 +15,13 @@ import (
 	"github.com/topazoo/deckd/internal/face"
 )
 
-var tilesSheet = flag.String("tiles-sheet", "", "write the round-4 screens drawn by Go to this folder, one PNG per screen")
+var tilesSheet = flag.String("tiles-sheet", "", "write the mock's screens drawn by Go to this folder, one PNG per screen")
 
 func pct(v int) *int { return &v }
 
-// round4 is the pages-and-menus mock of 2026-12-08 (scratchpad mock/gen4.py) as face keys: the same screens, so the
-// two can be laid side by side.
-func round4() map[string][15]face.Key {
+// mockScreens is the pages-and-menus mock of 2026-12-08 as face keys: the same screens, so the two can be laid
+// side by side.
+func mockScreens() map[string][15]face.Key {
 	chat := func(name, state, age string, l face.Lane) face.Key {
 		return face.Key{Kind: face.Chat, Name: name, State: state, Age: age, Lane: l, Mark: face.MarkOut}
 	}
@@ -61,7 +61,7 @@ func round4() map[string][15]face.Key {
 	return map[string][15]face.Key{
 		"home-now": {
 			chat("warehouse-de", "YOUR TURN", "1H", face.Turn), chat("docs-refresh", "WORKING", "9M", face.Work),
-			chat("xero-finops-review-decisions", "WORKING", "3M", face.Work), allChats, newKey,
+			chat("ledger-review-decisions", "WORKING", "3M", face.Work), allChats, newKey,
 			count("1", face.Turn, "PRS", "TO MERGE"), count("0", face.None, "PLANS", "TO APPLY"),
 			count("0", face.None, "COMMANDS", "TO RUN"), tile("key", "AWS", "SIGNED IN", face.None, ""),
 			{Kind: face.Meter, Pct: pct(27), Lines: []string{"CLAUDE USE", "RESETS MON"}, Mark: face.MarkOut},
@@ -78,13 +78,13 @@ func round4() map[string][15]face.Key {
 		},
 		"chats": {
 			back, flat("ALL CHATS", "6 OPEN"), chat("warehouse-de", "YOUR TURN", "1H", face.Turn),
-			chat("xero-finops-review-decisions", "WORKING", "3M", face.Work), chat("docs-refresh", "WORKING", "9M", face.Work),
-			chat("repos-db", "WORKING", "22M", face.Work), chat("smores-92", "SEEN", "6H", face.None),
+			chat("ledger-review-decisions", "WORKING", "3M", face.Work), chat("docs-refresh", "WORKING", "9M", face.Work),
+			chat("repos-db", "WORKING", "22M", face.Work), chat("sprout-92", "SEEN", "6H", face.None),
 			chat("invoices-and-receipts", "SEEN", "2D", face.None), x, x,
 			x, x, x, x, lines(tile("clock-counter-clockwise", "", "", face.None, face.MarkPage), "CLOSED", "CHATS"),
 		},
 		"prs": {
-			back, flat("MY PRS", "15 OPEN"), pr("SMORES", "#52", "READY", face.Turn),
+			back, flat("MY PRS", "15 OPEN"), pr("SPROUT", "#52", "READY", face.Turn),
 			pr("BANKING", "#563", "CHECKS FAIL", face.Stall), pr("API DOCS", "#652", "BEHIND MAIN", face.None),
 			pr("API DOCS", "#758", "BEHIND MAIN", face.None), pr("WAREHOUSE", "#241", "NO CHECKS", face.None),
 			pr("CARD SDK", "#397", "IN REVIEW", face.None), pr("JAVA SDK", "#170", "IN REVIEW", face.None),
@@ -93,13 +93,13 @@ func round4() map[string][15]face.Key {
 			pr("PHP SDK", "#13", "IN REVIEW", face.None), tile("caret-double-right", "NEXT", "3 MORE", face.None, face.MarkPage),
 		},
 		"merge": {
-			back, flat("SMORES #52", ""), {Kind: face.Tile, Quote: true, Name: "Live updates when a charge lands", Mark: face.MarkOut}, x, x,
+			back, flat("SPROUT #52", ""), {Kind: face.Tile, Quote: true, Name: "Live updates when a charge lands", Mark: face.MarkOut}, x, x,
 			tick("CHECKS", "PASSED"), tick("REVIEW NOT", "REQUIRED"), tick("UP TO", "DATE"), x, x,
 			x, x, lines(tile("git-merge", "", "1 SECOND", face.Turn, ""), "HOLD TO", "MERGE"), x, x,
 		},
 		"newchat": {
 			back, flat("NEW CHAT", "PICK WHERE"), lines(tile("lifebuoy", "", "COPIED LINK", face.None, face.MarkOut), "SUPPORT", "TICKET"),
-			newChat("all repos"), newChat("bank-sync"), newChat("card-subscription"), newChat("smores"),
+			newChat("all repos"), newChat("bank-sync"), newChat("order-service"), newChat("sprout"),
 			newChat("warehouse"), newChat("wk-setup"), newChat("api-docs"), x, x, x, x, x,
 		},
 		"docs": {
@@ -110,18 +110,18 @@ func round4() map[string][15]face.Key {
 		"hold": {
 			lines(tile("git-merge", "", "1 SECOND", face.Turn, ""), "HOLD TO", "MERGE"),
 			{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD TO", "MERGE"}, State: "1 SECOND", Lane: face.Turn, HoldFill: 0.6},
-			{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD TO", "MERGE"}, Name: "SMORES #52", Lane: face.Turn, Flash: "MERGING", FlashBusy: true},
-			{Kind: face.Tile, Name: "SMORES #52", Flash: "MERGED", FlashOK: true},
+			{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD TO", "MERGE"}, Name: "SPROUT #52", Lane: face.Turn, Flash: "MERGING", FlashBusy: true},
+			{Kind: face.Tile, Name: "SPROUT #52", Flash: "MERGED", FlashOK: true},
 			{Kind: face.Tile, Name: "BRANCH CHANGED", Flash: "NOT MERGED"},
 			x, x, x, x, x, x, x, x, x, x,
 		},
 	}
 }
 
-// Every round-4 key draws without any text left out, and only from icons that exist.
+// Every key of the mock draws without any text left out, and only from icons that exist.
 func TestTilesDrawClean(t *testing.T) {
 	needFonts(t)
-	for name, keys := range round4() {
+	for name, keys := range mockScreens() {
 		for i, k := range keys {
 			_, of := Draw(k)
 			for _, o := range of {
@@ -132,7 +132,7 @@ func TestTilesDrawClean(t *testing.T) {
 	if *tilesSheet == "" {
 		return
 	}
-	for name, keys := range round4() {
+	for name, keys := range mockScreens() {
 		if err := writeDeck(filepath.Join(*tilesSheet, name+".png"), keys); err != nil {
 			t.Fatal(err)
 		}
