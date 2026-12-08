@@ -526,7 +526,13 @@ func TestLayoutHoldsUpOnRandomSnapshots(t *testing.T) {
 		Folders: []config.Folder{{Name: "All repos", Dir: "/tmp"}}, Apps: []string{"1Password", "Granola"},
 		Launchers: []config.Launcher{{Name: "Support ticket", Match: `https://cases\.example\.com/c/\d+`, Dir: "/tmp", Prompt: "/investigate {link}"}}})
 	m := NewMemory()
-	for i := 0; i < 2000; i++ {
+	frames := 2000
+	if raceDetector {
+		// Layout runs on one goroutine, so the race detector finds nothing here, and it made this test pass Go's
+		// 10-minute limit on CI's Mac. CI runs all 2000 frames in a step without it.
+		frames = 200
+	}
+	for i := 0; i < frames; i++ {
 		var ss []live.SessionSnap
 		for j := 0; j < r.Intn(14); j++ {
 			lane := lanes[r.Intn(len(lanes))]
