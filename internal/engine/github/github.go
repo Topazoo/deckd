@@ -23,6 +23,10 @@ import (
 // Bot is the review bot's login, from the config; empty means no bot verdict is read or required.
 var Bot = ""
 
+// AtlantisUser is the login Atlantis comments as when it runs with a user token rather than as a GitHub App (set
+// from the settings); empty: only a GitHub App whose login names Atlantis is read as Atlantis (isAtlantis).
+var AtlantisUser = ""
+
 // MaxPerCall bounds one GraphQL call.
 const MaxPerCall = 60
 
@@ -75,7 +79,7 @@ const frag = `fragment P on PullRequest { number title url state isDraft mergeab
   recent: commits(last: 10) { nodes { commit { committedDate messageHeadline parents { totalCount }
     signature { isValid signer { login } } } } }
   reviews(last: 20) { nodes { author { login } state submittedAt } }
-  comments(last: 20) { nodes { author { login } createdAt body url } } }`
+  comments(last: 20) { nodes { author { login __typename } createdAt body url } } }`
 
 var safeName = regexp.MustCompile(`^[\w.-]+$`)
 
@@ -226,7 +230,8 @@ type rawPR struct {
 	Comments struct {
 		Nodes []struct {
 			Author *struct {
-				Login string `json:"login"`
+				Login    string `json:"login"`
+				Typename string `json:"__typename"` // Bot for a GitHub App, which only a repository admin can add
 			} `json:"author"`
 			CreatedAt string `json:"createdAt"`
 			Body      string `json:"body"`
@@ -285,6 +290,16 @@ func codeAt(pr *rawPR, head time.Time) time.Time {
 		}
 	}
 	return at
+}
+
+// isAtlantis reports whether a comment's author is Atlantis itself: a GitHub App whose login names it, or the login
+// set as AtlantisUser. Any account can call itself atlantis-something and comment on a PR; its "Ran Plan" became the
+// plan key's link and its "plans discarded" stopped the apply (audit 2026-12-08, note 11).
+func isAtlantis(login, typename string) bool {
+	if AtlantisUser != "" && strings.EqualFold(login, AtlantisUser) {
+		return true
+	}
+	return typename == "Bot" && strings.Contains(strings.ToLower(login), "atlantis")
 }
 
 // Summarize turns GitHub's answer into the deck's PR.
@@ -353,7 +368,7 @@ func Summarize(key string, pr *rawPR, now time.Time) PR {
 	}
 	var acom []atlantisComment
 	for _, c := range pr.Comments.Nodes {
-		if c.Author != nil && strings.Contains(strings.ToLower(c.Author.Login), "atlantis") {
+		if c.Author != nil && isAtlantis(c.Author.Login, c.Author.Typename) {
 			acom = append(acom, atlantisComment{At: ts(c.CreatedAt), Body: c.Body, URL: c.URL})
 		}
 	}

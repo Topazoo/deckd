@@ -77,12 +77,12 @@ Settings live in `~/.config/deckd/config.json`. Every field is optional. An exam
 
 Keys for tools not every developer uses stay off until the settings turn them on: Atlantis, AWS, Slack, a browser's
 tabs, and docs and team-site links. A tool is on when `tools` names it (`"tools": ["atlantis", "aws"]`) or when its
-own settings are there (`ssoSession`, `aws` or `awsPortal` for AWS; `slack`; `browser`; `docs`; `sites`). A tool that
-is off has no keys, on home or on MORE, and the deck does not check AWS, Slack or the browser for it. Atlantis's
-statuses on a pull request are still read, so the deck still refuses to merge one whose plan was not applied. With
-none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED and MORE. An `atlantis apply` a chat leaves runs from the deck only with `atlantis`
-in `tools` and `apply` in `gates`; otherwise COMMANDS TO RUN lists it to copy, like any other command.
-`bin/deckd doctor` lists which tools are on.
+own settings are there (`atlantisUser` for Atlantis; `ssoSession`, `aws` or `awsPortal` for AWS; `slack`; `browser`;
+`docs`; `sites`). A tool that is off has no keys, on home or on MORE, and the deck does not check AWS, Slack or the
+browser for it. Atlantis's statuses on a pull request are still read, so the deck still refuses to merge one whose
+plan was not applied. With none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED and MORE. An
+`atlantis apply` a chat leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`; otherwise
+COMMANDS TO RUN lists it to copy, like any other command. `bin/deckd doctor` lists which tools are on.
 
 ## Permissions macOS will ask for
 
@@ -112,7 +112,7 @@ feed is in the Keychain.
 | Claude Code | sessions, turns, questions, permission prompts | its session list and transcripts under `~/.claude` |
 | Claude usage | how much of the five-hour and weekly limits you have used | Claude Code's status line command, `deckd statusline` (below) |
 | GitHub | your pull requests, checks, reviews | the `gh` CLI |
-| Atlantis | plans and applies on pull requests | Atlantis's pull-request comments and statuses |
+| Atlantis | plans and applies on pull requests | Atlantis's statuses, and comments only by Atlantis itself: a GitHub App named like Atlantis, or the login in `atlantisUser` when it runs with a user token |
 | AWS | sign-in expiry, which roles answer now | the SSO cache's expiry time and `aws sts get-caller-identity` per role |
 | Browsers | open tabs; a link opens in the tab that already shows it | AppleScript (Dia, Chrome, Brave, Edge, Vivaldi, Chromium, Safari) |
 | Slack | unread badge | `lsappinfo` |
