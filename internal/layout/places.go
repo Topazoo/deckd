@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/topazoo/deckd/internal/config"
@@ -218,8 +219,12 @@ func morePage(in Input) [N]Key {
 	}
 	if p := config.Path(); filepath.IsAbs(p) {
 		if _, err := os.Stat(p); err == nil {
-			items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "gear", Name: "SETTINGS", State: "OPENS THE FILE", Lane: face.Quiet, Mark: face.MarkOut},
-				Tap: &Action{Kind: "file", Path: p, Label: "open the settings"}, Ident: "more:settings"})
+			k := Key{Face: face.Key{Kind: face.Tile, Icon: "gear", Name: "SETTINGS", State: "OPENS THE FILE", Lane: face.Quiet, Mark: face.MarkOut},
+				Tap: &Action{Kind: "file", Path: p, Label: "open the settings"}, Ident: "more:settings"}
+			if settingsProblem() != "" { // the deck runs on the settings it had; deckd doctor and the log say what is wrong
+				k.Face.State, k.Face.Lane = "FILE HAS AN ERROR", face.Stall
+			}
+			items = append(items, k)
 		}
 	}
 	return listPage(in, "MORE", "", items, nil)
@@ -271,3 +276,15 @@ func macMicKey(in Input) (Key, bool) {
 
 // macMuted reports whether the Mac's own microphone is muted: worth seeing from home, and in a call.
 func macMuted(in Input) bool { return in.Apps.MacMic.Known && in.Apps.MacMic.Volume == 0 }
+
+// settingsErr is what is wrong with the settings file, if anything (SetSettingsProblem).
+var settingsErr atomic.Value
+
+// SetSettingsProblem says what is wrong with the settings file, or "" when nothing is: a file that does not read at
+// the start, or an edit while the deck runs that does not read. MORE on home and the SETTINGS key show it.
+func SetSettingsProblem(p string) { settingsErr.Store(p) }
+
+func settingsProblem() string {
+	p, _ := settingsErr.Load().(string)
+	return p
+}

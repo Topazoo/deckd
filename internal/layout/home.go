@@ -498,6 +498,8 @@ func moreKey(in Input) Key {
 		// opens MORE. It used to say only MAC MIC MUTED, so a press meant to unmute opened MORE (note 58).
 		k.Face.State, k.Face.StateLane = "HOLD TO UNMUTE MIC", face.Turn
 		k.Hold, k.HoldMs = &Action{Kind: "macMic", Text: "on", Label: "unmute the Mac's microphone"}, int(DoHold.Milliseconds())
+	case settingsProblem() != "": // the SETTINGS key behind MORE opens the file
+		k.Face.State, k.Face.Lane = "SETTINGS ERROR", face.Stall
 	case awake && approving:
 		k.Face.State, k.Face.StateLane = "AWAKE, APPROVING", face.Work
 	case awake: // a Mac that will not sleep is worth seeing from home: the way to stop it is behind this key

@@ -98,6 +98,7 @@ func setup(logf func(string, ...any)) *config.Config {
 	cfg, err := config.Load(config.Path())
 	if err != nil {
 		logf("config: %v (using defaults)", err)
+		layout.SetSettingsProblem(err.Error()) // MORE and SETTINGS say so on the deck
 	}
 	for _, p := range cfg.Check() {
 		logf("config: %s", p)
@@ -425,6 +426,42 @@ func install(args []string) int {
 	}
 	fmt.Println("  after each install, press the extension's reload button on that page")
 	return 0
+}
+
+// watchSettings follows the settings file while the deck runs: a file that did not read became the defaults with no
+// sign on the deck, and a fixed file needed a restart (audit 2026-12-08). An edit that does not read is shown on the
+// deck while the deck keeps the settings it has; an edit back to those settings clears that; an edit that reads asks
+// the Stream Deck app to restart deckd, which reads the file at its start. It asks once in two minutes: the app takes
+// this process down in the meantime.
+func watchSettings(ctx context.Context, running *config.Config, ready chan<- struct{}, logf func(string, ...any),
+	redraw func(), problem func(string), restart func() error) {
+	var asked time.Time
+	err := config.Watch(ctx, config.Path(), ready, func(next *config.Config, err error) {
+		switch {
+		case err != nil:
+			problem(err.Error())
+			logf("settings: %v (the deck keeps the settings it has)", err)
+		case config.Same(next, running):
+			problem("")
+		case asked.IsZero() || time.Since(asked) > 2*time.Minute:
+			asked = time.Now()
+			problem("")
+			logf("settings changed: asking the Stream Deck app to restart deckd, which reads them at its start")
+			if err := restart(); err != nil {
+				logf("settings: the restart was not asked for (%v): quit and reopen the Stream Deck app", err)
+			}
+		}
+		redraw()
+	})
+	if err != nil {
+		logf("settings: not watched (%v): a change needs a restart of the plugin", err)
+	}
+}
+
+// restartPlugin asks the Stream Deck app to restart deckd's plugin, as its own restart link does: the app stops this
+// process and starts the plugin again.
+func restartPlugin() error {
+	return exec.Command("/usr/bin/open", "streamdeck://plugins/restart/"+bundle.PluginUUID).Run() // #nosec G204 -- a fixed link
 }
 
 // loginEvery is how often the deck asks gh for your login while it does not know it.
@@ -844,6 +881,11 @@ func plugin(args []string) int {
 	rt.Store(r)
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
+	go watchSettings(ctx, cfg, nil, logf, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	}, layout.SetSettingsProblem, restartPlugin)
 	go loginLater(ctx, cfg, logf, func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()

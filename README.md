@@ -55,7 +55,10 @@ import by hand with a double-click.
 
 ## Settings
 
-Settings live in `~/.config/deckd/config.json`. Every field is optional. An example (all values invented):
+Settings live in `~/.config/deckd/config.json`. Every field is optional. When you save the file, deckd asks the
+Stream Deck app to restart it, and the new settings take effect; a save that does not read changes nothing, and MORE
+on home says SETTINGS ERROR until the file reads again (`bin/deckd doctor` says what is wrong). An example (all values
+invented):
 
 ```json
 {
