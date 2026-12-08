@@ -32,6 +32,8 @@ type State struct {
 	Slack   Slack  `json:"slack"`
 	AWS     AWS    `json:"aws"`
 	MacMic  MacMic `json:"macMic"`
+	// Extension: the deckd calls browser extension is connected from some browser (a CallSource that says so)
+	Extension bool `json:"extension"`
 }
 
 // Runner runs a program and returns its combined output. Tests replace it.
@@ -55,7 +57,9 @@ type Poller struct {
 	next  map[string]time.Time // when each read runs next
 	want  chan string
 	seenF map[string]time.Time // tab id -> when it was last the tab in front
-	calls CallSource
+	// openedF: tab id and address -> when the deck first saw that tab there
+	openedF map[string]time.Time
+	calls   CallSource
 
 	awsCLI   func() string   // the AWS CLI's path; "" when it is not installed
 	awsRoles func() []string // the profiles to check
@@ -84,7 +88,7 @@ func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poll
 		run = SystemRun
 	}
 	p := &Poller{cfg: cfg, run: run, front: front, kick: kick, now: time.Now, next: map[string]time.Time{},
-		want: make(chan string, 8), seenF: map[string]time.Time{}, awsCLI: awsCLI, awsRoles: cfg.AWSRoleProfiles,
+		want: make(chan string, 8), seenF: map[string]time.Time{}, openedF: map[string]time.Time{}, awsCLI: awsCLI, awsRoles: cfg.AWSRoleProfiles,
 		busy: map[string]bool{}, again: map[string]bool{}}
 	return p
 }
@@ -94,6 +98,7 @@ func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poll
 type CallSource interface {
 	Call() (Call, bool)      // the call it reports, if any
 	Press(ctl Control) error // press one of the call's controls
+	Connected() bool         // whether it hears from the browser at all, call or not
 }
 
 // SetCalls gives the poller a call source. Call it before Run.

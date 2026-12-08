@@ -166,7 +166,9 @@ func home(in Input) [N]Key {
 		}
 	}
 	// In a call, one row is the call's controls: muting has to be one press from home, not behind a page. Just before
-	// a meeting with a video link, that row's last key (GO TO MEET in the call) is its JOIN key.
+	// a meeting with a video link, that row's last key (GO TO MEET in the call) is its JOIN key. A Meet meeting open
+	// in the browser that the extension does not report puts GO TO MEET there instead (meetTabKey): its tab is open,
+	// so JOIN would open the meeting twice.
 	if r := callRow(in); r >= 0 && callOn(in) {
 		var keys []Key
 		safe.Do("call row", func() { keys = callKeys(in) })
@@ -175,7 +177,9 @@ func home(in Input) [N]Key {
 		}
 	} else if r >= 0 {
 		safe.Do("join key", func() {
-			if j, ok := joinKey(in); ok {
+			if m, ok := meetTabKey(in); ok {
+				k[r*Cols+Cols-1] = m
+			} else if j, ok := joinKey(in); ok {
 				k[r*Cols+Cols-1] = j
 			}
 		})

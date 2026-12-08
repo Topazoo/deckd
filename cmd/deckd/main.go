@@ -268,6 +268,7 @@ func previewCmd(args []string) int {
 	})
 	desk := apps.New(cfg, apps.SystemRun, func() string { return hub.Snapshot().Focus.App }, kick)
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
+	calls.Log = logf
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
@@ -459,6 +460,7 @@ func doctor() int {
 		f, rerr := calendar.Read(b, now, now.Add(24*time.Hour), cfg.CalendarEmail)
 		say(rerr == nil, "calendar", fmt.Sprintf("%d events, %d repeating (%d with rules not read), %d in the next day%s", f.Total, f.Repeat, f.Skipped, len(f.Events), errText(rerr)))
 	}
+	fmt.Printf("     %-16s %s\n", "calls extension", extensionWord(filepath.Join(stateDir(), "deckd.log")))
 	say(render.FontError() == nil, "fonts", errText(render.FontError()))
 	_, err = exec.LookPath("claude")
 	say(err == nil, "claude", errText(err))
@@ -473,6 +475,37 @@ func doctor() int {
 		return 1
 	}
 	return 0
+}
+
+// extensionWord says, from the deck's log, whether the deckd calls browser extension reached the deck since the plugin
+// last started. Meet and Teams in a browser need it for their call keys; without it a Meet tab gets GO TO MEET only.
+func extensionWord(path string) string {
+	b, err := os.ReadFile(path) // #nosec G304 -- the deck's own log, in its state folder
+	if err != nil {
+		return "no deck log yet: start the deck, then look again"
+	}
+	start, ext := "", ""
+	for _, l := range strings.Split(string(b), "\n") {
+		if len(l) < 25 { // "2006-01-02 15:04:05.000 " and a word
+			continue
+		}
+		switch at, msg := l[:19], l[24:]; {
+		case strings.HasPrefix(msg, "start, pid "):
+			start, ext = at, ""
+		case strings.HasPrefix(msg, "calls extension: "):
+			ext = at + " " + strings.TrimPrefix(msg, "calls extension: ")
+		}
+	}
+	setup := "load integrations/browser-extension in your browser (its README); Meet and Teams on the web need it"
+	switch {
+	case ext != "" && strings.HasSuffix(ext, "disconnected"):
+		return "last heard " + ext + "; it connects again when the browser opens"
+	case ext != "":
+		return "connected at " + strings.TrimSuffix(ext, " connected")
+	case start != "":
+		return "not heard from since the deck started at " + start + ": " + setup
+	}
+	return "not heard from in the deck's log: " + setup
 }
 
 // deviceProfiles says which profile the Stream Deck app has set for each device. The app announces deckd's keys only
@@ -594,6 +627,7 @@ func plugin(args []string) int {
 		}
 	})
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
+	calls.Log = logf
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
 	receipts := actions.NewReceipts(layout.ReceiptsPath)

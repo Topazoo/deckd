@@ -24,6 +24,8 @@ type meetPage struct {
 
 func (m *meetPage) Call() (apps.Call, bool) { m.mu.Lock(); defer m.mu.Unlock(); return m.c, true }
 
+func (m *meetPage) Connected() bool { return true }
+
 func (m *meetPage) Press(ctl apps.Control) error {
 	m.mu.Lock()
 	m.pressed++

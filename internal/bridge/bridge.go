@@ -68,8 +68,13 @@ type Bridge struct {
 	now    func() time.Time
 	kick   func()
 
+	// Log, when set, gets one line when the first browser connects and one when the last goes: deckd doctor reads
+	// them from the deck's log to say whether the extension ever reached the deck.
+	Log func(format string, a ...any)
+
 	mu    sync.Mutex
 	conns map[*conn]bool
+	open  int // connections accepted and not yet closed
 }
 
 // New makes a bridge that accepts the extension with the given id; kick runs when the call the deck sees changes.
@@ -116,6 +121,8 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.CloseNow()
+	b.opened(1)
+	defer b.opened(-1)
 	c.SetReadLimit(maxMessage)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -142,6 +149,30 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		b.receive(cn, data)
 	}
+}
+
+// opened counts the open connections. When the first opens or the last closes it logs that and kicks the deck, so a
+// Meet tab's key can say whether the extension is there at all.
+func (b *Bridge) opened(d int) {
+	b.mu.Lock()
+	b.open += d
+	n := b.open
+	b.mu.Unlock()
+	if (d > 0 && n == 1) || (d < 0 && n == 0) {
+		if b.Log != nil {
+			b.Log("calls extension: %s", map[bool]string{true: "connected", false: "disconnected"}[n > 0])
+		}
+		if b.kick != nil {
+			b.kick()
+		}
+	}
+}
+
+// Connected says whether any browser's extension is connected, with or without a call (apps.CallSource).
+func (b *Bridge) Connected() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.open > 0
 }
 
 // ExtensionIDOf is the host part of a chrome-extension:// origin.

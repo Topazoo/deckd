@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/topazoo/deckd/internal/apps"
@@ -272,6 +273,35 @@ func roleWords(role string, drop []string) string {
 func callOn(in Input) bool {
 	c := in.Apps.Call
 	return c.App == "zoom" || ((c.App == "meet" || c.App == "teams") && (c.Joined || c.Err != ""))
+}
+
+// meetTabFor is how long after a tab came to a Meet meeting's address the call row offers it while the extension
+// does not report it: most meetings end within the hour, and a tab left open after its call gives the row back.
+const meetTabFor = time.Hour
+
+// meetTabKey is the call row's last key while a Meet meeting is open in the browser and the deckd calls extension
+// does not report it, so the deck can neither read nor work its controls. Its face says why there is no mute key and
+// its tap brings the tab forward, to mute there. Without it, 3 of Peter's 4 calls in a week showed nothing at all
+// (audit 2026-12-08). Its "call:" ident keeps the deck awake through quiet listening, as a call's keys do.
+func meetTabKey(in Input) (Key, bool) {
+	if in.Apps.Call.App != "" {
+		return Key{}, false
+	}
+	var best apps.Tab
+	for _, t := range in.Apps.Browser.Tabs {
+		if apps.MeetLink.MatchString(t.URL) && !t.Opened.IsZero() && in.Now.Sub(t.Opened) < meetTabFor && t.Opened.After(best.Opened) {
+			best = t
+		}
+	}
+	if best.ID == "" {
+		return Key{}, false
+	}
+	state := "NO DECK EXTENSION" // integrations/browser-extension is not loaded, or cannot reach the deck
+	if in.Apps.Extension {
+		state = "DECK CAN'T READ IT" // the extension is there and says nothing about this tab
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "GO TO MEET", State: state, Lane: face.Stall, Mark: face.MarkOut},
+		Tap: &Action{Kind: "tab", ID: best.Window + "/" + best.ID, Label: "go to the Meet tab"}, Ident: "call:meettab"}, true
 }
 
 // callRow is the home row the call takes over, or -1.

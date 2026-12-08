@@ -157,6 +157,7 @@ type fakeCalls struct {
 
 func (f *fakeCalls) Call() (Call, bool)      { return f.c, f.c.App != "" }
 func (f *fakeCalls) Press(ctl Control) error { f.pressed = append(f.pressed, ctl); return nil }
+func (f *fakeCalls) Connected() bool         { return true }
 
 func TestACallFromTheBrowserExtension(t *testing.T) {
 	f := &fake{rules: []rule{

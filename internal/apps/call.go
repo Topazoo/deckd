@@ -32,7 +32,8 @@ var MeetLink = regexp.MustCompile(`^https://meet\.google\.com/[a-z]{3}-[a-z]{4}-
 func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused bool) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	prev := p.State().Call
+	st := p.State()
+	prev := st.Call
 	var c Call
 	if out, err := p.run(ctx, "/usr/bin/pgrep", "-x", "CptHost"); err == nil && strings.TrimSpace(string(out)) != "" {
 		c = p.readZoom(ctx)
@@ -48,10 +49,11 @@ func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused 
 		}
 	}
 	refused = c.Err == "ALLOW" || c.Err == "ACCESSIBILITY"
+	ext := p.calls != nil && p.calls.Connected()
 	p.mu.Lock()
 	changed = prev.App != c.App || prev.URL != c.URL || prev.Mic != c.Mic || prev.Cam != c.Cam || prev.Hand != c.Hand ||
-		prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave
-	p.st.Call = c
+		prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave || st.Extension != ext
+	p.st.Call, p.st.Extension = c, ext
 	p.mu.Unlock()
 	return changed, refused
 }
