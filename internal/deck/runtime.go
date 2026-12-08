@@ -35,6 +35,7 @@ const (
 	SentMax   = 2 * time.Minute // an apply waits this long for Atlantis to report, then says CHECK PR
 	SayFor    = 5 * time.Second
 	CancelFor = time.Second             // CANCELLED, after a hold let go before it fired
+	QuietFor  = time.Second             // the word of an action that succeeded without one (quietWord)
 	AsideFor  = 1500 * time.Millisecond // SET ASIDE, where the chat was, after the finger lifts
 )
 
@@ -112,6 +113,19 @@ func busyWord(a *layout.Action) string {
 		return "SENDING"
 	}
 	return "RUNNING"
+}
+
+// quietWord is what a key says for a second after its action succeeded without a word of its own: a tap that
+// brought a window forward left the key as it was (33 of 40 actions in a day), and a press that seemed to do nothing
+// was pressed again (audit 2026-12-08). An action kind an extension adds says DONE.
+func quietWord(kind string) string {
+	switch kind {
+	case "raise", "tab", "app", "callfront":
+		return "IN FRONT"
+	case "url", "file", "slack", "settings":
+		return "OPENED"
+	}
+	return "DONE"
 }
 
 // doneAtOnce is the word of a hold that is done the moment it fires (deck memory only): shown as done, not as
@@ -817,11 +831,11 @@ func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome) {
 			word, why = head, w
 		}
 	}
-	if word == "" {
-		delete(r.flashes, key.Ident)
-		return
+	until := now.Add(FlashFor)
+	if word == "" { // a success with no word of its own (out.OK: a failure says FAILED above)
+		word, until = quietWord(a.Kind), now.Add(QuietFor)
 	}
-	r.flashes[key.Ident] = flash{word: word, why: why, ok: out.OK, until: now.Add(FlashFor)}
+	r.flashes[key.Ident] = flash{word: word, why: why, ok: out.OK, until: until}
 }
 
 // sayOf is words shown on a key for a moment, as a flat key breaks them (up to three lines).

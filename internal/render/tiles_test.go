@@ -119,7 +119,10 @@ func mockScreens() map[string][15]face.Key {
 			{Kind: face.Flat, Name: "CANCELLED", Lane: face.Quiet},
 			{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD TO", "MERGE"}, State: "1 SECOND", Lane: face.Turn, HoldFill: 0.01},
 			{Kind: face.Flat, Name: "ON HOME", State: "PAGE CLOSED", Lane: face.Quiet},
-			x, x, x, x,
+			{Kind: face.Chat, Name: "billing-api", State: "YOUR TURN", Lane: face.Turn, Flash: "IN FRONT", FlashOK: true},
+			{Kind: face.Tile, Icon: "book-open-text", Name: "API DOCS", Mark: face.MarkOut, Lane: face.Quiet, Flash: "OPENED", FlashOK: true},
+			{Kind: face.Tile, Icon: "terminal", Name: "MY SCRIPT", Lane: face.Quiet, Flash: "DONE", FlashOK: true},
+			x,
 		},
 	}
 }

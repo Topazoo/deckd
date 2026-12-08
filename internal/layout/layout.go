@@ -74,7 +74,7 @@ type Action struct {
 // Outcome is what an action reports back to its key.
 type Outcome struct {
 	OK      bool
-	Word    string // DONE, NO TAB, COPIED...; empty for a quiet success
+	Word    string // DONE, NO TAB, COPIED...; empty: the deck says IN FRONT, OPENED or DONE for a second
 	Pending bool   // SENT: the result is read back later (gates)
 	Lines   []string
 }

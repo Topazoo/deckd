@@ -47,7 +47,7 @@ type Handler struct {
 // Result is what a handler did: the word for the key and the details for the receipt.
 type Result struct {
 	OK      bool
-	Word    string   // shown on the key; empty for a quiet success
+	Word    string   // shown on the key; empty: the deck says IN FRONT, OPENED or DONE for a second
 	Pending bool     // the outcome is read back later (an Atlantis apply)
 	Lines   []string // words shown on the key for a moment
 	Cmd     []string // the command as run, for the receipt
