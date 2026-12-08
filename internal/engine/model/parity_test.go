@@ -191,9 +191,12 @@ func TestParityWithTheJavaScriptEngine(t *testing.T) {
 	bad := map[string]int{}
 	// Fields the light policy (2026-12-08) reads differently from the JavaScript engine on purpose: every prompt sets
 	// the origin, isMeta ones included (turn, lastOrigin); a bang or local slash command answers a finished turn
-	// (offers, recap); real output ends a usage limit (limit); and the view follows the policy (view). Their
-	// agreement is logged, not required.
-	policy := map[string]bool{"turn": true, "lastOrigin": true, "offers": true, "recap": true, "limit": true, "limit.resetsAt": true, "view": true}
+	// (offers, recap); real output ends a usage limit (limit); and the view follows the policy (view). Links come
+	// only from what a chat said, ran, published or opened (audit 2026-12-08): not from a file's contents being
+	// written, an artifact listing, or a site link a script's output cut short, so those links, their titles and the
+	// tickets a listing named are left out (links, titles, jira). Their agreement is logged, not required.
+	policy := map[string]bool{"turn": true, "lastOrigin": true, "offers": true, "recap": true, "limit": true, "limit.resetsAt": true, "view": true,
+		"links": true, "titles": true, "jira": true}
 	for _, c := range cases {
 		f, err := os.Open(c.Path)
 		if err != nil {

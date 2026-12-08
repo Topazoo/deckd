@@ -106,7 +106,13 @@ func linksOf(in Input, kind string) []linkSeen {
 				continue
 			}
 			seen[l.URL] = true
-			out = append(out, linkSeen{name: linkName(l), url: l.URL, at: l.At})
+			name := linkName(l)
+			if from := "FROM " + strings.NewReplacer("-", " ", "_", " ").Replace(DisplayName(s)); l.Kind == "artifact" && l.Title == "" && render.LinkNameFits(from) {
+				// 74 of 79 artifact links in a week had no title and drew an age alone (audit 2026-12-08): name the
+				// chat it came from, where its title is.
+				name = from
+			}
+			out = append(out, linkSeen{name: name, url: l.URL, at: l.At})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].at.After(out[j].at) })

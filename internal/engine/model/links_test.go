@@ -14,7 +14,7 @@ func TestLinkHostsAndTicketsComeFromTheSettings(t *testing.T) {
 		"see https://other.example.org/page and https://claude.ai/artifact/abc-123 for ABC-1234 (also UTF-8)."
 
 	s := New("t1")
-	s.harvest(text, at)
+	s.harvest(text, at, fromChat)
 	if len(s.Jira) != 0 {
 		t.Errorf("no ticket projects set, found %v", s.Jira)
 	}
@@ -25,7 +25,7 @@ func TestLinkHostsAndTicketsComeFromTheSettings(t *testing.T) {
 	SetLinkHosts([]string{"Sites.Example.com"}, []string{"docs.example.com"})
 	SetJiraKeys([]string{"ABC", "bad key", "utf"})
 	s = New("t2")
-	s.harvest(text, at)
+	s.harvest(text, at, fromChat)
 	want := map[string]string{
 		"https://sites.example.com/plans/q4.html":         "site",
 		"https://docs.example.com/reference/cards#errors": "docs",

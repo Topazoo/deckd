@@ -177,6 +177,9 @@ func linkName(l live.LinkSnap) string {
 	if l.Title != "" {
 		return l.Title
 	}
+	if l.Kind == "artifact" { // its address is only an id, which no key can show
+		return "artifact"
+	}
 	u, err := url.Parse(l.URL)
 	if err == nil {
 		segs := strings.Split(strings.Trim(u.Path, "/"), "/")

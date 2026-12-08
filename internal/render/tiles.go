@@ -279,6 +279,12 @@ func (d *drawer) tile(k face.Key) {
 	d.mark(k.Mark, wordCol)
 }
 
+// LinkNameFits reports whether a button with no icon and a state line (a link a chat touched) shows name whole.
+func LinkNameFits(name string) bool {
+	_, _, ok := fitLines(upperWords(name), nil, 30, []float64{27, 24, 21}, fontLabel, wordsW)
+	return ok
+}
+
 // wordsTile is a button with no icon (a docs page, a site): its words set as large as they fit and centred, on up to
 // three lines, a little higher when a state line sits under them (then at most two lines, clear of the corner mark).
 func (d *drawer) wordsTile(words, given []string, state string, hasState bool, wordCol, stateCol color.NRGBA) {

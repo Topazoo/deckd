@@ -315,7 +315,37 @@ func linkKind(url string) string {
 	return "link"
 }
 
-func (s *Session) harvest(text string, at time.Time) {
+// from is where a text harvest reads came from.
+type from int
+
+const (
+	fromChat   from = iota // the chat's own words, and the inputs of its tool calls
+	fromOutput             // a command's output: a site link cut short by the script is left out (siteStub)
+	fromFile               // a file's contents being written: no links, as test code makes them up
+)
+
+// fileTools write a file's contents from their input.
+var fileTools = map[string]bool{"Write": true, "Edit": true, "MultiEdit": true, "NotebookEdit": true}
+
+// opensArtifact reports whether an artifacts tool's result names an artifact the chat made or opened. A listing names
+// every artifact there is: one added 62 keys to ARTIFACTS (audit 2026-12-08).
+func opensArtifact(tool string) bool {
+	switch strings.TrimPrefix(tool, "mcp__claude-artifacts__") {
+	case "publish_version", "publish_files", "edit_version", "create_from_type", "read_artifact", "get_artifact", "read_shared_artifact":
+		return true
+	}
+	return false
+}
+
+// siteStub reports whether a site link in a command's output looks cut short by a script's clipped text or fixed-width
+// columns: its last part has no file extension and no closing slash. Such stubs open a missing page; on a week of
+// chats the rule left out 11 of 14 dead links and none of 49 live ones (audit 2026-12-08). A folder a script prints
+// without its slash is left out too; the chat's own words still list it.
+func siteStub(u string) bool {
+	return !strings.HasSuffix(u, "/") && !strings.Contains(u[strings.LastIndex(u, "/")+1:], ".")
+}
+
+func (s *Session) harvest(text string, at time.Time, src from) {
 	if text == "" {
 		return
 	}
@@ -332,7 +362,13 @@ func (s *Session) harvest(text string, at time.Time) {
 	}
 	add := func(m string) {
 		u := urlTail.ReplaceAllString(m, "")
+		if src == fromOutput && linkKind(u) == "site" && siteStub(u) {
+			return
+		}
 		s.Links[u] = Link{URL: u, Kind: linkKind(u), At: at}
+	}
+	if src == fromFile {
+		add = func(string) {}
 	}
 	for _, m := range urlRx.FindAllString(text, -1) {
 		add(m)
@@ -471,7 +507,11 @@ func (s *Session) assistant(e *record, m *message, at time.Time) {
 			}
 		}
 		inputText := string(b.Input)
-		s.harvest(inputText, at)
+		if fileTools[b.Name] {
+			s.harvest(inputText, at, fromFile)
+		} else {
+			s.harvest(inputText, at, fromChat)
+		}
 		if mm := invRx.FindStringSubmatch(inputText); mm != nil {
 			s.CaseSlug = mm[1]
 		}
@@ -509,7 +549,7 @@ func (s *Session) assistant(e *record, m *message, at time.Time) {
 			t = t[len(t)-maxLastText:]
 		}
 		s.LastText, s.LastTextAt, s.Error = t, at, nil
-		s.harvest(t, at)
+		s.harvest(t, at, fromChat)
 	}
 	if m.StopReason == "end_turn" {
 		s.endTurn(at, "done")
@@ -541,11 +581,14 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 			if rt == "" {
 				rt = textOf(b.Content)
 			}
-			if ok && (p.name == "Bash" || strings.HasPrefix(p.name, "mcp__claude-artifacts")) {
-				s.harvest(rt, at)
+			switch {
+			case ok && p.name == "Bash":
+				s.harvest(rt, at, fromOutput)
+			case ok && opensArtifact(p.name):
+				s.harvest(rt, at, fromChat)
 			}
 			// An artifact's title: from the publish call's own input, else from the result next to its URL.
-			if ok && strings.HasPrefix(p.name, "mcp__claude-artifacts") && rt != "" {
+			if ok && opensArtifact(p.name) && rt != "" {
 				url := artURL.FindString(rt)
 				title := firstOf(str(p.input, "title"), str(p.input, "artifact_title"))
 				if title == "" {
