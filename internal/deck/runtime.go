@@ -231,6 +231,11 @@ func (r *Runtime) checkIdle() {
 	r.mu.Lock()
 	now := r.cfg.Now()
 	r.idleAt = now.Add(-idle)
+	if r.locked && !locked {
+		// The lock lifted: he is back. Away is sticky (a frame keeps it), so it is cleared here and the faces come
+		// back without a press; it used to wait for a press that only woke the deck (audit 2026-12-08).
+		r.away = false
+	}
 	r.locked = locked
 	r.mu.Unlock()
 	r.Kick()
@@ -328,6 +333,14 @@ func (r *Runtime) Handle(ev Event) {
 
 func (r *Runtime) keyDown(ctx string) {
 	r.mu.Lock()
+	wake := r.away || r.awayNow(r.cfg.Now())
+	r.mu.Unlock()
+	if wake {
+		// Read the lock now, not at the next 5-second read: a stale lock sent the deck away again after each press,
+		// so every press in the first seconds after unlocking did nothing (audit 2026-12-08).
+		r.checkIdle()
+	}
+	r.mu.Lock()
 	defer r.Kick()
 	defer r.mu.Unlock()
 	i, ok := r.ctxAt[ctx]
@@ -336,8 +349,8 @@ func (r *Runtime) keyDown(ctx string) {
 	}
 	now := r.cfg.Now()
 	p := &press{at: now, key: r.keys[i]}
-	if r.away || r.awayNow(now) {
-		p.wake = true // the first press after away only wakes
+	if wake {
+		p.wake = true // the first press after away only wakes: its key showed no words
 		r.away = false
 	} else if now.Sub(r.identAt[i]) < layout.TapGuard {
 		// BACK sits where home's first chat sits, so one press too many coming back would open a chat. A key
