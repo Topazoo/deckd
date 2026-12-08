@@ -75,7 +75,7 @@ APPLIED.
 | `internal/engine/live` | the hub: watches Claude Code's sessions and the other event sources, keeps the snapshot |
 | `internal/engine/model` | one session's state, built line by line from its transcript |
 | `internal/engine/ask` | what a session needs from you, as a verb and a short object |
-| `internal/engine/github` | the pull requests the sessions mention, in one batched GraphQL call through `gh` |
+| `internal/engine/github` | the pull requests the sessions mention, through `gh`, 15 to a GraphQL query: a PR a chat just named at once, offered gates' PRs every 15 s, the rest each minute (merged ones are read once) |
 | `internal/engine/gates` | merging a PR and posting an Atlantis apply, with their checks and read-back |
 | `internal/apps` | the desktop apps: browser tabs, Zoom, Meet and Teams calls, Slack's badge, AWS roles, the Mac's mic |
 | `internal/bridge` | deckd's end of the calls browser extension for Meet and Teams on the web |

@@ -105,6 +105,7 @@ func setup(logf func(string, ...any)) *config.Config {
 	gates.TrustedAuthors = cfg.TrustedAuthors
 	github.Bot = cfg.ReviewBot
 	github.AtlantisUser = cfg.AtlantisUser
+	github.AtlantisOn = cfg.ToolOn("atlantis")
 	layout.SetRepoWords(cfg.RepoDrop, cfg.RepoShort)
 	model.SetLinkHosts(cfg.LinkHosts())
 	model.SetJiraKeys(cfg.JiraKeys)

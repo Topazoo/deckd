@@ -7,10 +7,12 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -28,8 +30,14 @@ var Bot = ""
 // from the settings); empty: only a GitHub App whose login names Atlantis is read as Atlantis (isAtlantis).
 var AtlantisUser = ""
 
-// MaxPerCall bounds one GraphQL call.
-const MaxPerCall = 60
+// AtlantisOn is whether the deck reads Atlantis's comments: its plan links and the locks that stopped a plan (the
+// atlantis tool, config.ToolOn). Atlantis's statuses are read either way, so a plan that would change something keeps
+// its PR from merging before the apply. Not every developer uses Atlantis (note 63).
+var AtlantisOn = false
+
+// PerCall is the most PRs one GraphQL query asks for. GitHub ends a request that runs past 10 s: 53 or 60 real PRs in
+// one query got HTTP 502 in 5 of 11 tries, while the same PRs 15 at a time answered 8 of 8 (audit 2026-12-08).
+const PerCall = 15
 
 // PR is one pull request as the deck uses it.
 type PR struct {
@@ -82,8 +90,20 @@ const frag = `fragment P on PullRequest { number title url state isDraft mergeab
     ... on CheckRun { name conclusion status startedAt } ... on StatusContext { context state description } } } } } } }
   recent: commits(last: 10) { nodes { commit { committedDate messageHeadline parents { totalCount }
     signature { isValid signer { login } } } } }
-  reviews(last: 20) { nodes { author { login } state submittedAt } }
-  comments(last: 20) { nodes { author { login __typename } createdAt body url } } }`
+  reviews(last: 20) { nodes { author { login } state submittedAt } }%s }`
+
+// comments is the part of frag that asks for comments, with their bodies: most of an answer's bytes (1.4 to 1.8 MB of
+// a 60-PR one, audit 2026-12-08), read only for the Review Bot's verdict and Atlantis's plans.
+const comments = `
+  comments(last: 20) { nodes { author { login __typename } createdAt body url } }`
+
+// fragment is frag with comments only when something reads them.
+func fragment() string {
+	if Bot != "" || AtlantisOn {
+		return fmt.Sprintf(frag, comments)
+	}
+	return fmt.Sprintf(frag, "")
+}
 
 var safeName = regexp.MustCompile(`^[\w.-]+$`)
 
@@ -104,13 +124,14 @@ func SplitKey(k string) (owner, name string, n int, ok bool) {
 	return owner, name, n, true
 }
 
-// Query builds the GraphQL query for keys (deduplicated, at most MaxPerCall) and returns the keys it covers in order.
+// Query builds the GraphQL query for keys (deduplicated, the first PerCall of them) and returns the keys it covers in
+// order.
 func Query(keys []string) (string, []string) {
 	seen := map[string]bool{}
 	var uniq []string
 	var parts []string
 	for _, k := range keys {
-		if seen[k] || len(uniq) >= MaxPerCall {
+		if seen[k] || len(uniq) >= PerCall {
 			continue
 		}
 		owner, name, n, ok := SplitKey(k)
@@ -124,7 +145,27 @@ func Query(keys []string) (string, []string) {
 	if len(uniq) == 0 {
 		return "", nil
 	}
-	return "query { " + strings.Join(parts, "\n") + " }\n" + frag, uniq
+	return "query { " + strings.Join(parts, "\n") + " }\n" + fragment(), uniq
+}
+
+// batches splits keys into the queries Fetch sends: valid keys, each once, PerCall to a query.
+func batches(keys []string) [][]string {
+	seen := map[string]bool{}
+	var out [][]string
+	var cur []string
+	for _, k := range keys {
+		if _, _, _, ok := SplitKey(k); !ok || seen[k] {
+			continue
+		}
+		seen[k] = true
+		if cur = append(cur, k); len(cur) == PerCall {
+			out, cur = append(out, cur), nil
+		}
+	}
+	if len(cur) > 0 {
+		out = append(out, cur)
+	}
+	return out
 }
 
 // Runner runs a command and returns its standard output; tests replace it.
@@ -147,8 +188,31 @@ func Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// Fetch reads the PRs named by keys. PRs GitHub does not return (deleted, no access) are absent from the map.
+// Fetch reads the PRs named by keys, PerCall to a query, one query after another. PRs GitHub does not return
+// (deleted, no access) are absent from the map. A query that fails loses only its own PRs: the others come back with
+// an error that says how many queries failed.
 func Fetch(ctx context.Context, run Runner, keys []string, now time.Time) (map[string]PR, error) {
+	res := map[string]PR{}
+	all := batches(keys)
+	failed := 0
+	var first error
+	for _, b := range all {
+		prs, err := fetch(ctx, run, b, now)
+		if err != nil {
+			failed++
+			first = cmp.Or(first, err)
+			continue
+		}
+		maps.Copy(res, prs)
+	}
+	if failed > 0 {
+		return res, fmt.Errorf("%d of %d GitHub reads failed: %w", failed, len(all), first)
+	}
+	return res, nil
+}
+
+// fetch reads one batch of at most PerCall PRs.
+func fetch(ctx context.Context, run Runner, keys []string, now time.Time) (map[string]PR, error) {
 	q, uniq := Query(keys)
 	if q == "" {
 		return map[string]PR{}, nil
@@ -397,7 +461,7 @@ func Summarize(key string, pr *rawPR, now time.Time) PR {
 	}
 	var acom []atlantisComment
 	for _, c := range pr.Comments.Nodes {
-		if c.Author != nil && isAtlantis(c.Author.Login, c.Author.Typename) {
+		if AtlantisOn && c.Author != nil && isAtlantis(c.Author.Login, c.Author.Typename) {
 			acom = append(acom, atlantisComment{At: ts(c.CreatedAt), Body: c.Body, URL: c.URL})
 		}
 	}

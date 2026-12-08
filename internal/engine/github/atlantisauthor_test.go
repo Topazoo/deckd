@@ -27,7 +27,8 @@ func rawWithComment(t *testing.T, login, typename, body string) *rawPR {
 // comment on a PR; its "Ran Plan" would become the plan key's link, and "plans discarded" would stop the apply
 // (audit 2026-12-08, note 11).
 func TestOnlyAtlantisItselfIsReadAsAtlantis(t *testing.T) {
-	t.Cleanup(func() { AtlantisUser = "" })
+	AtlantisOn = true
+	t.Cleanup(func() { AtlantisUser, AtlantisOn = "", false })
 	plan := "Ran Plan for dir: `infra/app` workspace: `default`"
 	for _, c := range []struct {
 		name, login, typename, user, body string

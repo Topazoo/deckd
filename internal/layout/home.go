@@ -343,6 +343,10 @@ func plansKey(in Input) Key {
 // own words (HAS CONFLICTS, CHECKS FAIL), so every PR the red count names sits right after the ready ones there; a
 // draft is shown as DRAFT, so a draft's failing checks are not counted.
 func prsKey(in Input) Key {
+	// No GitHub read has worked since the deck started: a 0 would read as nothing to merge (audit 2026-12-08).
+	if src := in.Snap.Sources["github"]; src.At.IsZero() && src.Error != "" {
+		return Key{Ident: "prs", Face: face.Key{Kind: face.Tile, Icon: "git-pull-request", Name: "PRS", State: "NO GITHUB DATA", Lane: face.Quiet}}
+	}
 	prs := myPRs(in)
 	ready, failing := 0, 0
 	for _, p := range prs {
