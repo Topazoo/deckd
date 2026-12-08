@@ -32,7 +32,8 @@ const (
 	Frame     = 100 * time.Millisecond // at most 10 frames a second
 	AwayAfter = 10 * time.Minute       // without keyboard, mouse or a deck press
 	FlashFor  = 3 * time.Second
-	SentMax   = 2 * time.Minute // an apply waits this long for Atlantis to report, then says CHECK PR
+	SentMax   = 2 * time.Minute  // an apply waits this long for Atlantis to report, then says CHECK PR
+	ApplyMax  = 10 * time.Minute // ...or this long while Atlantis says the apply is in progress
 	SayFor    = 5 * time.Second
 	CancelFor = time.Second             // CANCELLED, after a hold let go before it fired
 	QuietFor  = time.Second             // the word of an action that succeeded without one (quietWord)
@@ -880,6 +881,12 @@ func (r *Runtime) settlePending(snap live.Snapshot, now time.Time) {
 					delete(r.pend, id)
 					delete(r.inflight, id)
 					continue
+				case "applying":
+					// Atlantis is at it: an apply that takes over SentMax flashed CHECK PR although it worked (3 of
+					// 73 took 129 to 141 s, audit 2026-12-08). It waits up to ApplyMax.
+					if now.Sub(p.since) < ApplyMax {
+						continue
+					}
 				}
 			}
 		}

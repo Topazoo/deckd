@@ -544,7 +544,8 @@ func plansOf(in Input) []plan {
 	var out []plan
 	for _, s := range in.Snap.Sessions {
 		for _, g := range s.Gates {
-			if g.Gate.Kind != gates.Apply || moot(g) || seen[g.Gate.Cmd] {
+			// An applied plan is not one to apply, though its PR is open (the chat's key drops it too: live.moot).
+			if g.Gate.Kind != gates.Apply || moot(g) || g.Check.Refusal == "APPLIED" || seen[g.Gate.Cmd] {
 				continue
 			}
 			seen[g.Gate.Cmd] = true

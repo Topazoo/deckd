@@ -302,12 +302,13 @@ func runOne(ctx context.Context, g Gate, seen Seen, fetch Fetcher, exec Exec, dr
 }
 
 // ApplyResult reads an apply back from what Atlantis says about the PR's head: "applied" once every project the apply
-// names reports applied, "failed" when one reports its apply failed, "" while nothing has settled.
+// names reports applied, "failed" when one reports its apply failed, "applying" while Atlantis says one is in
+// progress, "" while nothing has been said.
 func ApplyResult(g Gate, pr *github.PR) string {
 	if g.Kind != Apply || pr == nil || pr.Atlantis == nil {
 		return ""
 	}
-	hit, applied := 0, 0
+	hit, applied, applying := 0, 0, false
 	for _, p := range pr.Atlantis.Projects {
 		if (g.Project != "" && p.Dir != g.Project) || (g.Dir != "" && p.Dir != g.Dir) || (g.Workspace != "" && p.Workspace != g.Workspace) {
 			continue
@@ -318,10 +319,15 @@ func ApplyResult(g Gate, pr *github.PR) string {
 			return "failed"
 		case "applied":
 			applied++
+		case "applying":
+			applying = true
 		}
 	}
-	if hit > 0 && applied == hit {
+	switch {
+	case hit > 0 && applied == hit:
 		return "applied"
+	case applying: // Atlantis says the apply is in progress: not settled, but not silent either
+		return "applying"
 	}
 	return ""
 }
