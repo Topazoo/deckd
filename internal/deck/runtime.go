@@ -34,6 +34,8 @@ const (
 	FlashFor  = 3 * time.Second
 	SentMax   = 2 * time.Minute // an apply waits this long for Atlantis to report, then says CHECK PR
 	SayFor    = 5 * time.Second
+	CancelFor = time.Second             // CANCELLED, after a hold let go before it fired
+	AsideFor  = 1500 * time.Millisecond // SET ASIDE, where the chat was, after the finger lifts
 )
 
 // Outcome is what an action did (layout.Outcome, kept here under its old name).
@@ -110,6 +112,15 @@ func busyWord(a *layout.Action) string {
 		return "SENDING"
 	}
 	return "RUNNING"
+}
+
+// doneAtOnce is the word of a hold that is done the moment it fires (deck memory only): shown as done, not as
+// under way with a turning ring, which read RUNNING on a chat that had already left home (audit 2026-12-08).
+func doneAtOnce(a *layout.Action) string {
+	if a != nil && a.Kind == "later" {
+		return "SET ASIDE"
+	}
+	return ""
 }
 
 // showsRunning is an action whose key shows a turning ring and its busy word while it runs: a hold, or a call press,
@@ -397,11 +408,19 @@ func (r *Runtime) keyUp(ctx string) {
 	r.lastPress = now
 	var tap *layout.Action
 	switch {
+	case p != nil && p.fired && doneAtOnce(p.key.Hold) != "":
+		// the key it was on has left (a chat set aside leaves home): its word stays a moment where it was
+		f := p.key.Face
+		f.Flash, f.FlashOK = doneAtOnce(p.key.Hold), true
+		r.says[i] = sayFace{f: f, until: now.Add(AsideFor)}
 	case p == nil || p.wake || p.fired || p.stale:
 	case p.key.Ident != "" && r.inflight[p.key.Ident]:
 		// its action is running: the press showed that and does nothing
 	case p.key.Hold != nil && now.Sub(p.at) >= TapMax:
-		// a hold let go early: cancelled, nothing happens
+		// a hold let go early: cancelled, nothing happens, and the key says so (silence read as a dead key)
+		if p.armed {
+			r.says[i] = sayFace{f: sayOf([]string{"CANCELLED"}), until: now.Add(CancelFor)}
+		}
 	default:
 		tap = p.key.Tap
 	}
@@ -572,14 +591,18 @@ func (r *Runtime) faceOf(i int, now time.Time) face.Key {
 		k = p.key
 		f := k.Face
 		switch {
+		case p.fired && doneAtOnce(p.key.Hold) != "":
+			f.Flash, f.FlashOK = doneAtOnce(p.key.Hold), true
 		case p.fired:
 			f.Flash, f.FlashBusy = busyWord(p.key.Hold), true
 		case p.stop != "" && r.inflight[p.key.Ident]:
 			f.Flash, f.FlashBusy = p.stop, true
 		case p.stop != "":
 			f.Flash, f.FlashOK = p.stop, false
-		case p.armed:
-			f.HoldFill = min(1, float64(now.Sub(p.at))/float64(time.Duration(p.key.HoldMs)*time.Millisecond))
+		case p.armed && now.Sub(p.at) >= TapMax:
+			// Nothing of the hold shows during a tap: KEEP HOLDING flashed on every tap (audit 2026-12-08). Past a
+			// tap the bar starts empty and fills by the moment the hold fires.
+			f.HoldFill = holdShare(now.Sub(p.at), time.Duration(p.key.HoldMs)*time.Millisecond)
 		}
 		return f
 	}
@@ -595,6 +618,14 @@ func (r *Runtime) faceOf(i int, now time.Time) face.Key {
 		}
 	}
 	return f
+}
+
+// holdShare is how full the hold's bar is after held of a hold of need: empty at TapMax, full when it fires.
+func holdShare(held, need time.Duration) float64 {
+	if need <= TapMax {
+		return min(1, float64(held)/float64(need))
+	}
+	return min(1, max(0.01, float64(held-TapMax)/float64(need-TapMax)))
 }
 
 func hash(f face.Key) string {

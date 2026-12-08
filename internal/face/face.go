@@ -111,6 +111,7 @@ type Key struct {
 
 	// Overlays drawn on top of any kind.
 	HoldFill  float64 // 0..1 while the key is held: fills from the bottom with "HOLD"
+	HoldWord  string  // what the hold does, drawn above KEEP HOLDING on a key whose words do not say it (SET ASIDE)
 	Flash     string  // a word shown briefly after a press (SENT, MERGED, FAILED)
 	FlashOK   bool
 	FlashBusy bool // the action is under way (MERGING): drawn with a turning ring, neither done nor failed

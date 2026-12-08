@@ -308,10 +308,16 @@ func (d *drawer) wordsTile(words, given []string, state string, hasState bool, w
 // and LET GO = CANCEL. A bar, not a darker band rising behind the words: the band's hard edge looked like a
 // drawing fault until the reader read the caption.
 func (d *drawer) holdFrame(k face.Key, iconCol, wordCol color.NRGBA) {
-	if k.Icon != "" && !d.c.icon(k.Icon, 54, 8, 36, iconCol) {
-		d.overflow("icon", k.Icon, 0, 0)
+	if w := strings.ToUpper(strings.TrimSpace(k.HoldWord)); w != "" {
+		// what the hold does, on a key whose own words do not say it: one sentence, KEEP HOLDING TO SET ASIDE
+		d.center("KEEP HOLDING", 40, 23, wordCol, fontLabel, wordsW, "words")
+		d.center("TO "+w, 72, 23, wordCol, fontLabel, wordsW, "hold word")
+	} else {
+		if k.Icon != "" && !d.c.icon(k.Icon, 54, 8, 36, iconCol) {
+			d.overflow("icon", k.Icon, 0, 0)
+		}
+		d.center("KEEP HOLDING", 72, 23, wordCol, fontLabel, wordsW, "words")
 	}
-	d.center("KEEP HOLDING", 72, 23, wordCol, fontLabel, wordsW, "words")
 	var track path
 	track.roundRect(14, 84, 116, 14, 7, 7, false)
 	d.c.fill(&track, holdTrack)
@@ -378,6 +384,10 @@ func chatLines(name string) (lines []string, size float64, dropped bool) {
 func (d *drawer) chat(k face.Key) {
 	t := toneOf(k.Lane)
 	iconCol, wordCol, stateCol := d.background(t, false)
+	if k.HoldFill > 0 { // a held chat answers as a held tile does (it drew nothing: audit 2026-12-08)
+		d.holdFrame(k, iconCol, wordCol)
+		return
+	}
 	bubble := "chat-circle"
 	switch k.Lane {
 	case face.Turn, face.Decide:
@@ -831,6 +841,9 @@ func threeLines(words []string, sz float64) []string {
 // black) or not done (a red key with the reason). The key's own name goes under the word.
 func (d *drawer) tileFlash(k face.Key) {
 	name := strings.ToUpper(strings.TrimSpace(firstNonEmptyStr(k.Subject, k.Name)))
+	if k.Kind == face.Chat && k.Subject == "" { // the chat's name as its key showed it (chatLines)
+		name = strings.NewReplacer("-", " ", "_", " ").Replace(name)
+	}
 	if name == "" && len(k.Lines) > 0 {
 		name = strings.ToUpper(strings.Join(k.Lines, " "))
 	}

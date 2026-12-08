@@ -848,6 +848,9 @@ func TestAWaitingChatKeyHoldsToSetItAside(t *testing.T) {
 			if k.Hold == nil || k.Hold.Kind != "later" || k.Hold.Session != "aa01" || k.HoldMs != int(DoHold.Milliseconds()) {
 				t.Fatalf("waiting chat: hold %+v %d", k.Hold, k.HoldMs)
 			}
+			if k.Face.HoldWord != "SET ASIDE" { // its face does not say what the hold does: the hold face must
+				t.Fatalf("waiting chat: hold word %q, want SET ASIDE", k.Face.HoldWord)
+			}
 		case "chat:aa02":
 			if k.Hold != nil {
 				t.Fatalf("working chat has a hold: %+v", k.Hold)
