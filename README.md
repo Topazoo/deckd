@@ -97,7 +97,9 @@ deckd runs inside the Stream Deck app, so macOS asks on the app's behalf:
 
 Meet and Teams run inside a browser tab, where AppleScript cannot see their buttons. The small extension in
 `integrations/browser-extension` reads and presses them and talks to deckd on 127.0.0.1 only; load it unpacked from
-`dia://extensions` or `chrome://extensions` (see its README).
+`dia://extensions` or `chrome://extensions` (see its README). Until it reports, a Meet meeting open in the browser
+gets one key, GO TO MEET (NO DECK EXTENSION), which brings its tab forward so you can mute there, and
+`bin/deckd doctor` says whether the extension has reached the deck since it started.
 
 ## Integrations
 

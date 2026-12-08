@@ -29,19 +29,22 @@ type View struct {
 // Busy reports whether a live status from Claude Code's session registry means the session is working.
 func Busy(status string) bool { return status == "busy" || status == "shell" }
 
-// FinalAsks reports whether the last reply asks you something, by the deck's ask rules (package ask) on its last
-// paragraph.
+// FinalAsks reports whether the last reply asks you something, by the deck's ask rules (package ask): its last
+// paragraph, or a direct question in one of the two paragraphs above it (ask.AskAtEnd).
 func (s *Session) FinalAsks() bool { return ask.AskAtEnd(s.LastText) != nil }
 
 // View combines Claude Code's live status (busy, idle, shell, waiting; "" when unknown) with the transcript state.
 //
 // The light policy: a session asks for you (lanes decide, stall and turn) only for an exact wait (a permission
-// prompt, a question, a plan), an offered command, a usage limit, the end of a turn you started, or the end of a turn
-// someone else started (a peer, a task report, a /loop fire, auto-continue) whose last reply asks you something.
-// Any other finished turn shows UPDATED in the quiet lane. A bang or a local slash command you run after a turn
-// ends answers it. A usage limit holds through task reports and /loop fires that run into it again, and ends with
-// Claude's next real output or your prompt; past its reset time it shows RESUME until then. The deck holds the turn
-// lane back for a few seconds after a turn ends (live.Config.TurnDebounce); View does not.
+// prompt, a question, a plan), an offered command, a usage limit, an API error, the end of a turn you started, or the
+// end of a turn someone else started (a peer, a task report, a /loop fire, auto-continue) whose last reply asks you
+// something. A question stays open through later turns you did not start, until your prompt, a bang or a local slash
+// command (Session.Asked). Any other finished turn shows UPDATED in the quiet lane. A bang or a local slash command
+// you run after a turn ends answers it. An API error shows for any turn, API ERROR or LOG IN for an expired sign-in,
+// until Claude's next real output, your prompt or anything you run after it. A usage limit holds through task reports
+// and /loop fires that run into it again, and ends with Claude's next real output or your prompt; past its reset time
+// it shows RESUME until then. The deck holds the turn lane back for a few seconds after a turn ends
+// (live.Config.TurnDebounce); View does not.
 func (s *Session) View(status string, now time.Time) View {
 	busy := Busy(status)
 	v := View{Since: s.EndedAt, Background: busy && s.Turn == nil}
