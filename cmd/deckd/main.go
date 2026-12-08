@@ -155,7 +155,7 @@ func snap(args []string) int {
 		v := s.Sources[k]
 		fmt.Printf("source %-12s ok=%-5v stale=%-5v %s\n", k, v.OK, v.Stale, v.Error)
 	}
-	fmt.Printf("focus %s %s; signing %d; sso expires %s; prs %d\n", s.Focus.App, s.Focus.Tty, len(s.Signing), s.SSO.Local().Format("15:04"), len(s.PRs))
+	fmt.Printf("focus %s %s; signing %d; sso token ends %s; prs %d\n", s.Focus.App, s.Focus.Tty, len(s.Signing), s.SSO.Local().Format("15:04"), len(s.PRs))
 	for _, x := range s.Sessions {
 		ask := ""
 		if x.Ask != nil {

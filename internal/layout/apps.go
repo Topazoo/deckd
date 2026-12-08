@@ -218,7 +218,9 @@ func awsPage(in Input) (string, string, []Key) {
 	}
 	state := ""
 	if signedIn {
-		state = "SIGNED IN TILL " + clock(in.Snap.SSO)
+		// No end time: the cache's time is the access token's, which the AWS CLI renews each hour while the sign-in
+		// lasts. The sign-in's own end is not in the cache.
+		state = "SIGNED IN"
 	}
 	return "AWS", state, items
 }
