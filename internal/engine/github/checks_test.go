@@ -47,7 +47,7 @@ func TestAtlantisStatusesAreNotCI(t *testing.T) {
 }
 
 // Only the newest run of a check counts, as GitHub counts a required check: an older run cancelled by a newer one
-// read CI FAILS after the newer one passed (14 of 242 of Peter's merges, audit 2026-12-08).
+// read CI FAILS after the newer one passed (14 of 242 merges in a week, audit 2026-12-08).
 func TestOnlyTheNewestRunOfACheckCounts(t *testing.T) {
 	pr := Summarize("acme/app#9", rawWithChecks(t,
 		`{"name": "Unit Tests", "conclusion": "CANCELLED", "status": "COMPLETED", "startedAt": "2026-12-08T09:54:00Z"}`,

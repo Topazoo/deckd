@@ -281,7 +281,7 @@ const meetTabFor = time.Hour
 
 // meetTabKey is the call row's last key while a Meet meeting is open in the browser and the deckd calls extension
 // does not report it, so the deck can neither read nor work its controls. Its face says why there is no mute key and
-// its tap brings the tab forward, to mute there. Without it, 3 of Peter's 4 calls in a week showed nothing at all
+// its tap brings the tab forward, to mute there. Without it, 3 of 4 calls in a week showed nothing at all
 // (audit 2026-12-08). Its "call:" ident keeps the deck awake through quiet listening, as a call's keys do.
 func meetTabKey(in Input) (Key, bool) {
 	if in.Apps.Call.App != "" {

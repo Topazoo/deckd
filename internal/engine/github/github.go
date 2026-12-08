@@ -303,7 +303,7 @@ func Summarize(key string, pr *rawPR, now time.Time) PR {
 		out.PushedAt = ts(c.CommittedDate)
 		if c.StatusCheckRollup != nil {
 			// Only the newest run of a check counts, as GitHub counts a required check: an older run cancelled by a
-			// newer one read CI FAILS after the newer one passed (14 of 242 of Peter's merges, audit 2026-12-08).
+			// newer one read CI FAILS after the newer one passed (14 of 242 merges in a week, audit 2026-12-08).
 			newest := map[string]time.Time{}
 			for _, x := range c.StatusCheckRollup.Contexts.Nodes {
 				if t := ts(x.StartedAt); x.Name != "" && t.After(newest[x.Name]) {

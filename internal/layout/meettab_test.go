@@ -10,7 +10,7 @@ import (
 
 // A Meet meeting open in the browser that the deckd calls extension does not report gets one key, the call row's
 // last: GO TO MEET, saying why the deck shows no mute, whose tap brings the tab forward to mute there. Without the
-// extension the deck can neither read nor work Meet's controls, and 3 of Peter's 4 calls in a week showed nothing at
+// extension the deck can neither read nor work Meet's controls, and 3 of 4 calls in a week showed nothing at
 // all (audit 2026-12-08). It shows for an hour after the tab came to the meeting's address, so a tab left open after
 // its call gives the row back, and not at all once the extension reports the tab.
 func TestAMeetTabWithoutTheExtensionShowsGoToMeet(t *testing.T) {
