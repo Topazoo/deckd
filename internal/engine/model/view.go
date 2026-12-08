@@ -38,7 +38,7 @@ func (s *Session) FinalAsks() bool { return ask.AskAtEnd(s.LastText) != nil }
 // The light policy: a session asks for you (lanes decide, stall and turn) only for an exact wait (a permission
 // prompt, a question, a plan), an offered command, a usage limit, an API error, the end of a turn you started, or the
 // end of a turn someone else started (a peer, a task report, a /loop fire, auto-continue) whose last reply asks you
-// something. A question stays open through later turns you did not start, until your prompt, a bang or a local slash
+// something, or Claude's answer to the report that finishes background work your turn started. A question stays open through later turns you did not start, until your prompt, a bang or a local slash
 // command (Session.Asked). Any other finished turn shows UPDATED in the quiet lane. A bang or a local slash command
 // you run after a turn ends answers it. An API error shows for any turn, API ERROR or LOG IN for an expired sign-in,
 // until Claude's next real output, your prompt or anything you run after it. A usage limit holds through task reports
@@ -82,9 +82,9 @@ func (s *Session) View(status string, now time.Time) View {
 		if len(s.Offers) > 1 {
 			v.State += fmt.Sprintf(" +%d", len(s.Offers)-1)
 		}
-	case s.EndReason == "done" && (s.LastOrigin == Person || s.FinalAsks() || s.Asked != nil):
+	case s.EndReason == "done" && (s.LastOrigin == Person || s.reports || s.FinalAsks() || s.Asked != nil):
 		end := s.EndedAt
-		if s.LastOrigin != Person && !s.FinalAsks() && !s.AskedAt.IsZero() {
+		if s.Asked != nil && s.LastOrigin != Person && !s.FinalAsks() {
 			// An earlier question still open after a turn you did not start: it has waited since it was asked.
 			end, v.Since = s.AskedAt, s.AskedAt
 		}

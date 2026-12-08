@@ -16,6 +16,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -198,6 +199,13 @@ type Session struct {
 	BadLines int // lines that were not JSON
 
 	pending map[string]pendingCall
+	// bg is background work Claude started (a shell run in the background, an async agent) whose report has not come:
+	// task id -> when it started.
+	bg map[string]time.Time
+	// awaitFrom is the start of your last turn while it ended with background work it started still running.
+	awaitFrom time.Time
+	// reports: the last turn was Claude's answer to the report that finished that work, the real end of your turn.
+	reports bool
 }
 
 // New returns an empty session.
@@ -212,6 +220,7 @@ func (s *Session) init() {
 	*s = Session{ID: id, LastOrigin: Person}
 	s.PRs, s.Threads, s.Jira, s.Links = map[string]PRRef{}, map[string]Thread{}, map[string]time.Time{}, map[string]Link{}
 	s.Titles, s.Files, s.pending = map[string]string{}, map[string]time.Time{}, map[string]pendingCall{}
+	s.bg = map[string]time.Time{}
 }
 
 // ResetPending starts the session again: its transcript was truncated or replaced.
@@ -404,6 +413,12 @@ func (s *Session) apply(e *record) {
 		}
 		return
 	}
+	if e.Type == "attachment" {
+		if main && e.Attachment != nil {
+			s.attach(e.Attachment)
+		}
+		return
+	}
 	m := e.Message
 	if m == nil || !main {
 		return
@@ -543,6 +558,14 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 				}
 			}
 		}
+		if id := bgTaskOf(e.ToolUseResult); id != "" {
+			for old, a := range s.bg {
+				if at.Sub(a) > bgKeep {
+					delete(s.bg, old) // a server run in the background never reports
+				}
+			}
+			s.bg[id] = at
+		}
 		return
 	}
 	if e.IsCompactSummary {
@@ -583,6 +606,7 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 		return
 	}
 	if (known && origin == Notify) || (!known && strings.HasPrefix(t, "<task-notification>")) {
+		s.reported(t)
 		s.LastOrigin = Notify
 		if s.Turn == nil {
 			s.Turn = &Turn{Origin: Notify, StartedAt: at}
@@ -604,6 +628,7 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 	if origin == Person {
 		s.LastPersonPromptAt = at
 		s.Error, s.Recap, s.Asked = nil, nil, nil
+		s.awaitFrom, s.reports = time.Time{}, false // a report on work from before this prompt is news, not your turn
 		// The output of a bang comes next to the bang, tagged as your prompt: Claude Code hands it to Claude, which
 		// replies in a turn of yours (2026-10-20 to 12-07: 1,278 of 1,293 such lines were followed by Claude's output, a
 		// median 3.5 s later). It is not a request to go on, so a usage limit waits for Claude's next real output, and
@@ -650,6 +675,7 @@ func (s *Session) endTurn(at time.Time, reason string) {
 	}
 	// Text from before this turn began is the last reply's: its commands are not this reply's to offer.
 	fresh := s.Turn == nil || !s.LastTextAt.Before(s.Turn.StartedAt)
+	t := s.Turn
 	s.Turn = nil
 	s.EndedAt = at
 	s.EndReason = reason
@@ -657,6 +683,103 @@ func (s *Session) endTurn(at time.Time, reason string) {
 		s.addOffers(OffersIn(s.LastText), at)
 		s.noteAsk(at)
 	}
+	s.noteWait(t, reason)
+}
+
+// bgKeep is how long background work is kept waiting for its report.
+const bgKeep = 24 * time.Hour
+
+// noteWait follows background work your turn started. Your turn still ends YOUR TURN: he acted before the work's
+// report on 175 of 336 such turn ends in 7 days. When the last of that work reports and Claude's answer to it ends,
+// that answer is the real end of your turn and lights YOUR TURN too (reports); he acted next on 58 of 90 of them,
+// and the deck showed every one grey UPDATED (audit 2026-12-08).
+func (s *Session) noteWait(t *Turn, reason string) {
+	s.reports = false
+	if t == nil || reason != "done" {
+		return
+	}
+	switch {
+	case t.Origin == Person:
+		s.awaitFrom = time.Time{}
+		if s.openSince(t.StartedAt) {
+			s.awaitFrom = t.StartedAt
+		}
+	case t.Origin == Notify && !s.awaitFrom.IsZero() && !s.openSince(s.awaitFrom):
+		s.awaitFrom, s.reports = time.Time{}, true
+	}
+}
+
+// openSince reports whether background work started at or after from has not reported.
+func (s *Session) openSince(from time.Time) bool {
+	for _, a := range s.bg {
+		if !a.Before(from) {
+			return true
+		}
+	}
+	return false
+}
+
+// reported ends the background work a task report finished. Each <task-notification> names its task and, once the
+// work is over, a final status; a monitor's events carry none and leave it running.
+func (s *Session) reported(text string) {
+	for _, n := range strings.Split(text, "<task-notification>")[1:] {
+		id, status := tagIn(n, "task-id"), tagIn(n, "status")
+		if id != "" && status != "" && status != "running" && status != "pending" {
+			delete(s.bg, id)
+		}
+	}
+}
+
+// tagIn is the text of the first <tag>...</tag> in s, trimmed, or "".
+func tagIn(s, tag string) string {
+	i := strings.Index(s, "<"+tag+">")
+	if i < 0 {
+		return ""
+	}
+	s = s[i+len(tag)+2:]
+	j := strings.Index(s, "</"+tag+">")
+	if j < 0 {
+		return ""
+	}
+	return strings.TrimSpace(s[:j])
+}
+
+// attach reads what Claude Code adds into a running turn: a background task's state, or a task report queued for it.
+func (s *Session) attach(a *attachment) {
+	switch a.Type {
+	case "task_status":
+		if a.TaskID != "" && a.Status != "running" && a.Status != "pending" {
+			delete(s.bg, a.TaskID)
+		}
+	case "queued_command":
+		if p := strings.TrimSpace(textOf(a.Prompt)); strings.HasPrefix(p, "<task-notification>") {
+			s.reported(p)
+		}
+	}
+}
+
+// bgTaskOf is the task id of background work a tool call started, from Claude Code's note on its result: a shell's
+// backgroundTaskId, or an async agent's agentId. Most results are not that, and are not decoded twice.
+func bgTaskOf(raw json.RawMessage) string {
+	if !bytes.Contains(raw, []byte(`"backgroundTaskId"`)) && !bytes.Contains(raw, []byte(`"async_launched"`)) {
+		return ""
+	}
+	var r struct {
+		BackgroundTaskID string `json:"backgroundTaskId"`
+		IsAsync          bool   `json:"isAsync"`
+		Status           string `json:"status"`
+		AgentID          string `json:"agentId"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return ""
+	}
+	if r.BackgroundTaskID != "" {
+		return r.BackgroundTaskID
+	}
+	if r.IsAsync && r.Status == "async_launched" {
+		return r.AgentID
+	}
+	return ""
 }
 
 // offerKeep is how long an offered command waits when nothing else ends it: your prompt, its PR merging or closing,
