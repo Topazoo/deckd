@@ -394,17 +394,27 @@ func usageKey(in Input) Key {
 		k.Face = face.Key{Kind: face.Tile, Icon: "sparkle", Name: "CLAUDE USE", State: "NOT READ YET", Mark: mark, Lane: face.Quiet}
 		return k
 	}
+	// A limit whose reset time has passed is left out until new figures come: the last ones can still say 100%, and
+	// the key said 5H BACK 9AM at 10 AM (audit 2026-12-08).
+	reset := func(at time.Time) bool { return !at.IsZero() && !in.Now.Before(at) }
+	fiveOn, weekOn := u.Five != nil && !reset(u.FiveResetsAt), !reset(u.ResetsAt)
+	if !fiveOn && !weekOn {
+		k.Face = face.Key{Kind: face.Tile, Icon: "sparkle", Name: "CLAUDE USE", State: "LIMITS RESET", Mark: mark, Lane: face.Quiet}
+		return k
+	}
 	// Both limits, each in its own row and place, under CLAUDE USED: readers asked whether 36% was used or left,
 	// and read the switch from the weekly number to the 5-hour one as a jump. Near a limit its row turns amber
 	// (no fill: nothing to press; red stays for what a press fixes).
 	var bars []face.Bar
-	if u.Five != nil {
+	if fiveOn {
 		bars = append(bars, face.Bar{Label: "5H LIMIT", Pct: *u.Five, Warn: *u.Five >= UsageWarn})
 	}
-	bars = append(bars, face.Bar{Label: "WEEK LIMIT", Pct: u.Pct, Warn: u.Pct >= UsageWarn})
+	if weekOn {
+		bars = append(bars, face.Bar{Label: "WEEK LIMIT", Pct: u.Pct, Warn: u.Pct >= UsageWarn})
+	}
 	// The bottom line is about the limit nearer its end: when it resets, or when Claude is back.
 	pct, resets, which := u.Pct, u.ResetsAt, "WEEK"
-	if u.Five != nil && *u.Five > u.Pct {
+	if fiveOn && (!weekOn || *u.Five > u.Pct) {
 		pct, resets, which = *u.Five, u.FiveResetsAt, "5H"
 	}
 	line := ""
