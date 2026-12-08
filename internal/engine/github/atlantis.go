@@ -2,6 +2,7 @@ package github
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +19,35 @@ type Atlantis struct {
 	// PlanURL is the newest "Ran Plan" comment by Atlantis, where the plan itself can be read; empty when there is
 	// none among the comments read, or the plans were discarded after it.
 	PlanURL string `json:"planURL,omitempty"`
+	// LockedBy are the PRs whose unapplied plans hold the locks that stopped this PR's newest plan, as Atlantis's
+	// newest Ran Plan comment names them; empty when none did.
+	LockedBy []int `json:"lockedBy,omitempty"`
+}
+
+// LockWord is a plan stopped by other PRs' locks in a few words, LOCKED BY #1157 or LOCKED BY 3 PRS; "" when no lock
+// stopped it.
+func (a *Atlantis) LockWord() string {
+	switch {
+	case a == nil || len(a.LockedBy) == 0:
+		return ""
+	case len(a.LockedBy) == 1:
+		return "LOCKED BY #" + strconv.Itoa(a.LockedBy[0])
+	}
+	return "LOCKED BY " + strconv.Itoa(len(a.LockedBy)) + " PRS"
+}
+
+// lockRx is Atlantis's words for a project another PR's unapplied plan has locked, in a Ran Plan comment.
+var lockRx = regexp.MustCompile(`currently locked by an unapplied plan from pull #(\d{1,7})`)
+
+// locksIn are the PRs a Ran Plan comment says hold locks, each once, in the order named.
+func locksIn(body string) []int {
+	var out []int
+	for _, m := range lockRx.FindAllStringSubmatch(body, -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // AtlantisProject is one planned project, named as Atlantis names it in the status: a folder and workspace, or a
@@ -103,9 +133,11 @@ func readAtlantis(statuses []atlantisStatus, comments []atlantisComment) *Atlant
 	for _, c := range comments {
 		switch {
 		case strings.Contains(c.Body, "plans discarded") || strings.Contains(c.Body, "Deleted lock"):
-			a.Discarded, a.PlanURL = true, ""
+			a.Discarded, a.PlanURL, a.LockedBy = true, "", nil
 		case strings.Contains(c.Body, "Ran Plan"):
-			a.Discarded, a.PlanURL = false, c.URL
+			// A plan another PR's lock stopped reads FAILURE in the status: the comment says whose lock (audit
+			// 2026-12-08: it read PLAN FAILED, as if the change were broken).
+			a.Discarded, a.PlanURL, a.LockedBy = false, c.URL, locksIn(c.Body)
 		}
 	}
 	if len(a.Projects) == 0 && !a.Discarded {

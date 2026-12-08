@@ -345,7 +345,7 @@ func atlantisMergeRefusal(pr *github.PR) string {
 	for _, p := range pr.Atlantis.Projects {
 		switch {
 		case p.Plan == "failed":
-			return "PLAN FAILED"
+			return planFailed(pr.Atlantis)
 		case p.Plan == "planning":
 			return "PLANNING"
 		case p.Applied == "applying":
@@ -357,6 +357,14 @@ func atlantisMergeRefusal(pr *github.PR) string {
 		}
 	}
 	return word
+}
+
+// planFailed is a failed plan in words: whose lock stopped it (LOCKED BY #1157), or PLAN FAILED.
+func planFailed(a *github.Atlantis) string {
+	if w := a.LockWord(); w != "" {
+		return w
+	}
+	return "PLAN FAILED"
 }
 
 func atlantisRefusal(g Gate, pr *github.PR) string {
@@ -383,7 +391,7 @@ func atlantisRefusal(g Gate, pr *github.PR) string {
 	for _, p := range hit {
 		switch {
 		case p.Plan == "failed":
-			return "PLAN FAILED"
+			return planFailed(a)
 		case p.Plan == "planning":
 			return "PLANNING"
 		case p.Applied == "applying":

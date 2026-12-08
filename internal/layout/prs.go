@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/topazoo/deckd/internal/config"
@@ -80,6 +81,8 @@ func reason(refusal string, p github.PR) string {
 		return ""
 	case refusal == "UNAPPROVED" && p.Review == "CHANGES_REQUESTED":
 		return "CHANGES ASKED"
+	case strings.HasPrefix(refusal, "LOCKED BY "): // Atlantis's, already in words: LOCKED BY #1157
+		return refusal
 	}
 	if w, ok := plainWords[refusal]; ok {
 		return w
@@ -385,7 +388,7 @@ func plansPage(in Input) [N]Key {
 		state, lane := "READY", face.Decide
 		if c.Refusal != "" {
 			state, lane = reason(c.Refusal, prOf(pl.g)), face.Quiet
-			if c.Refusal == "PLAN FAILED" {
+			if c.Refusal == "PLAN FAILED" || strings.HasPrefix(c.Refusal, "LOCKED BY") {
 				lane = face.Stall
 			}
 		}
@@ -445,6 +448,8 @@ func planKey(p github.PR, g gates.Gate) Key {
 		f = face.Key{Kind: face.Flat, Icon: "stack", Name: "PLAN", State: "NOT READ YET", Lane: face.Quiet}
 	case !ok:
 		f = face.Key{Kind: face.Flat, Icon: "stack", Name: "PLAN", State: "NO PLAN YET", Lane: face.Quiet}
+	case ap.Plan == "failed" && p.Atlantis.LockWord() != "":
+		f = face.Key{Kind: face.Flat, Icon: "lock-key", Name: "PLAN", State: p.Atlantis.LockWord(), Lane: face.Stall}
 	case ap.Plan == "failed":
 		f = face.Key{Kind: face.Flat, Icon: "x-circle", Name: "PLAN", State: "FAILED", Lane: face.Stall}
 	case ap.Plan == "planning":
@@ -468,7 +473,27 @@ func planKey(p github.PR, g gates.Gate) Key {
 		}
 		k.Tap = &Action{Kind: "url", URL: p.Atlantis.PlanURL, Label: "the plan for " + prName(p)}
 	}
+	if u := lockerURL(p); u != "" { // the PR holding the lock, where it can be applied or let go
+		k.Face.Kind, k.Face.Mark = face.Tile, face.MarkOut
+		k.Tap = &Action{Kind: "url", URL: u, Label: "the PR holding the lock"}
+	}
 	return k
+}
+
+// lockerURL is the page of the one PR whose lock stopped p's plan; "" when none did, or several.
+func lockerURL(p github.PR) string {
+	if p.Atlantis == nil || len(p.Atlantis.LockedBy) != 1 {
+		return ""
+	}
+	i := strings.LastIndex(p.URL, "/pull/")
+	if i < 0 {
+		return ""
+	}
+	u := p.URL[:i] + "/pull/" + strconv.Itoa(p.Atlantis.LockedBy[0])
+	if !config.WebURL(u) {
+		return ""
+	}
+	return u
 }
 
 // planProjectOf is the project of the PR's Atlantis plan that the apply names.
