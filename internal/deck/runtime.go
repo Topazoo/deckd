@@ -12,13 +12,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"github.com/topazoo/deckd/internal/apps"
-	"github.com/topazoo/deckd/internal/auto"
-	"github.com/topazoo/deckd/internal/calendar"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/auto"
+	"github.com/topazoo/deckd/internal/calendar"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/live"
@@ -63,6 +64,19 @@ type Config struct {
 	Clip     func() string                           // reads the clipboard; called only on a tap of a copied-link start
 	Awake    func(now time.Time) time.Time           // when KEEP AWAKE's caffeinate ends; nil or zero: not running
 	Sent     func(i int, png []byte)                 // after key i's picture went to the app (deckd mirrors it to a file)
+	Plugin   string                                  // the id the app started the plugin with (-pluginUUID): switchToProfile's context
+	Profile  string                                  // the profile the plugin's manifest bundles (bundle.ProfileName); "": never ask for it
+}
+
+// ProfileWait is how long after a device connects the deck waits for one of its keys before it asks for its profile.
+const ProfileWait = 30 * time.Second
+
+// device is a Stream Deck the app said is connected.
+type device struct {
+	name  string
+	fits  bool      // 5 x 3 keys: deckd's profile is made for it
+	size  string    // its keys, "8 x 4", for the log
+	askAt time.Time // when to ask for deckd's profile if none of its keys has shown; zero: not waiting
 }
 
 type press struct {
@@ -180,6 +194,11 @@ type Runtime struct {
 	away      bool
 	locked    bool
 	idleAt    time.Time
+	started   time.Time
+	startSaid bool               // the line 30 s after start, when no device was named, is written
+	devices   map[string]*device // connected, by the app's id
+	shownOn   map[string]bool    // devices that showed one of the deck's keys this run
+	askedOn   map[string]bool    // devices asked for deckd's profile this run
 	dirty     chan struct{}
 	actions   chan func()
 }
@@ -204,8 +223,10 @@ func New(cfg Config) *Runtime {
 		cfg.Layout = layout.Layout
 	}
 	r := &Runtime{cfg: cfg, ctxAt: map[string]int{}, flashes: map[string]flash{}, says: map[int]sayFace{}, inflight: map[string]bool{},
-		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64)}
+		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64),
+		devices: map[string]*device{}, shownOn: map[string]bool{}, askedOn: map[string]bool{}}
 	r.view = layout.View{Name: "home", Entered: cfg.Now()}
+	r.started = cfg.Now()
 	r.lastPress = cfg.Now()
 	return r
 }
@@ -329,6 +350,7 @@ func (r *Runtime) Handle(ev Event) {
 			delete(r.ctxAt, old)
 		}
 		first := len(r.ctxAt) == 0
+		r.shownOn[ev.Device] = true
 		r.ctxAt[ev.Context] = i
 		r.atCtx[i] = ev.Context
 		r.sent[i] = ""
@@ -356,8 +378,15 @@ func (r *Runtime) Handle(ev Event) {
 		r.keyDown(ev.Context)
 	case "keyUp":
 		r.keyUp(ev.Context)
+	case "deviceDidDisconnect":
+		r.mu.Lock()
+		delete(r.devices, ev.Device)
+		r.mu.Unlock()
 	case "systemDidWakeUp", "deviceDidConnect":
 		r.mu.Lock()
+		if ev.Event == "deviceDidConnect" {
+			r.connected(ev)
+		}
 		r.sent = [layout.N]string{}
 		r.mu.Unlock()
 		r.checkIdle()
@@ -475,8 +504,70 @@ func (r *Runtime) Drain() {
 	}
 }
 
+// connected keeps a device the app named. r.mu is held.
+func (r *Runtime) connected(ev Event) {
+	d := &device{name: ev.Device}
+	if in := ev.DeviceInfo; in != nil {
+		if in.Name != "" {
+			d.name = in.Name
+		}
+		d.fits = in.Type == 0 && in.Size.Columns == layout.Cols && in.Size.Rows == layout.N/layout.Cols
+		d.size = fmt.Sprintf("%d x %d", in.Size.Columns, in.Size.Rows)
+	}
+	if !r.shownOn[ev.Device] && !r.askedOn[ev.Device] {
+		d.askAt = r.cfg.Now().Add(ProfileWait)
+	}
+	r.devices[ev.Device] = d
+}
+
+// askProfile asks the app, once a run, to show deckd's profile on each connected device that has shown none of its
+// keys ProfileWait after it connected. The app announces the keys only while a profile holding them shows, and after
+// a relaunch a device can sit on another profile for hours (seen 2026-12-08: 9 of 9 starts, 5 h 46 min). A device that
+// has shown a key, or was asked, is left alone for the rest of the run: a profile picked by hand stays, and a declined
+// install is not asked again. The app switches only to a profile the plugin's manifest bundles.
+func (r *Runtime) askProfile(now time.Time) {
+	if r.cfg.Profile == "" {
+		return
+	}
+	type ask struct {
+		id string
+		d  device
+	}
+	var asks []ask
+	r.mu.Lock()
+	for id, d := range r.devices {
+		if d.askAt.IsZero() || now.Before(d.askAt) {
+			continue
+		}
+		d.askAt = time.Time{}
+		if !r.shownOn[id] && !r.askedOn[id] {
+			r.askedOn[id] = true
+			asks = append(asks, ask{id, *d})
+		}
+	}
+	none := !r.startSaid && now.Sub(r.started) >= ProfileWait && len(r.devices) == 0 && len(r.ctxAt) == 0
+	r.startSaid = r.startSaid || now.Sub(r.started) >= ProfileWait
+	r.mu.Unlock()
+	if none {
+		r.cfg.Log("keys: none shown 30 s after start, and the app named no connected Stream Deck")
+	}
+	for _, a := range asks {
+		if !a.d.fits {
+			r.cfg.Log("keys: none shown on %s 30 s after it connected; deckd's profile is for a 5 x 3 Stream Deck, and this one has %s keys", a.d.name, a.d.size)
+			continue
+		}
+		msg := map[string]any{"event": "switchToProfile", "context": r.cfg.Plugin, "device": a.id, "payload": map[string]any{"profile": r.cfg.Profile}}
+		if err := r.cfg.Send(msg); err != nil {
+			r.cfg.Log("keys: asking for deckd's profile on %s: %v", a.d.name, err)
+			continue
+		}
+		r.cfg.Log("keys: none shown on %s 30 s after it connected; asked the Stream Deck app for deckd's profile (the first time, the app asks to install it)", a.d.name)
+	}
+}
+
 // frame computes the layout and sends what changed.
 func (r *Runtime) frame() {
+	r.askProfile(r.cfg.Now())
 	snap := r.cfg.Snap()
 	r.mu.Lock()
 	now := r.cfg.Now()

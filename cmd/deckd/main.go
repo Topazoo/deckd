@@ -400,7 +400,7 @@ func install(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	fmt.Println("copied: quit and reopen the Stream Deck app, then double-click the profile to import it")
+	fmt.Println("copied: quit and reopen the Stream Deck app; deckd asks it for deckd's profile if the device shows none of its keys")
 	return 0
 }
 
@@ -600,6 +600,15 @@ func deviceProfiles(say func(ok bool, what, detail string)) {
 	for _, v := range profileVerdicts(ds) {
 		say(v.ok, "device profile", v.detail)
 	}
+	home, _ := os.UserHomeDir()
+	names, err := deck.EveryAppProfiles(filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3"))
+	if err != nil {
+		return
+	}
+	for _, n := range names {
+		say(false, "device profile", fmt.Sprintf("%q is linked to every app: when apps change, the Stream Deck app may "+
+			"show it in place of deckd's keys (unlink it from apps in its settings, or remove it)", clipWord(n)))
+	}
 }
 
 type verdict struct {
@@ -754,15 +763,13 @@ func plugin(args []string) int {
 		Cfg:     cfg,
 		Clip:    clipboard,
 		Awake:   env.AwakeUntil,
+		// The app announces deckd's keys only while a device shows a profile holding them: a device that shows none
+		// 30 s after it connects is asked, once a run, for deckd's own (seen 2026-12-08: blank for hours after a
+		// relaunch). The runtime logs what it saw and asked.
+		Plugin:  *uuid,
+		Profile: bundle.ProfileName,
 	})
 	rt.Store(r)
-	// The app announces deckd's keys only while the device shows a profile holding them. Without this line a deck on
-	// another profile looks the same in the log as a working one (seen 2026-12-08: blank for hours after a relaunch).
-	time.AfterFunc(30*time.Second, func() {
-		if r.Shown() == 0 {
-			logf("keys: none shown 30 s after start; the device shows another profile (pick deckd's in the Stream Deck window), or is asleep")
-		}
-	})
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
 	go desk.Run(ctx)

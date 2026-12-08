@@ -40,14 +40,18 @@ bin/deckd bundle            # builds the Stream Deck plugin and its profile
 bin/deckd install -yes      # copies the plugin into the Stream Deck app's plugin folder
 ```
 
-Then quit and reopen the Stream Deck app and double-click `deckd.streamDeckProfile` to import the profile.
+Then quit and reopen the Stream Deck app. The plugin carries its own profile: the first time deckd starts with none
+of its keys on the device, it asks the app to show that profile, and the app asks you once to install it.
 `bin/deckd doctor` checks the setup and prints what is missing; `bin/deckd preview` draws the deck in a browser
 window without the hardware.
 
-The deck draws only while the device shows the deckd profile: on any other profile the Stream Deck app never tells
-deckd its keys are there. If the keys stay dark or show another set, pick deckd in the profile menu at the top of the
-Stream Deck window. `bin/deckd doctor` says which profile the app has set for the device, and `~/.deckd/deckd.log`
-says when deckd's keys appear and go.
+The deck draws only while the device shows a profile holding its keys: on any other profile the Stream Deck app never
+tells deckd its keys are there. When a 5 x 3 Stream Deck shows none of them 30 seconds after it connects, deckd asks
+the app for its profile, once each time deckd starts; a profile you pick yourself after that stays. If the keys stay
+dark, pick deckd in the profile menu at the top of the Stream Deck window. `bin/deckd doctor` says which profile the
+app has set for the device and names any profile linked to every app, which the app may show in place of deckd's, and
+`~/.deckd/deckd.log` says when deckd's keys appear and go. `dist/deckd.streamDeckProfile` is the same profile, to
+import by hand with a double-click.
 
 ## Settings
 

@@ -25,6 +25,11 @@ const (
 	PluginUUID = "com.topazoo.deckd"
 	ActionUUID = PluginUUID + ".tile"
 	Version    = "0.2.0.0"
+	// ProfileName is the profile the plugin bundles, as its manifest names it: profiles/deckd.streamDeckProfile in the
+	// plugin folder. The app switches a device only to a profile its plugin's manifest lists, never to one imported by
+	// hand (Elgato's SDK, switchToProfile), so the deck asks for this one when it starts to a device showing none of
+	// its keys.
+	ProfileName = "profiles/deckd"
 )
 
 // starter is the plugin's Node entry: it runs bin/deckd with the arguments the app gave it and stops with it. The
@@ -43,7 +48,7 @@ func Plugin(out, binPath string, native bool) (string, error) {
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err
 	}
-	for _, d := range []string{"bin", "assets"} {
+	for _, d := range []string{"bin", "assets", filepath.Dir(ProfileName)} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			return "", err
 		}
@@ -61,6 +66,11 @@ func Plugin(out, binPath string, native bool) (string, error) {
 		"SDKVersion":   3, // as the app's own Node plugins use (observed 2026-12-08: an installed SDK 3 plugin, app 7.6.1)
 		"Software":     map[string]string{"MinimumVersion": "7.1"},
 		"OS":           []map[string]string{{"Platform": "mac", "MinimumVersion": "13"}},
+		// Installed the first time the deck asks for it, after the app asks the user: that works whichever way the
+		// plugin was installed (AutoInstall false). DeviceType 0 is the 5 x 3 Stream Deck; the app has shown such a
+		// profile on an MK.2 (seen 2026-12-08).
+		"Profiles": []map[string]any{{"Name": ProfileName, "DeviceType": 0, "Readonly": false, "AutoInstall": false,
+			"DontAutoSwitchWhenInstalled": false}},
 		"Actions": []map[string]any{{
 			"Name": "Tile", "UUID": ActionUUID, "Icon": "assets/action", "Tooltip": "One key of the deck. Put it on every key.",
 			"Controllers": []string{"Keypad"}, "UserTitleEnabled": false, "SupportedInMultiActions": false,
@@ -82,6 +92,9 @@ func Plugin(out, binPath string, native bool) (string, error) {
 		return "", err
 	}
 	if err := copyFile(binPath, filepath.Join(dir, "bin", "deckd"), 0o700); err != nil {
+		return "", err
+	}
+	if err := Profile(filepath.Join(dir, ProfileName+".streamDeckProfile"), "mk2"); err != nil {
 		return "", err
 	}
 	if err := icons(filepath.Join(dir, "assets")); err != nil {

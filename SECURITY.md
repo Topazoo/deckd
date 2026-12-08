@@ -63,6 +63,10 @@ line into a new Terminal window: its folder and prompt are single-quoted, and th
 `claude` unchanged in sh, zsh and bash, and through AppleScript, with folder names and prompts full of quotes,
 `$(...)`, backticks and semicolons.
 
+Apart from your presses, the deck asks one thing of the Stream Deck app on its own: when a 5 x 3 Stream Deck shows
+none of its keys 30 seconds after it connects, deckd asks the app, once each time deckd starts, to show deckd's own
+profile. The app asks you before it installs that profile the first time, and a profile you pick after that stays.
+
 ## What the deck does not trust
 
 Transcripts hold text from anywhere: web pages Claude read, tool output, other people's PR titles. The deck treats
