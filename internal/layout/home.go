@@ -97,7 +97,7 @@ func gridOf(in Input) [][]string {
 			}
 		}
 	}
-	return DefaultGrid
+	return defaultGrid(in.Cfg)
 }
 
 // CheckGrid reports what is wrong with a configured grid: its shape and unknown tiles.
@@ -149,6 +149,12 @@ func home(in Input) [N]Key {
 		if !ok {
 			for _, i := range idx {
 				k[i] = Key{Face: face.Key{Kind: face.Flat, Name: "NO TILE", State: name, Lane: face.Stall}, Ident: "missing:" + name}
+			}
+			continue
+		}
+		if !tileOn(name, in.Cfg) { // only your own grid names a tool that is off
+			for _, i := range idx {
+				k[i] = toolOffKey(toolOf[name])
 			}
 			continue
 		}
@@ -524,6 +530,9 @@ type plan struct {
 }
 
 func plansOf(in Input) []plan {
+	if !atlantisOn(in) {
+		return nil
+	}
 	seen := map[string]bool{}
 	var out []plan
 	for _, s := range in.Snap.Sessions {

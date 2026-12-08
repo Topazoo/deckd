@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -428,9 +429,23 @@ func doctor() int {
 	} else {
 		fmt.Printf("     %-16s %s\n", "gates", strings.Join(cfg.Gates, ", ")+": a completed hold runs them")
 	}
+	if cfg.GateOn("merge") && slices.Contains(cfg.Gates, "apply") && !cfg.GateOn("apply") {
+		say(false, "gates", "apply is off until \"tools\" names atlantis")
+	}
+	var on, off []string
+	for _, t := range config.KnownTools {
+		if cfg.ToolOn(t) {
+			on = append(on, t)
+		} else {
+			off = append(off, t)
+		}
+	}
+	fmt.Printf("     %-16s on: %s; off: %s (settings \"tools\")\n", "tools", orNone(strings.Join(on, ", ")), orNone(strings.Join(off, ", ")))
 	login := cfg.Login(github.GH)
 	say(login != "", "github login", orNone(login))
-	say(cfg.SSO() != "", "aws sso session", orNone(cfg.SSO()))
+	if cfg.ToolOn("aws") { // off, the tools line says so; no AWS is nothing to fix
+		say(cfg.SSO() != "", "aws sso session", orNone(cfg.SSO()))
+	}
 	cctx, ccancel := context.WithTimeout(context.Background(), 60*time.Second)
 	b, err := calendar.KeychainFeed(cctx)
 	ccancel()

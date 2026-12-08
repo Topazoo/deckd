@@ -232,7 +232,7 @@ func offHome(in Input) []Key {
 	}
 	var out []Key
 	for _, name := range offHomeOrder {
-		if on[name] {
+		if on[name] || !tileOn(name, in.Cfg) { // a tool that is off is not on MORE either
 			continue
 		}
 		t, ok := tile(name)

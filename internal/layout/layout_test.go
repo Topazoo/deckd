@@ -40,7 +40,18 @@ func snapOf(ss ...live.SessionSnap) live.Snapshot {
 	return live.Snapshot{At: t0, Sources: fresh(), Sessions: ss, PRs: map[string]github.PR{}, SSO: t0.Add(8 * time.Hour)}
 }
 
+// testCfg is the settings as given, with every tool turned on unless they name their own: most tests check the full
+// home. bareCfg is a deck with no tools.
 func testCfg(t *testing.T, c config.Config) *config.Config {
+	t.Helper()
+	if c.Tools == nil {
+		c.Tools = config.KnownTools
+	}
+	return bareCfg(t, c)
+}
+
+// bareCfg is the settings exactly as given: a tool is on only if they turn it on.
+func bareCfg(t *testing.T, c config.Config) *config.Config {
 	t.Helper()
 	b, _ := json.Marshal(c)
 	p := filepath.Join(t.TempDir(), "config.json")

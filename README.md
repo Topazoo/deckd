@@ -68,11 +68,21 @@ Settings live in `~/.config/deckd/config.json`. Every field is optional. An exam
     "channels": [{ "name": "team-core", "id": "C0ABC1234" }]
   },
   "calendarEmail": "you@example.com",
+  "tools": ["atlantis"],
   "gates": ["merge", "apply"]
 }
 ```
 
 `bin/deckd doctor` reports any setting it could not use and why.
+
+Keys for tools not every developer uses stay off until the settings turn them on: Atlantis, AWS, Slack, a browser's
+tabs, and docs and team-site links. A tool is on when `tools` names it (`"tools": ["atlantis", "aws"]`) or when its
+own settings are there (`ssoSession`, `aws` or `awsPortal` for AWS; `slack`; `browser`; `docs`; `sites`). A tool that
+is off has no keys, on home or on MORE, and the deck does not check AWS, Slack or the browser for it. Atlantis's
+statuses on a pull request are still read, so the deck still refuses to merge one whose plan was not applied. With
+none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED and MORE. An `atlantis apply` a chat leaves runs from the deck only with `atlantis`
+in `tools` and `apply` in `gates`; otherwise COMMANDS TO RUN lists it to copy, like any other command.
+`bin/deckd doctor` lists which tools are on.
 
 ## Permissions macOS will ask for
 
@@ -90,6 +100,10 @@ Meet and Teams run inside a browser tab, where AppleScript cannot see their butt
 `dia://extensions` or `chrome://extensions` (see its README).
 
 ## Integrations
+
+Claude Code, Claude usage and GitHub are always on. Atlantis, AWS, browsers, Slack, docs and sites are tools you turn
+on in the settings (above). Zoom, Meet and Teams show only while you are in a call, and the calendar only once its
+feed is in the Keychain.
 
 | Integration | What it reads | How |
 | --- | --- | --- |

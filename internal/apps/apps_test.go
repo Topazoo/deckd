@@ -45,7 +45,7 @@ func tabRec(window, id, active, pinned, url, title string) string {
 }
 
 func newPoller(f *fake, front string) *Poller {
-	p := New(&config.Config{Browser: "Dia"}, f.run, func() string { return front }, nil)
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, f.run, func() string { return front }, nil)
 	p.now = func() time.Time { return t0 }
 	return p
 }

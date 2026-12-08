@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -53,9 +54,14 @@ type Config struct {
 	Grid [][]string `json:"grid,omitempty"`
 	// Scripts are keys made by your own commands: put "script:<name>" in the grid. See package scripts.
 	Scripts map[string]Script `json:"scripts,omitempty"`
-	// Gates turns on the hold-to-run gates: "merge" runs gh pr merge, "apply" comments "atlantis apply" on the PR.
-	// Empty: gate keys show their PR's status and nothing runs from them.
+	// Gates turns on the hold-to-run gates: "merge" runs gh pr merge, "apply" comments "atlantis apply" on the PR
+	// (only with the atlantis tool on). Empty: gate keys show their PR's status and nothing runs from them.
 	Gates []string `json:"gates,omitempty"`
+	// Tools turns on the keys of tools not every developer uses (KnownTools): "atlantis" (PLANS TO APPLY, plan pages
+	// and the apply gate), "aws", "slack", "browser", "docs" and "sites". A tool whose own settings are set is on
+	// without being named here. Off, its keys are not on home or MORE, the deck does not check it (Atlantis's statuses
+	// on a PR are still read, so a merge still waits for an unapplied plan), and an "atlantis apply" is a plain command.
+	Tools []string `json:"tools,omitempty"`
 
 	// Docs are the pages on the DOCS page, most used first (at most 13 show).
 	Docs []Link `json:"docs,omitempty"`
@@ -114,9 +120,35 @@ var webURL = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(?::\d+)?(?:/[A-Za-z0-9.
 // WebURL reports whether the deck may open u.
 func WebURL(u string) bool { return len(u) <= 2000 && webURL.MatchString(u) }
 
-// GateOn reports whether a kind of gate ("merge", "apply") is turned on.
-func (c *Config) GateOn(kind string) bool {
+// KnownTools are the tools whose keys are off until the settings turn them on (see Tools).
+var KnownTools = []string{"atlantis", "aws", "slack", "browser", "docs", "sites"}
+
+// ToolOn reports whether a tool's keys show: "tools" names it, or its own settings are set.
+func (c *Config) ToolOn(name string) bool {
 	if c == nil {
+		return false
+	}
+	if slices.Contains(c.Tools, name) {
+		return true
+	}
+	switch name {
+	case "aws":
+		return c.SSOSession != "" || c.AWSPortal != "" || len(c.AWS.Roles) > 0
+	case "slack":
+		return c.Slack.Team != "" || len(c.Slack.Channels) > 0
+	case "browser":
+		return c.Browser != ""
+	case "docs":
+		return len(c.Docs) > 0
+	case "sites":
+		return len(c.Sites) > 0
+	}
+	return false
+}
+
+// GateOn reports whether a kind of gate ("merge", "apply") is turned on. An apply needs the atlantis tool as well.
+func (c *Config) GateOn(kind string) bool {
+	if c == nil || kind == "apply" && !c.ToolOn("atlantis") {
 		return false
 	}
 	for _, g := range c.Gates {
@@ -282,6 +314,18 @@ func (c *Config) fill() {
 		}
 	}
 	c.Gates = kinds
+	tools := c.Tools[:0:0]
+	for _, t := range c.Tools {
+		if slices.Contains(KnownTools, t) {
+			tools = append(tools, t)
+		} else {
+			c.problems = append(c.problems, fmt.Sprintf("tools: %q is not a tool the deck knows (%s) and is left out", t, strings.Join(KnownTools, ", ")))
+		}
+	}
+	c.Tools = tools
+	if slices.Contains(c.Tools, "browser") && c.Browser == "" {
+		c.problems = append(c.problems, `tools: "browser" lists tabs only from the browser "browser" names (Dia, Chrome, Safari...)`)
+	}
 	if c.SSOSession != "" && !ssoName.MatchString(c.SSOSession) {
 		c.problems = append(c.problems, fmt.Sprintf("ssoSession %q is not a session name; SSO sign-in is off", c.SSOSession))
 	}

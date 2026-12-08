@@ -79,7 +79,7 @@ func (s *slowSource) count() (held, calls int) {
 func TestTheAWSCheckDoesNotHoldUpTheCall(t *testing.T) {
 	src := &slowSource{hold: "sts get-caller-identity", release: make(chan struct{})}
 	var kicks atomic.Int32
-	p := New(&config.Config{Browser: "Dia"}, src.run, nil, func() { kicks.Add(1) })
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, src.run, nil, func() { kicks.Add(1) })
 	p.awsCLI = func() string { return "/opt/aws" }
 	p.awsRoles = func() []string { return []string{"dev", "prod"} }
 	var clock atomic.Int64
@@ -117,7 +117,7 @@ func TestTheAWSCheckDoesNotHoldUpTheCall(t *testing.T) {
 // twice (22 role checks for 11 roles), because a read that had never finished looked the same as one asked for.
 func TestATickDuringASlowReadDoesNotRunItTwice(t *testing.T) {
 	src := &slowSource{hold: "sts get-caller-identity", release: make(chan struct{})}
-	p := New(&config.Config{Browser: "Dia"}, src.run, nil, nil).Only("aws")
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, src.run, nil, nil).Only("aws")
 	p.awsCLI = func() string { return "/opt/aws" }
 	p.awsRoles = func() []string { return []string{"dev", "prod"} }
 	var clock atomic.Int64
@@ -150,7 +150,7 @@ func TestASignInReadsTheRolesAgain(t *testing.T) {
 		}
 		return []byte("111111111111"), nil
 	}
-	p := New(&config.Config{Browser: "Dia"}, run, nil, nil).Only("aws")
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, run, nil, nil).Only("aws")
 	p.awsCLI = func() string { return "/opt/aws" }
 	p.awsRoles = func() []string { return []string{"dev", "prod"} }
 	var until atomic.Int64
@@ -195,7 +195,7 @@ func TestASignInReadsTheRolesAgain(t *testing.T) {
 // The browser's tab read can wait on macOS's "control Dia?" question for its whole 8 seconds; the call is read on.
 func TestASlowBrowserDoesNotHoldUpTheCall(t *testing.T) {
 	src := &slowSource{hold: "osascript", release: make(chan struct{})}
-	p := New(&config.Config{Browser: "Dia"}, src.run, nil, nil).Only("browser", "call")
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, src.run, nil, nil).Only("browser", "call")
 	var clock atomic.Int64
 	clock.Store(t0.UnixNano())
 	p.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }

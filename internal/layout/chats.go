@@ -85,7 +85,9 @@ func offerPage(in Input, s live.SessionSnap) (*Action, bool) {
 				return &Action{Kind: "view", View: "pr", ID: p.Key, Label: "PR " + p.Key}, true
 			}
 		case gates.Apply:
-			return &Action{Kind: "view", View: "plan", ID: g.Gate.Cmd, Label: "plan " + g.Gate.Key()}, true
+			if atlantisOn(in) {
+				return &Action{Kind: "view", View: "plan", ID: g.Gate.Cmd, Label: "plan " + g.Gate.Key()}, true
+			}
 		}
 		return nil, false
 	}

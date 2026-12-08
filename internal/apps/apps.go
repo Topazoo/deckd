@@ -236,6 +236,7 @@ func (p *Poller) Poll(ctx context.Context) {
 		p.mu.Lock()
 		switch {
 		case p.only != nil && !p.only[r.name]:
+		case !p.cfg.ToolOn(readTool[r.name]) && readTool[r.name] != "": // a tool that is off is never read
 		case p.busy[r.name]:
 		case !now.Add(tickSlack).Before(p.next[r.name]):
 			p.busy[r.name] = true
@@ -244,6 +245,10 @@ func (p *Poller) Poll(ctx context.Context) {
 		p.mu.Unlock()
 	}
 }
+
+// readTool names the tool a read belongs to (config.Config.ToolOn). The call and the Mac's mic are read for everyone:
+// a call's keys show only while you are in one.
+var readTool = map[string]string{"slack": "slack", "browser": "browser", "aws": "aws"}
 
 // tickSlack lets a read run on the tick just before it is due: Run ticks every second, so a 3-second read would
 // otherwise slip to 4 whenever a tick lands a moment early.
