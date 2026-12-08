@@ -128,6 +128,18 @@ test('Teams: reads the call; the hang-up button means joined', () => {
   assert.equal(p.els[2].clicks, 1)
 })
 
+test('Teams for work at teams.cloud.microsoft reads the call as Teams', () => {
+  const p = page('teams.cloud.microsoft', '/v2/', [
+    { sel: ['#microphone-button'], attrs: { 'aria-label': 'Mute mic (⇧ ⌘ M)' } },
+    { sel: ['#hangup-button'], attrs: { 'aria-label': 'Leave (⇧ ⌘ H)' } }
+  ])
+  const s = p.last()
+  assert.equal(s.app, 'teams')
+  assert.equal(s.url, 'https://teams.cloud.microsoft/v2/')
+  assert.equal(s.joined, true)
+  assert.equal(s.mic, 'on')
+})
+
 test('Teams: without the hang-up button it is not a call', () => {
   const p = page('teams.live.com', '/v2/', [{ sel: ['#microphone-button'], attrs: { 'aria-label': 'Mute mic' } }])
   assert.equal(p.last().joined, false)

@@ -38,8 +38,12 @@ const (
 	maxPerSecond = 20               // messages a connection may send in a second; the extension sends a few
 )
 
-// teamsLink is Microsoft Teams on the web, work or personal.
-var teamsLink = regexp.MustCompile(`^https://teams\.(?:microsoft|live)\.com/[^\s]*$`)
+// retryEvery is how often Serve tries a port that is in use again.
+var retryEvery = 2 * time.Second
+
+// teamsLink is Microsoft Teams on the web: work and school accounts at teams.cloud.microsoft (and the older
+// teams.microsoft.com), personal ones at teams.live.com.
+var teamsLink = regexp.MustCompile(`^https://teams\.(?:cloud\.microsoft|microsoft\.com|live\.com)/[^\s]*$`)
 
 // report is what the extension says about the call tab it watches in one browser.
 type report struct {
@@ -84,9 +88,25 @@ func New(extensionID string, kick func()) *Bridge {
 
 // Serve listens on 127.0.0.1:port until ctx ends.
 func (b *Bridge) Serve(ctx context.Context, port int) error {
-	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if err != nil {
-		return err
+	// A port in use (the last run still stopping, or a preview) is tried again until it is free: the bridge gave up
+	// for the whole run, 1 of 18 starts in a day (audit 2026-12-08). The first failure is logged once.
+	var ln net.Listener
+	for tried := false; ; tried = true {
+		var err error
+		if ln, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err == nil {
+			if tried && b.Log != nil {
+				b.Log("calls bridge: listening on port %d", port)
+			}
+			break
+		}
+		if !tried && b.Log != nil {
+			b.Log("calls bridge: %v; trying again every %v", err, retryEvery)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(retryEvery):
+		}
 	}
 	srv := &http.Server{Handler: b, ReadHeaderTimeout: 5 * time.Second}
 	go func() {

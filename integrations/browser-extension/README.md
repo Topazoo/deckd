@@ -6,7 +6,7 @@ press a key on the deck.
 
 ## What it does and does not do
 
-- It runs only on `meet.google.com`, `teams.microsoft.com` and `teams.live.com` pages.
+- It runs only on `meet.google.com`, `teams.cloud.microsoft`, `teams.microsoft.com` and `teams.live.com` pages.
 - It reads the call's own buttons and clicks one when deckd asks for mic, camera, hand or leave. Leave needs a hold on
   the deck; when Meet asks whether to leave or end the call for everyone, it chooses "just leave the call".
 - It talks only to deckd on this Mac, over `ws://127.0.0.1:47391/meet`. deckd accepts that connection only from this
