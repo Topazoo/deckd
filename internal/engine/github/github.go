@@ -72,6 +72,8 @@ const frag = `fragment P on PullRequest { number title url state isDraft mergeab
   author { login } headRefOid baseRefName updatedAt mergedAt
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state contexts(first: 50) { nodes {
     ... on CheckRun { name conclusion status startedAt } ... on StatusContext { context state description } } } } } } }
+  recent: commits(last: 10) { nodes { commit { committedDate messageHeadline parents { totalCount }
+    signature { isValid signer { login } } } } }
   reviews(last: 20) { nodes { author { login } state submittedAt } }
   comments(last: 20) { nodes { author { login } createdAt body url } } }`
 
@@ -186,7 +188,13 @@ type rawPR struct {
 	HeadRefOid  string `json:"headRefOid"`
 	BaseRefName string `json:"baseRefName"`
 	MergedAt    string `json:"mergedAt"`
-	Commits     struct {
+	// Recent is the last commits, oldest first: what the bot's verdict is dated against (codeAt).
+	Recent struct {
+		Nodes []struct {
+			Commit recentCommit `json:"commit"`
+		} `json:"nodes"`
+	} `json:"recent"`
+	Commits struct {
 		Nodes []struct {
 			Commit struct {
 				CommittedDate     string `json:"committedDate"`
@@ -240,6 +248,43 @@ func failingConclusion(s string) bool {
 		return true
 	}
 	return false
+}
+
+type recentCommit struct {
+	CommittedDate   string `json:"committedDate"`
+	MessageHeadline string `json:"messageHeadline"`
+	Parents         struct {
+		TotalCount int `json:"totalCount"`
+	} `json:"parents"`
+	Signature *struct {
+		IsValid bool `json:"isValid"`
+		Signer  *struct {
+			Login string `json:"login"`
+		} `json:"signer"`
+	} `json:"signature"`
+}
+
+// baseUpdate is a merge GitHub made to bring the branch up to date with its base (the Update branch button): two
+// parents, GitHub's own signature (web-flow), and GitHub's message. It adds no code for the bot to review. A merge
+// made anywhere else may carry hand-made conflict fixes, and a name alone can be typed on any laptop.
+func baseUpdate(c recentCommit, base string) bool {
+	return c.Parents.TotalCount == 2 && c.Signature != nil && c.Signature.IsValid && c.Signature.Signer != nil &&
+		c.Signature.Signer.Login == "web-flow" && strings.HasPrefix(c.MessageHeadline, "Merge branch '"+base+"' into ")
+}
+
+// codeAt is when the branch last got code to review: its newest commit that is not a base update, or the oldest in
+// view when every one is. An approval before only base updates stays fresh: in a repo that requires up-to-date
+// branches it read BOT: OLD after each update, 21 of 48 merges in a week (audit 2026-12-08).
+func codeAt(pr *rawPR, head time.Time) time.Time {
+	at := head
+	for i := len(pr.Recent.Nodes) - 1; i >= 0; i-- {
+		c := pr.Recent.Nodes[i].Commit
+		at = ts(c.CommittedDate)
+		if !baseUpdate(c, pr.BaseRefName) {
+			break
+		}
+	}
+	return at
 }
 
 // Summarize turns GitHub's answer into the deck's PR.
@@ -353,7 +398,7 @@ func Summarize(key string, pr *rawPR, now time.Time) PR {
 	switch {
 	case len(evs) == 0:
 		out.Bot = "none"
-	case evs[0].at.Before(out.PushedAt):
+	case evs[0].at.Before(codeAt(pr, out.PushedAt)):
 		out.Bot = "stale"
 	case evs[0].verdict == "APPROVE":
 		out.Bot = "approved"
