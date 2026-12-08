@@ -20,7 +20,7 @@ Only the latest release is supported.
 | What each session is doing | its transcript in `~/.claude/projects` (read only, from the end) | states, questions, offered commands, links |
 | Your pull requests | `gh` (your own sign-in; the deck never sees the token) | PR status and gates |
 | When your AWS sign-in runs out | `expiresAt` in `~/.aws/sso/cache`; the token itself is never kept or logged | the sign-in key |
-| Idle time and screen lock | `ioreg` | the away face, and nothing runs while the screen is locked; while it is locked or no deckd key shows, the deck reads less and runs no AppleScript |
+| Idle time and screen lock | `ioreg` | the away face, and nothing runs while the screen is locked; while it is locked or no deckd key shows, the deck reads less: no browser, mic or call scripts, and Terminal's front tab at most once a minute |
 | The time zone | where `/etc/localtime` points, after the Mac wakes | to restart deckd when you travelled, so times show in the new zone |
 | The clipboard | only when you tap START, at most 2 KB, kept in memory | to see whether it holds a link a launcher takes |
 | Your calendar's meetings | its iCalendar feed, whose address is in the Keychain item "deckd calendar" | the MEETINGS page and the JOIN key |
