@@ -1,6 +1,7 @@
 package live
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -69,4 +70,30 @@ func TestAPublishedLinkSurvivesARestart(t *testing.T) {
 	f.stop()
 	f.start()
 	f.waitFor("the published link after a restart", has)
+}
+
+// A restart keeps what a chat mentioned before the part a start reads first: its PRs and links, Slack's too. A
+// restart forgot 58 of 68 PRs (audit 2026-12-08); the rest of each transcript is read in the background.
+func TestARestartKeepsWhatAChatMentionedEarlier(t *testing.T) {
+	const link = "https://claude.ai/artifact/ZyXwVuTsRqPoNmLkJiHgFe"
+	f := newFixture(t)
+	f.append(prompt("open the PR", -3*time.Hour),
+		reply("Opened https://github.com/Ledgerly/api/pull/42 and posted in https://acme.slack.com/archives/C0123ABCD/p1733650000123456; plan at "+link, -3*time.Hour+time.Minute))
+	f.append(prompt("now the tests", -2*time.Hour))
+	longTurn(f, -2*time.Hour+time.Minute)
+	f.append(reply("Tests pass.", -50*time.Minute))
+	f.append(prompt("anything else?", -10*time.Minute), reply("Nothing else.", -9*time.Minute)) // the first read finds this prompt
+	f.registry("idle")
+	f.start()
+	f.waitFor("the chat's earlier PR and links", func(s Snapshot) bool {
+		x := one(s)
+		if x == nil || !slices.Contains(x.PRs, "Ledgerly/api#42") {
+			return false
+		}
+		has := func(u string) bool { return slices.ContainsFunc(x.Links, func(l LinkSnap) bool { return l.URL == u }) }
+		return has(link) && has("https://acme.slack.com/archives/C0123ABCD/p1733650000123456")
+	})
+	if x := one(f.hub.Snapshot()); !strings.Contains(x.LastText, "Nothing else") {
+		t.Errorf("the earlier read changed the chat's last words: %q", x.LastText)
+	}
 }

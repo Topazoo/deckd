@@ -39,7 +39,6 @@ type Session struct {
 	ReadAt    time.Time // last transcript read
 	ReadErr   string
 	tl        *tail.Tailer
-	keptSig   string // the links last kept for it (linkstore.go)
 }
 
 // ID is the session id.
@@ -106,6 +105,9 @@ type Hub struct {
 	w     *fsnotify.Watcher
 	procs *ProcWatch
 	kick  chan string // poller names to run now
+	// earlier and merges carry the background reads of transcripts' earlier parts (earlier.go).
+	earlier chan earlierJob
+	merges  chan func(*Hub)
 }
 
 // New makes a hub; Run starts it.
@@ -131,7 +133,8 @@ func New(cfg Config) (*Hub, error) {
 	}
 	h := &Hub{cfg: cfg, sessDir: filepath.Join(cfg.Home, ".claude", "sessions"), projects: filepath.Join(cfg.Home, ".claude", "projects"),
 		sessions: map[string]*Session{}, pidOf: map[string]int{}, byPath: map[string]string{}, pending: map[string]bool{},
-		prs: map[string]github.PR{}, sources: map[string]*Source{}, gone: map[string]time.Time{}, kick: make(chan string, 16)}
+		prs: map[string]github.PR{}, sources: map[string]*Source{}, gone: map[string]time.Time{}, kick: make(chan string, 16),
+		earlier: make(chan earlierJob, earlierQueue), merges: make(chan func(*Hub), 4)}
 	for _, k := range sourceNames {
 		h.sources[k] = &Source{}
 	}
@@ -164,7 +167,7 @@ func (h *Hub) Run(ctx context.Context) error {
 	}
 	defer w.Close()
 	h.w = w
-	h.pruneLinks()
+	go h.readEarlier(ctx)
 	procs, err := NewProcWatch()
 	if err != nil {
 		return err
@@ -204,6 +207,11 @@ func (h *Hub) Run(ctx context.Context) error {
 		case r := <-polls:
 			h.mu.Lock()
 			r(h)
+			h.mu.Unlock()
+			h.changed()
+		case m := <-h.merges:
+			h.mu.Lock()
+			m(h)
 			h.mu.Unlock()
 			h.changed()
 		case <-safety.C:
@@ -327,7 +335,8 @@ func (h *Hub) attach(s *Session) bool {
 		off := lineStart(p, fi.Size())
 		s.tl.SetOffset(off)
 		s.tl.SetFile(fi)
-		for n := int64(backfillBytes); ; n *= 4 {
+		n := int64(backfillBytes)
+		for ; ; n *= 4 {
 			s.Model.LastOrigin = model.Unknown // until a prompt is read
 			if _, err := s.tl.Backfill(n); err != nil {
 				s.ReadErr = clip(err.Error(), 80)
@@ -338,10 +347,11 @@ func (h *Hub) attach(s *Session) bool {
 			}
 			s.Model.ResetPending() // read again from further back, to the turn's prompt
 		}
-		h.loadLinks(s)
+		if n < off {
+			h.readLater(s, off) // what the chat mentioned before that part (earlier.go)
+		}
 	}
 	h.poll(s)
-	h.saveLinks(s)
 	if h.w != nil {
 		if err := h.w.Add(p); err != nil {
 			s.ReadErr = clip(err.Error(), 80)
@@ -413,11 +423,7 @@ func (h *Hub) transcriptEvent(id string, ev fsnotify.Event) bool {
 		s.Model = model.New(id)
 		return h.attach(s) || true
 	}
-	moved := h.poll(s)
-	if moved {
-		h.saveLinks(s)
-	}
-	return moved
+	return h.poll(s)
 }
 
 func (h *Hub) dropPid(pid int) bool {

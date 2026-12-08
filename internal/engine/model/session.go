@@ -226,26 +226,58 @@ func (s *Session) init() {
 	s.bg = map[string]time.Time{}
 }
 
-// Recall takes back links and titles kept from an earlier run of the deck: a start reads only the end of a
-// transcript, and 40 of 49 link sightings left that part within an hour (audit 2026-12-08). They come from a file,
-// so each is checked as if new: an https link of a kind the deck lists (its kind worked out again), a title of at
-// most 80 bytes. A link the transcript names again keeps its newer time.
-func (s *Session) Recall(links []Link, titles map[string]string) {
-	for _, l := range links {
-		if !strings.HasPrefix(l.URL, "https://") || len(l.URL) > 2048 || strings.ContainsAny(l.URL, " \t\r\n\"<>") {
-			continue
+// Merge takes what an earlier part of the same transcript mentioned: its PRs, links and their titles, Slack threads,
+// Jira keys and files. A deck start reads only the end of a transcript, so a restart forgot 58 of 68 PRs and most
+// links (audit 2026-12-08); the rest is read in the background into another session and merged here. Both reads went
+// through the same parser, so nothing is checked again. What this session holds stays unless the earlier read saw it
+// later, each map keeps its newest maxPerMap, and the turn's state is not touched.
+func (s *Session) Merge(o *Session) {
+	for k, v := range o.PRs {
+		if old, ok := s.PRs[k]; !ok || old.At.Before(v.At) {
+			s.PRs[k] = v
 		}
-		if old, ok := s.Links[l.URL]; ok && !old.At.Before(l.At) {
-			continue
+	}
+	for k, v := range o.Links {
+		if old, ok := s.Links[k]; !ok || old.At.Before(v.At) {
+			s.Links[k] = v
 		}
-		s.Links[l.URL] = Link{URL: l.URL, Kind: linkKind(l.URL), At: l.At}
+	}
+	for k, v := range o.Threads {
+		if old, ok := s.Threads[k]; !ok {
+			s.Threads[k] = v
+		} else if old.At.Before(v.At) {
+			v.Sent = v.Sent || old.Sent
+			s.Threads[k] = v
+		}
+	}
+	for k, v := range o.Jira {
+		if old, ok := s.Jira[k]; !ok || old.Before(v) {
+			s.Jira[k] = v
+		}
+	}
+	for k, v := range o.Files {
+		if old, ok := s.Files[k]; !ok || old.Before(v) {
+			s.Files[k] = v
+		}
+	}
+	for len(s.PRs) > maxPerMap {
+		oldestPR(s.PRs)
 	}
 	for len(s.Links) > maxPerMap {
 		oldestLink(s.Links)
 	}
-	for u, t := range titles {
-		if _, ok := s.Links[u]; ok && t != "" && s.Titles[u] == "" {
-			s.Titles[u] = clip(t, 80)
+	for len(s.Threads) > maxPerMap {
+		oldestThread(s.Threads)
+	}
+	for len(s.Jira) > maxPerMap {
+		oldestTime(s.Jira)
+	}
+	for len(s.Files) > maxPerMap {
+		oldestTime(s.Files)
+	}
+	for u, t := range o.Titles {
+		if _, ok := s.Links[u]; ok && s.Titles[u] == "" {
+			s.Titles[u] = t
 		}
 	}
 }
@@ -1022,6 +1054,17 @@ func oldestPR(m map[string]PRRef) {
 }
 
 func oldestLink(m map[string]Link) {
+	var k string
+	var t time.Time
+	for kk, v := range m {
+		if k == "" || v.At.Before(t) {
+			k, t = kk, v.At
+		}
+	}
+	delete(m, k)
+}
+
+func oldestThread(m map[string]Thread) {
 	var k string
 	var t time.Time
 	for kk, v := range m {
