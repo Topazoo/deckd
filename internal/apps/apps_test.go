@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 // fake answers commands by their first matching rule and records every script it was given.
 type fake struct {
+	mu    sync.Mutex // reads run on their own goroutines
 	rules []rule
 	ran   []string
 }
@@ -24,6 +26,8 @@ type rule struct {
 
 func (f *fake) run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := name + " " + strings.Join(args, " ")
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.ran = append(f.ran, cmd)
 	for _, r := range f.rules {
 		if strings.Contains(cmd, r.match) {

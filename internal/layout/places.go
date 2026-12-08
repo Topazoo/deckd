@@ -122,8 +122,8 @@ type linkSeen struct {
 func sitesPage(in Input) [N]Key {
 	var items []Key
 	shown := map[string]bool{}
-	// The first site in the settings (the home page) keeps the first key, as the docs page's first does (round 7:
-	// home sat in a different place on each page); then the sites chats linked, newest first; then the rest.
+	// The first site in the settings (the home page) keeps the first key, as the docs page's first does, so the
+	// home page sits in the same place on both pages; then the sites chats linked, newest first; then the rest.
 	if len(in.Cfg.Sites) > 0 {
 		l := in.Cfg.Sites[0]
 		shown[l.URL] = true
@@ -257,10 +257,10 @@ func macMicKey(in Input) (Key, bool) {
 	}
 	if m.Volume == 0 {
 		return Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MAC MIC MUTED", State: "TAP TO UNMUTE", Lane: face.Turn},
-			Tap: &Action{Kind: "macMic", Label: "unmute the Mac's microphone"}, Ident: "more:macmic:off"}, true
+			Tap: &Action{Kind: "macMic", Text: "on", Label: "unmute the Mac's microphone"}, Ident: "more:macmic:off"}, true
 	}
 	return Key{Face: face.Key{Kind: face.Tile, Icon: "microphone", Name: "MAC MIC ON", State: "TAP TO MUTE", Lane: face.Quiet},
-		Tap: &Action{Kind: "macMic", Label: "mute the Mac's microphone"}, Ident: "more:macmic:on"}, true
+		Tap: &Action{Kind: "macMic", Text: "off", Label: "mute the Mac's microphone"}, Ident: "more:macmic:on"}, true
 }
 
 // macMuted reports whether the Mac's own microphone is muted: worth seeing from home, and in a call.

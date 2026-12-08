@@ -64,3 +64,27 @@ func TestMeetings(t *testing.T) {
 		t.Fatalf("a meeting with no link: its time, nothing to press: %+v %+v", p[3].Face, p[3].Tap)
 	}
 }
+
+// The JOIN key says when the meeting starts in words that read once: in the last minute before the start it said
+// "STARTS STARTS NOW", because the start words already began with STARTS.
+func TestJoinKeyWordsAroundTheStart(t *testing.T) {
+	x := inp(t, snapOf(), NewMemory())
+	start := time.Date(2026, 12, 8, 10, 0, 0, 0, time.Local)
+	x.Calendar = calendar.State{Enabled: true, At: start.Add(-time.Hour), Events: []calendar.Event{
+		{UID: "s", Title: "Standup", Start: start, End: start.Add(15 * time.Minute), Link: "https://meet.google.com/abc-defg-hij"},
+	}}
+	for _, c := range []struct {
+		at   time.Duration
+		want string
+	}{
+		{-3 * time.Minute, "STARTS IN 3M"},
+		{-30 * time.Second, "STARTS NOW"},
+		{30 * time.Second, "STARTS NOW"},
+		{2 * time.Minute, "STARTED 2M AGO"},
+	} {
+		x.Now = start.Add(c.at)
+		if k := Layout(x)[14]; k.Face.Name != "JOIN STANDUP" || k.Face.State != c.want {
+			t.Errorf("%v from the start: %q %q, want JOIN STANDUP %q", c.at, k.Face.Name, k.Face.State, c.want)
+		}
+	}
+}

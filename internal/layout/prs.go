@@ -92,7 +92,7 @@ func reason(refusal string, p github.PR) string {
 
 func prName(p github.PR) string { return strings.ToUpper(ShortRepo(p.Repo)) + " #" + itoa(p.Number) }
 
-// prsPage lists his open PRs: ready first, then broken, then waiting on others; newest push first within each.
+// prsPage lists your open PRs: ready first, then broken, then waiting on others; newest push first within each.
 func prsPage(in Input) [N]Key {
 	prs := myPRs(in)
 	type row struct {
@@ -105,8 +105,8 @@ func prsPage(in Input) [N]Key {
 	for _, p := range prs {
 		w, l, r := prStatus(p)
 		if unapplied(p) != "" && len(plansFor(in, p.Key)) > 0 {
-			// A chat offered the apply: the next step is his, so it sits with the ready ones, but grey. Amber here
-			// means ready to merge, as many as the title counts (round 7: three amber keys under "2 TO MERGE"); the
+			// A chat offered the apply: the next step is yours, so it sits with the ready ones, but grey. Amber here
+			// means ready to merge, as many as the title counts (three amber keys under "2 TO MERGE" read as a miscount); the
 			// apply itself is lit on PLANS TO APPLY and on this PR's page.
 			l, r = face.Quiet, 0
 		}
@@ -165,8 +165,8 @@ func fitTitle(t string) string {
 		if n < len(words) {
 			s += "…"
 		}
-		// No quotes: round-5 readers took a bare title for a button before boxes marked buttons (round 6); with the
-		// box rule, quotes only made it read like a prompt or something said (round 7, both readers).
+		// No quotes: boxes mark the buttons, so a bare title does not read as one, and quotes made it read like a
+		// prompt or something said.
 		if render.FlatFits(s) {
 			return s
 		}
@@ -203,7 +203,7 @@ func itsChatKey(in Input, key, what string) Key {
 	}
 	k := tabKey(in, s, DisplayName(s))
 	// Grey on a PR or plan page, whatever the chat is doing: the page's one lit key is its merge or apply. The bubble
-	// still says what the chat is doing (round 7: an idle bubble for a chat that waits on you misled).
+	// still says what the chat is doing (an idle bubble for a chat that waits on you misled).
 	k.Face.Icon = bubbleFor(k.Face.Lane)
 	k.Face.State, k.Face.Lane = "OPEN CHAT", face.Quiet
 	k.Ident = "chatof:" + key + ":" + s.ID
@@ -435,8 +435,8 @@ func planPage(in Input) [N]Key {
 }
 
 // planKey says what the plan would change, as Atlantis reported it, with all three counts so a zero destroy shows
-// too, and opens the plan itself when Atlantis's plan comment was read. Round 7: before a prod apply both readers
-// wanted the change and destroy counts and a way to read the plan from the page that applies it.
+// too, and opens the plan itself when Atlantis's plan comment was read. Before a prod apply, readers wanted
+// the change and destroy counts and a way to read the plan from the page that applies it.
 func planKey(p github.PR, g gates.Gate) Key {
 	id := "plan:changes:" + g.Cmd
 	var f face.Key
@@ -508,8 +508,8 @@ func applyKey(in Input, g live.GateSnap) Key {
 	}
 }
 
-// commandsPage lists the commands chats left for him to run himself. A tap copies the command with "! " in front and
-// brings its chat forward: he pastes it into the chat and presses Return, so the chat runs it and sees the result.
+// commandsPage lists the commands chats left for you to run yourself. A tap copies the command with "! " in front and
+// brings its chat forward: you paste it into the chat and press Return, so the chat runs it and sees the result.
 func commandsPage(in Input) [N]Key {
 	cs := commandsOf(in)
 	names := map[string]string{}
@@ -551,7 +551,7 @@ func commandObject(g live.GateSnap) string {
 	o := g.Offer
 	ref := strings.TrimSpace(o.Ref)
 	switch {
-	case o.Kind == "approve" && ref != "": // only gh pr review reads as an approval: say it is a PR ("#77 of what?", round 7)
+	case o.Kind == "approve" && ref != "": // only gh pr review reads as an approval: say it is a PR ("#77 of what?")
 		return strings.TrimSpace(ShortRepo(o.Repo) + " PR #" + ref)
 	case ref != "":
 		ref = lastSeg(ref)

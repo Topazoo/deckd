@@ -4,6 +4,8 @@
 //
 //	drill raise                       go to every live Claude Code chat, check the right tab came to the front
 //	drill gate -cmd "<gh command>"    run a merge or apply gate through the deck's own path (-live to really run)
+//	drill mic                         mute and unmute the Mac's microphone through the deck's key action, measuring the
+//	                                  input level after each press; the level is put back whatever happens
 package main
 
 import (
@@ -89,6 +91,8 @@ func main() {
 		time.Sleep(2500 * time.Millisecond)
 		app, tty := front()
 		fmt.Printf("deck word: %q ok=%v front=%s tab=%s\n", o.Word, o.OK, app, tty)
+	case "mic":
+		micDrill()
 	case "handoff": // drill handoff <tty> <command line starting "! ">: copy it and bring that chat forward
 		e, _ := env(false)
 		o := e.Perform(context.Background(), layout.Action{Kind: "handoff", Tty: os.Args[2], Text: os.Args[3], Label: "drill handoff"}, false)
@@ -99,6 +103,83 @@ func main() {
 		fmt.Fprintln(os.Stderr, "unknown drill", os.Args[1])
 		os.Exit(2)
 	}
+}
+
+// micLevel is the Mac's input level as macOS reports it, read outside the deck's own code.
+func micLevel() (int, error) {
+	out, err := exec.Command("/usr/bin/osascript", "-e", "input volume of (get volume settings)").Output()
+	if err != nil {
+		return 0, fmt.Errorf("can't read the input level: %w", err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return 0, fmt.Errorf("can't read the input level from %q: %w", out, err)
+	}
+	return n, nil
+}
+
+// micDrill runs the mic drill and exits with its code. The exit waits for runMicDrill to return, so the level is
+// already back where it was: os.Exit skips deferred calls, and the restore is one.
+func micDrill() {
+	os.Exit(runMicDrill())
+}
+
+// runMicDrill presses the deck's Mac mic key four times, as the key's two faces send it: mute, mute again (must
+// change nothing), unmute, unmute again (must change nothing). Each step passes only on the measured level. It
+// returns 0 when every step passed and the level ends where it began, 1 when one did not, 2 when it could not run.
+func runMicDrill() (code int) {
+	before, err := micLevel()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if before == 0 {
+		fmt.Fprintln(os.Stderr, "the microphone is muted now: unmute it first, so the drill can put it back")
+		return 2
+	}
+	defer func() {
+		if !restoreMic(before) && code == 0 {
+			code = 1
+		}
+	}()
+	e, _ := env(false)
+	fails := 0
+	for _, step := range []struct {
+		text, word string
+		want       int
+	}{{"off", "MUTED", 0}, {"off", "MUTED", 0}, {"on", "MIC ON", before}, {"on", "MIC ON", before}} {
+		o := e.Perform(context.Background(), layout.Action{Kind: "macMic", Text: step.text, Label: "drill mic " + step.text}, false)
+		got, err := micLevel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		pass := o.OK && o.Word == step.word && got == step.want
+		if !pass {
+			fails++
+		}
+		fmt.Printf("press %-3s deck word %-8q level %3d (want %q, %d): %s\n", step.text, o.Word, got, step.word, step.want, map[bool]string{true: "pass", false: "FAIL"}[pass])
+	}
+	if fails > 0 {
+		return 1
+	}
+	return 0
+}
+
+// restoreMic puts the input level back to before, outside the deck's code, when the drill left it anywhere else,
+// and reports whether it reads as before afterwards.
+func restoreMic(before int) bool {
+	if now, err := micLevel(); err == nil && now == before {
+		return true
+	}
+	_ = exec.Command("/usr/bin/osascript", "-e", "set volume input volume "+strconv.Itoa(before)).Run() // #nosec G204 -- a fixed path; the script holds only a number the drill read itself
+	now, err := micLevel()
+	if err != nil || now != before {
+		fmt.Fprintf(os.Stderr, "could not put the input level back to %d (it reads %d, %v): set it in System Settings, Sound, Input\n", before, now, err)
+		return false
+	}
+	fmt.Printf("the drill left the level elsewhere and put it back to %d\n", before)
+	return true
 }
 
 func env(dry bool) (*actions.Env, *config.Config) {

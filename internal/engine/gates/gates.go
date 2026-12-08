@@ -1,9 +1,9 @@
 // Package gates handles the commands only you run: merging a PR and posting an Atlantis apply. The deck reads an
 // offered "! " line into a structure, checks it against the PR's live state, rebuilds the command from the structure
-// (it never runs Claude's text), and runs it only on a completed hold of that gate's own key (the author's note 4: "The
-// deck can run a merge or apply if I press the specific button").
+// (it never runs Claude's text), and runs it only on a completed hold of that gate's own key: a merge or an apply
+// happens because you pressed that one key, never because a chat asked.
 //
-// Ported from the deck's engine/gates.mjs (2026-12-07), with three changes found against his typed history (958 merge
+// Ported from the deck's engine/gates.mjs (2026-12-07), with three changes found against the author's typed history (958 merge
 // commands, 2026-10 to 12-07):
 //   - flags are read as gh reads them: "--delete-branch=false" keeps the branch (6 commands had a value), short
 //     flags count, and a flag the deck does not know makes the line one to run by hand;

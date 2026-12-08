@@ -13,6 +13,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,7 @@ import (
 	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/engine/model"
+	_ "github.com/topazoo/deckd/internal/extensions" // files there register themselves (EXTENDING.md)
 	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/intake/safe"
 	"github.com/topazoo/deckd/internal/layout"
@@ -51,6 +53,7 @@ import (
 	"github.com/topazoo/deckd/internal/render/label"
 	"github.com/topazoo/deckd/internal/replay"
 	"github.com/topazoo/deckd/internal/scripts"
+	"github.com/topazoo/deckd/internal/sources"
 )
 
 func main() {
@@ -200,13 +203,21 @@ func frame(args []string) int {
 	go approver.Check(ctx)
 	meetings := calendar.New(calendar.KeychainFeed, cfg.CalendarEmail, nil)
 	go meetings.Check(ctx)
+	// The app reads that need no permission (Slack's badge, the Mac's input level, the AWS roles): run from a shell,
+	// reading the browser or Zoom would make macOS ask on the shell's behalf.
+	desk := apps.New(cfg, apps.SystemRun, nil, nil).Only("slack", "mic", "aws")
+	go desk.Run(ctx)
+	extSources := sources.Start(ctx, nil)
 	<-ctx.Done()
 	v := layout.View{Name: *view, Entered: time.Now()}
 	if name, id, ok := strings.Cut(*view, ":"); ok {
 		v = layout.View{Name: name, ID: id, Entered: time.Now()}
 	}
 	mem := layout.Load(filepath.Join(stateDir(), "spots.json"))
-	keys := layout.Layout(layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg, Auto: approver.State(), Calendar: meetings.State()})
+	// The keep-awake the deck started, read the way the device reads it (only reads: awake.json and a signal-0 check).
+	awake := (&actions.Env{AwakePath: filepath.Join(stateDir(), "awake.json"), Run: actions.SystemRunner()}).AwakeUntil(time.Now())
+	keys := layout.Layout(layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg, Auto: approver.State(), Calendar: meetings.State(),
+		Apps: desk.State(), Ext: extSources.Values(), AwakeUntil: awake})
 	faces := make([]face.Key, len(keys))
 	for i, k := range keys {
 		faces[i] = k.Face
@@ -257,6 +268,7 @@ func previewCmd(args []string) int {
 	desk := apps.New(cfg, apps.SystemRun, func() string { return hub.Snapshot().Focus.App }, kick)
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
 	desk.SetCalls(calls)
+	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
 	// The preview reads auto-approve but never acts on it: the deck's own process does.
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), nil, kick).ReadOnly()
@@ -265,8 +277,9 @@ func previewCmd(args []string) int {
 		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(), DryRun: !*live_,
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	scriptRunner := scripts.New(cfg, kick)
+	extSources := sources.Start(ctx, kick)
 	r := deck.New(deck.Config{
-		Ext:      scriptRunner.Results,
+		Ext:      extOf(scriptRunner.Results, extSources.Values),
 		Apps:     desk.State,
 		Auto:     approver.State,
 		Calendar: meetings.State,
@@ -436,12 +449,75 @@ func doctor() int {
 	say(err == nil, "claude", errText(err))
 	_, err = os.Stat("/Applications/Elgato Stream Deck.app")
 	say(err == nil, "stream deck app", errText(err))
+	if err == nil {
+		deviceProfiles(say)
+	}
 	fmt.Printf("     %-16s %s\n", "actions", strings.Join(actions.Kinds(), ", "))
 	fmt.Printf("     %-16s %s\n", "tiles", strings.Join(layout.Tiles(), ", "))
 	if bad > 0 {
 		return 1
 	}
 	return 0
+}
+
+// deviceProfiles says which profile the Stream Deck app has set for each device. The app announces deckd's keys only
+// while the device shows a page holding them, so on any other profile the deck runs but cannot draw. The app's
+// settings are read through `defaults` (its live values, not a stale file), and only their Devices part is kept.
+func deviceProfiles(say func(ok bool, what, detail string)) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	devices, err := exec.CommandContext(ctx, "/usr/bin/defaults", "export", "com.elgato.StreamDeck", "-").Output()
+	if err == nil {
+		extract := exec.CommandContext(ctx, "/usr/bin/plutil", "-extract", "Devices", "json", "-o", "-", "-")
+		extract.Stdin = bytes.NewReader(devices)
+		devices, err = extract.Output()
+	}
+	var ds []deck.DeviceProfile
+	if err == nil {
+		home, _ := os.UserHomeDir()
+		ds, err = deck.DeviceProfiles(devices, filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3"), bundle.PluginUUID)
+	}
+	if err != nil {
+		fmt.Printf("     %-16s %s\n", "device profile", "unknown: "+err.Error())
+		return
+	}
+	for _, v := range profileVerdicts(ds) {
+		say(v.ok, "device profile", v.detail)
+	}
+}
+
+type verdict struct {
+	ok     bool
+	detail string
+}
+
+// profileVerdicts is doctor's line for each device. deckd draws on any device whose profile holds its keys, so while
+// one does, a device on another profile is only noted; with none, each says what to pick.
+func profileVerdicts(ds []deck.DeviceProfile) []verdict {
+	drawn := ""
+	for _, d := range ds {
+		if d.Keys > 0 && drawn == "" {
+			drawn = d.Device
+		}
+	}
+	out := make([]verdict, 0, len(ds))
+	for _, d := range ds {
+		var v verdict
+		switch {
+		case d.Keys > 0:
+			v = verdict{true, fmt.Sprintf("%s is set to %q, with %d deckd keys", d.Device, d.Profile, d.Keys)}
+		case drawn != "":
+			v = verdict{true, fmt.Sprintf("%s is set to %q, with no deckd keys; deckd draws on %s", d.Device, d.Profile, drawn)}
+		case d.Err != "":
+			v = verdict{false, fmt.Sprintf("%s: its profile could not be read (%s): pick deckd's profile in the Stream Deck window", d.Device, d.Err)}
+		case !d.Found:
+			v = verdict{false, fmt.Sprintf("%s is set to a profile missing from the app's profiles (%s): pick deckd's profile in the Stream Deck window", d.Device, d.Profile)}
+		default:
+			v = verdict{false, fmt.Sprintf("%s is set to %q, which has no deckd keys, so the deck cannot draw: pick deckd's profile in the Stream Deck window", d.Device, d.Profile)}
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func errText(err error) string {
@@ -496,6 +572,7 @@ func plugin(args []string) int {
 
 	spots := filepath.Join(dir, "spots.json")
 	mem := layout.Load(spots)
+	idle := idleRead // read once: goroutines that outlive plugin() never see a test put it back
 	desk := apps.New(cfg, apps.SystemRun, func() string { return hub.Snapshot().Focus.App }, func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()
@@ -503,6 +580,7 @@ func plugin(args []string) int {
 	})
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
 	desk.SetCalls(calls)
+	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), approvalLog(receipts), func() {
 		if r := rt.Load(); r != nil {
@@ -526,8 +604,13 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	})
+	extSources := sources.Start(ctx, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	})
 	r := deck.New(deck.Config{
-		Ext:      scriptRunner.Results,
+		Ext:      extOf(scriptRunner.Results, extSources.Values),
 		Apps:     desk.State,
 		Auto:     approver.State,
 		Calendar: meetings.State,
@@ -548,7 +631,7 @@ func plugin(args []string) int {
 		},
 		Snap:    hub.Snapshot,
 		Perform: env.Perform,
-		Idle:    func() (time.Duration, bool) { return live.Idle(ctx) },
+		Idle:    func() (time.Duration, bool) { return idle(ctx) },
 		Log:     logf,
 		Memory:  mem,
 		Cfg:     cfg,
@@ -556,6 +639,13 @@ func plugin(args []string) int {
 		Awake:   env.AwakeUntil,
 	})
 	rt.Store(r)
+	// The app announces deckd's keys only while the device shows a profile holding them. Without this line a deck on
+	// another profile looks the same in the log as a working one (seen 2026-12-08: blank for hours after a relaunch).
+	time.AfterFunc(30*time.Second, func() {
+		if r.Shown() == 0 {
+			logf("keys: none shown 30 s after start; the device shows another profile (pick deckd's in the Stream Deck window), or is asleep")
+		}
+	})
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
 	go desk.Run(ctx)
@@ -644,6 +734,24 @@ func openLog(path string) func(string, ...any) {
 		fmt.Fprintf(w, "%s "+format+"\n", append([]any{time.Now().Format("2006-01-02 15:04:05.000")}, a...)...)
 	}
 }
+
+// extOf joins what tiles read from Input.Ext: the script keys' results ("script:<name>") and the registered sources'
+// values (by source name).
+func extOf(parts ...func() map[string]any) func() map[string]any {
+	return func() map[string]any {
+		out := map[string]any{}
+		for _, p := range parts {
+			for k, v := range p() {
+				out[k] = v
+			}
+		}
+		return out
+	}
+}
+
+// idleRead is how long the Mac has been idle and whether its screen is locked; the plugin test replaces it, since a
+// locked screen makes the deck ignore presses.
+var idleRead = live.Idle
 
 // approvalLog writes auto-approve's approvals to the deck's receipts, before and after each runs.
 func approvalLog(r *actions.Receipts) auto.Log {

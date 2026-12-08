@@ -1,5 +1,5 @@
 // Package ask reads what a session needs from you, as a verb and a short object, from Claude Code's recap
-// ("Next: ...") or the turn's last text. Ported from the deck's engine/ask.mjs (2026-12-07); its rules came from his
+// ("Next: ...") or the turn's last text. Ported from the deck's engine/ask.mjs (2026-12-07); its rules came from the author's
 // recaps (824 away_summary records, 2026-10-20 to 12-07) and covered 385 of 736 (52.3%).
 package ask
 

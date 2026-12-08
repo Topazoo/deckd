@@ -9,7 +9,7 @@ import (
 	"github.com/topazoo/deckd/internal/layout"
 )
 
-// The desktop apps' actions. A call control flips something he can see and flip back with the same press (mute,
+// The desktop apps' actions. A call control flips something you can see and flip back with the same press (mute,
 // camera, hand), so it is a Go like bringing a window forward; leaving a call ends something, so it is a Do and
 // needs a hold.
 func init() {
@@ -51,9 +51,13 @@ func focusTab(ctx context.Context, e *Env, a layout.Action) Result {
 	return Result{OK: true, Cmd: cmd}
 }
 
-// openSlack opens a channel in the Slack app. a.ID is the channel id; the workspace comes from the settings.
+// openSlack opens a channel in the Slack app. a.ID is the channel id; the workspace comes from the settings. With no
+// channel (the Slack page's OPEN SLACK key) it opens the workspace.
 func openSlack(ctx context.Context, e *Env, a layout.Action) Result {
 	u := config.SlackChannelURL(e.Cfg.Slack.Team, a.ID)
+	if a.ID == "" {
+		u = config.SlackOpenURL(e.Cfg.Slack.Team)
+	}
 	if u == "" {
 		return Result{Word: "NO CHANNEL"}
 	}
@@ -120,7 +124,7 @@ func callFront(ctx context.Context, e *Env, a layout.Action) Result {
 	return Result{Word: "NO CALL"}
 }
 
-// settingsPanes are the System Settings panes a key may open, by name: the ones the deck asks him to allow it in.
+// settingsPanes are the System Settings panes a key may open, by name: the ones the deck asks you to allow it in.
 var settingsPanes = map[string]string{
 	"accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
 	"automation":    "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",

@@ -122,7 +122,7 @@ func TestLabelsMatchJSLocal(t *testing.T) {
 	t.Logf("local corpus: %d items, %d decks (%d where label.mjs throws)", items, decks, throws)
 }
 
-// withLocalGeneric adds the owner's own generic words (his company's name, which the JavaScript engine dropped and
+// withLocalGeneric adds the owner's own generic words (the company's name, which the JavaScript engine dropped and
 // the Go code takes from the settings' labelDrop) from testdata/local/generic.json, for this test only.
 func withLocalGeneric(t *testing.T) {
 	b, err := os.ReadFile("../testdata/local/generic.json")

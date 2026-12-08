@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/topazoo/deckd/internal/engine/live"
 )
 
 // A fake Stream Deck app: the plugin registers, draws all 15 keys from the real renderer, follows a press into the
@@ -24,7 +26,9 @@ func TestPluginAgainstAFakeStreamDeckApp(t *testing.T) {
 	cfgPath := filepath.Join(home, "config.json")
 	os.WriteFile(cfgPath, []byte(`{"githubLogin":"tester"}`), 0o600)
 	t.Setenv("HOME", home)
-	t.Setenv("CLAUDE_DECK_CONFIG", cfgPath)
+	t.Setenv("DECKD_CONFIG", cfgPath)
+	idleRead = func(context.Context) (time.Duration, bool) { return 0, false } // the Mac running the test may be locked
+	t.Cleanup(func() { idleRead = live.Idle })
 
 	type msg struct {
 		Event   string          `json:"event"`

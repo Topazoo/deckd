@@ -40,7 +40,7 @@ func browserKey(in Input) Key {
 	return Key{Face: f, Tap: &Action{Kind: "view", View: "browser", Label: "browser"}, Ident: "browser"}
 }
 
-// browserPage: where to go (docs, sites, artifacts), then the browser's tabs, the ones he was on lately first.
+// browserPage: where to go (docs, sites, artifacts), then the browser's tabs, the ones you were on lately first.
 func browserPage(in Input) (string, string, []Key) {
 	var items []Key
 	for _, k := range []Key{docsKey(in), sitesKey(in), artifactsKey(in)} {
@@ -124,7 +124,7 @@ func tabName(t apps.Tab) string {
 	return out
 }
 
-// slackKey opens the Slack page; its line is what Slack's Dock badge says. Mentions and direct messages ask him
+// slackKey opens the Slack page; its line is what Slack's Dock badge says. Mentions and direct messages ask you
 // something, so they light the key.
 func slackKey(in Input) Key {
 	s := in.Apps.Slack
@@ -169,8 +169,15 @@ func awsPage(in Input) (string, string, []Key) {
 	var items []Key
 	signedIn := !in.Snap.SSO.IsZero() && in.Now.Before(in.Snap.SSO)
 	if !signedIn && in.Cfg.SSO() != "" {
-		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "key", Name: "SIGN IN TO AWS", State: "EXPIRED", Lane: face.Stall, Mark: face.MarkOut},
-			Tap: &Action{Kind: "sso", Label: "aws sso login"}, Ident: "aws:signin"})
+		k := Key{Face: face.Key{Kind: face.Tile, Icon: "key", Name: "SIGN IN TO AWS", State: "EXPIRED", Lane: face.Stall, Mark: face.MarkOut},
+			Tap: &Action{Kind: "sso", Label: "aws sso login"}, Ident: "aws:signin"}
+		if in.Snap.SSOUnsure {
+			// As on home's AWS key: the sign-in ended and AWS could not be asked (offline, say), so no red for what
+			// may be fine. A tap still signs in.
+			k.Face = face.Key{Kind: face.Tile, Icon: "key", Name: "AWS", State: "CAN'T CHECK", Lane: face.Quiet, Mark: face.MarkOut}
+			k.Ident = "aws:unsure"
+		}
+		items = append(items, k)
 	}
 	if in.Cfg.AWSPortal != "" {
 		items = append(items, urlKey("key", "AWS PORTAL", "ALL ACCOUNTS", in.Cfg.AWSPortal, "aws:portal"))
@@ -194,13 +201,16 @@ func awsPage(in Input) (string, string, []Key) {
 		k := urlKey("", label, words, console, "aws:role:"+p)
 		k.Tap.Label = "AWS console " + p
 		if r, ok := checked[p]; ok && !r.OK {
+			// Grey, and the reason in the state line; the account and the role move up to the name lines, since one
+			// account often has several roles out at once, and the key must still say which role
+			// it is.
 			k.Face.Dim = true
 			k.Face.State = r.Err
 			if r.Err == "NO ACCESS" {
-				k.Face.State = words + " · NO ACCESS"
-				if len([]rune(k.Face.State)) > 19 {
-					k.Face.State = "NO ACCESS NOW"
-				}
+				k.Face.State = "NO ACCESS NOW"
+			}
+			if words != "" {
+				k.Face.Name, k.Face.Lines = "", []string{label, words}
 			}
 		}
 		items = append(items, k)
@@ -275,6 +285,14 @@ func callRow(in Input) int {
 	return Rows - 1
 }
 
+// cantTell is a call control whose state the deck could not read (the page shows its button, not whether it is on).
+// Guessing ON made a tap flip it the wrong way, and a tap that only answered could leave him thinking he had muted, so
+// the key says it cannot tell and a tap brings the call forward, where the app's own button shows the state.
+func cantTell(name, ident, app string) Key {
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "question", Name: name + ": CAN'T TELL", State: "TAP TO SEE " + app, Lane: face.Quiet},
+		Tap: &Action{Kind: "callfront", Label: "go to the call"}, Ident: ident}
+}
+
 // callKeys are the call's controls: mic, camera, hand, leave (a hold), and the call itself. When the deck cannot
 // read the call it says what to turn on in their place.
 func callKeys(in Input) []Key {
@@ -301,17 +319,29 @@ func callKeys(in Input) []Key {
 	}
 	mic := Key{Face: face.Key{Kind: face.Tile, Icon: "microphone", Name: "MIC ON", State: "TAP TO MUTE", Lane: face.Work},
 		Tap: &Action{Kind: "call", Text: "mic", Label: "mute"}, Ident: "call:mic:on"}
-	if c.Mic == "off" {
+	switch {
+	case c.Mic == "off":
 		mic = Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MUTED", State: "TAP TO UNMUTE", Lane: face.Quiet},
 			Tap: &Action{Kind: "call", Text: "mic", Label: "unmute"}, Ident: "call:mic:off"}
-	} else if macMuted(in) { // the call hears nothing anyway: the Mac's own microphone is at zero (MORE unmutes it)
-		mic.Face.State, mic.Face.Lane = "BUT MAC MUTED", face.Turn
+	case macMuted(in):
+		// The call's mic is on (or unread), but the Mac's own microphone is at zero, so the call hears nothing. What
+		// you want from this key then is to be heard: it unmutes the Mac. (The Mac mic key on MORE is out of reach
+		// while a call holds the bottom row.)
+		mic = Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MAC MIC MUTED", State: "TAP TO UNMUTE", Lane: face.Turn},
+			Tap: &Action{Kind: "macMic", Text: "on", Label: "unmute the Mac's microphone"}, Ident: "call:mic:macmuted"}
+	case c.Mic == "":
+		// The call showed no mic state (its button changed): see cantTell.
+		mic = cantTell("MIC", "call:mic:unknown", app)
 	}
 	cam := Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "CAMERA ON", State: "TAP TO STOP", Lane: face.Work},
 		Tap: &Action{Kind: "call", Text: "cam", Label: "camera off"}, Ident: "call:cam:on"}
-	if c.Cam == "off" {
+	switch c.Cam {
+	case "off":
 		cam = Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera-slash", Name: "CAMERA OFF", State: "TAP TO START", Lane: face.Quiet},
 			Tap: &Action{Kind: "call", Text: "cam", Label: "camera on"}, Ident: "call:cam:off"}
+	case "":
+		// Guessing ON here made a tap over a camera that was off turn it on: see cantTell.
+		cam = cantTell("CAMERA", "call:cam:unknown", app)
 	}
 	hand := blank()
 	switch c.Hand {

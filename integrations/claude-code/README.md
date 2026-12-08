@@ -1,10 +1,11 @@
 # deck-state
 
-A Claude Code plugin for deckd, the Stream Deck program. While a Claude
-Code session runs, this plugin keeps one small JSON file about that session up
-to date. The deck reads it to show whether the session is busy, waiting on you
-or idle, what started and ended its last turn, and how much of your rate limits
-is used, instead of guessing those from transcripts.
+A Claude Code plugin that keeps one small JSON file about each running
+session up to date: whether it is busy, waiting on you or idle, what it waits
+for, what started and ended its last turn, and how much of your rate limits is
+used. It is for programs that want those states exactly instead of inferring
+them from transcripts. deckd itself reads Claude Code's own session list and
+transcripts, and runs without this plugin.
 
 ## Where it writes
 

@@ -1,14 +1,14 @@
 // Package layout decides what each of the 15 keys shows and what a press on it does, from the engine's snapshot.
 //
-// The deck is a home page and pages under it (the pages-and-menus design of 2026-12-08, checked by cold readers):
+// The deck is a home page and pages under it (the pages-and-menus design of 2026-12-08, checked with first-time readers):
 //
 //	home   chat  chat  chat  ALL CHATS  NEW CHAT      chats waiting on you, newest first; the rest one press away
 //	       AWS   COMMANDS  PLANS  PRS  CLAUDE USE     in the order they have to happen: sign in, run, apply, merge
 //	       DOCS  SITES  ARTIFACTS  (a link)  MORE     places
 //
 // Every page has BACK top left and its title beside it. A chevron in a key's corner opens a page of keys; an arrow
-// opens something on the Mac. One press grammar: a tap goes, opens or copies; only a hold changes something (a merge
-// or an apply, 1.2 s), on the PR's own page. Layout is pure apart from Memory: the same input gives the same keys, so
+// opens something on the Mac. One press grammar: a tap goes, opens or copies; only a one-second hold changes
+// something (a merge or an apply only on the PR's own page). Layout is pure apart from Memory: the same input gives the same keys, so
 // it can be tested and replayed.
 package layout
 
@@ -33,8 +33,8 @@ const (
 
 // Press timings.
 const (
-	GateHold    = 1200 * time.Millisecond // a merge or an apply
-	DoHold      = 1000 * time.Millisecond // anything else that acts: one second, as its key says (round 7: "how long?")
+	GateHold    = 1000 * time.Millisecond // a merge or an apply: one second too, as its key says
+	DoHold      = 1000 * time.Millisecond // anything else that acts: one second, as its key says
 	ViewTimeout = 60 * time.Second        // a page returns home after this without a press
 	HoldGuard   = 1500 * time.Millisecond // a key whose content changed this recently ignores holds
 	TapGuard    = 400 * time.Millisecond  // ...and taps: a quick extra press after BACK lands on home's top chat

@@ -16,7 +16,7 @@ import (
 // lists these so a chat can be reopened with claude --resume.
 type ClosedSnap struct {
 	ID    string    `json:"id"`
-	Title string    `json:"title"` // the name he gave it, else Claude Code's own title; "" when neither was written
+	Title string    `json:"title"` // the name you gave it, else Claude Code's own title; "" when neither was written
 	Cwd   string    `json:"cwd"`
 	Repo  string    `json:"repo"`
 	At    time.Time `json:"at"` // last activity: the transcript's modification time

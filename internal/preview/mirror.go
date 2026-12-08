@@ -11,7 +11,7 @@ import (
 )
 
 // Mirror keeps the last picture the deck sent to each key and writes them, composed as the device shows them, to
-// one file. It is how to see what the deck shows without standing at it (deckd writes ~/.deckd/live/deck.png,
+// one file. It is how to see what the deck shows without standing at it (deckd writes ~/.deckd/deck.png,
 // private to the owner, like every file the deck keeps).
 type Mirror struct {
 	path string

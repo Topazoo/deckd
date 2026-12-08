@@ -9,9 +9,9 @@ import (
 )
 
 // The key styles of 2026-12-08, the pages-and-menus design: Tile, Chat, Count, Meter and Flat. Each is drawn
-// full-bleed on the key (the device's own bezel rounds the corners). Geometry is the round-3 mock's CSS (scratchpad
-// mock/gen3.py) turned into baselines: words in DIN Condensed Bold, numbers in DIN Alternate Bold, an icon above the
-// words, the corner mark top right. The rules the cold readers checked:
+// full-bleed on the key (the device's own bezel rounds the corners). Geometry is the design mock's CSS turned into
+// baselines: words in DIN Condensed Bold, numbers in DIN Alternate Bold, an icon above the words, the corner mark
+// top right. The rules, each checked with first-time readers:
 //   - a key that needs you is filled amber; broken is filled red; working is blue; done is green; a zero count is grey;
 //   - a chevron in the corner opens a page of keys; an arrow opens something on the Mac;
 //   - a key you only read (Flat) is text on black, with no box.
@@ -305,7 +305,7 @@ func (d *drawer) wordsTile(words, given []string, state string, hasState bool, w
 }
 
 // holdFrame is a hold under way: the key's icon, KEEP HOLDING, a bar that fills left to right as the hold goes on,
-// and LET GO = CANCEL. Round 7: a darker band rising behind the words, with a hard line on its edge, looked like a
+// and LET GO = CANCEL. A bar, not a darker band rising behind the words: the band's hard edge looked like a
 // drawing fault until the reader read the caption.
 func (d *drawer) holdFrame(k face.Key, iconCol, wordCol color.NRGBA) {
 	if k.Icon != "" && !d.c.icon(k.Icon, 54, 8, 36, iconCol) {
@@ -586,8 +586,8 @@ func (d *drawer) meter(k face.Key) {
 
 // meterBars draws a Meter key as a title and one row per limit, at most two: the limit's name on the left, the share
 // used on the right, its bar under them; amber words and bar when near the limit. A small line at the bottom says
-// when the nearer limit resets. Each limit keeps its place, so the key never swaps one number for another (round 7:
-// both readers asked whether 36% was used or left, and read the switch to the 5-hour limit as a jump).
+// when the nearer limit resets. Each limit keeps its place, so the key never swaps one number for another (readers
+// asked whether 36% was used or left, and read the switch to the 5-hour limit as a jump).
 func (d *drawer) meterBars(k face.Key) {
 	_, wordCol, _ := d.background(toneOf(k.Lane), false)
 	if title := strings.ToUpper(strings.TrimSpace(k.Name)); title != "" {
@@ -734,7 +734,7 @@ func (d *drawer) flat(k face.Key) {
 
 // heading is a page's title: its words large, a short rule under them so it reads as a heading and not as a key to
 // press, and a small line at the bottom in the words' colour (it was the rule's grey, the hardest text on the page to
-// read for both round-7 readers, and on some pages the only word on how its keys work).
+// read, and on some pages the only word on how its keys work).
 func (d *drawer) heading(words, given []string, state string, wordCol color.NRGBA) {
 	lines, sz, lh := flatLines(words, given)
 	if lines == nil && len(words)+len(given) > 0 {

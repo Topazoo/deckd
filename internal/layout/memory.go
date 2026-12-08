@@ -10,22 +10,22 @@ import (
 	"github.com/topazoo/deckd/internal/engine/model"
 )
 
-// Memory is what layout keeps between frames: which chat sits on which home chat key, and what he has seen. Chat keys
+// Memory is what layout keeps between frames: which chat sits on which home chat key, and what you have seen. Chat keys
 // survive a restart (Save, Load), because positions are muscle memory.
 type Memory struct {
 	Chats   map[string]int       `json:"chats"` // session id -> its place in the home chat row (0 is the leftmost)
-	Seen    map[string]SeenMark  `json:"seen"`  // session id -> the state it was in when he looked
-	Later   map[string]SeenMark  `json:"later"` // session id -> the state he set it aside in (a hold on its key)
+	Seen    map[string]SeenMark  `json:"seen"`  // session id -> the state it was in when you looked
+	Later   map[string]SeenMark  `json:"later"` // session id -> the state you set it aside in (a hold on its key)
 	Pressed map[int]time.Time    `json:"-"`     // key index -> last press
 	Flash   map[string]time.Time `json:"-"`     // ident -> flash until
 
 	chatAt     []int // key index of each home chat key, from the grid
 	front      string
 	frontAt    time.Time
-	waitingOff int // chats waiting on him with no home key this frame; ALL CHATS says so
+	waitingOff int // chats waiting on you with no home key this frame; ALL CHATS says so
 }
 
-// SeenMark is the state a session was in when he looked at it.
+// SeenMark is the state a session was in when you looked at it.
 type SeenMark struct {
 	State string    `json:"state"`
 	At    time.Time `json:"at"`
@@ -83,7 +83,7 @@ func (m *Memory) Save(path string) error {
 	return os.Rename(tmp, path)
 }
 
-// MarkSeen records that he looked at a session (raised it from the deck, or its tab sat in front).
+// MarkSeen records that you looked at a session (raised it from the deck, or its tab sat in front).
 func (m *Memory) MarkSeen(s live.SessionSnap, now time.Time) {
 	m.Seen[s.ID] = SeenMark{State: s.Lane + "|" + s.State, At: now}
 }
@@ -96,17 +96,17 @@ func (m *Memory) SetAside(id string, s live.SessionSnap, now time.Time) {
 	}
 }
 
-// setAside reports whether he set s aside in the state it is still in.
+// setAside reports whether you set s aside in the state it is still in.
 func (m *Memory) setAside(s live.SessionSnap) bool {
 	mk, ok := m.Later[s.ID]
 	return ok && mk.State == s.Lane+"|"+s.State && (s.Since.IsZero() || !s.Since.After(mk.At))
 }
 
-// stillAsks reports whether a chat has stopped on something only he can move: a question, a permission prompt, a
-// plan, an offered command, a usage limit or an API error, or a finished turn whose last reply asks him something.
-// Looking at such a chat does not clear it (user report, 2026-12-08: "detecting if a chat is still stalled even after I
-// view"); only the chat moving on does, or a hold that sets it aside. A finished turn that asks nothing (a report) is
-// done once he has read it.
+// stillAsks reports whether a chat has stopped on something only you can move: a question, a permission prompt, a
+// plan, an offered command, a usage limit or an API error, or a finished turn whose last reply asks you something.
+// Looking at such a chat does not clear it, since a chat you looked at and left is still stalled on you; only the
+// chat moving on does, or a hold that sets it aside. A finished turn that asks nothing (a report) is
+// done once you have read it.
 func stillAsks(s live.SessionSnap) bool {
 	switch s.Lane {
 	case model.LaneDecide, model.LaneStall:
@@ -125,8 +125,8 @@ func (m *Memory) FlashKey(ident string, now time.Time) {
 	m.Flash[ident] = now.Add(1500 * time.Millisecond)
 }
 
-// seen reports whether he has looked at s since it reached its current state. The state must match and must have
-// begun before he looked: a chat that waited, worked while he was away and waits again is not seen.
+// seen reports whether you have looked at s since it reached its current state. The state must match and must have
+// begun before you looked: a chat that waited, worked while you were away and waits again is not seen.
 func (m *Memory) seen(s live.SessionSnap) bool {
 	mk, ok := m.Seen[s.ID]
 	return ok && mk.State == s.Lane+"|"+s.State && (s.Since.IsZero() || !s.Since.After(mk.At))
@@ -182,18 +182,18 @@ func (m *Memory) observe(in Input) {
 	}
 }
 
-// Tiers of the home chat row: what a chat asks of him, most first. A blocked chat (a question, a permission prompt,
-// a plan, a commit waiting to be signed) holds its key until it is answered. A chat still stopped on him after he
-// looked keeps its key too, after the ones he has not seen; a finished report leaves once he has seen it.
+// Tiers of the home chat row: what a chat asks of you, most first. A blocked chat (a question, a permission prompt,
+// a plan, a commit waiting to be signed) holds its key until it is answered. A chat still stopped on you after you
+// looked keeps its key too, after the ones you have not seen; a finished report leaves once you have seen it.
 const (
 	tierBlocked = iota
 	tierStopped // a usage limit or an API error
 	tierWaiting // a finished turn, or a command offered at its end
-	tierSeen    // seen, and still stopped on him
+	tierSeen    // seen, and still stopped on you
 	tierNone    = -1
 )
 
-// blockedStates are the decide-lane states that stop a chat until he answers.
+// blockedStates are the decide-lane states that stop a chat until you answer.
 var blockedStates = map[string]bool{"APPROVE?": true, "ANSWER?": true, "PLAN OK?": true, "SIGN": true}
 
 // rowTier says whether a chat belongs in the home chat row, and how much.
@@ -214,7 +214,7 @@ func rowTier(s live.SessionSnap, seen bool) int {
 		return tierWaiting
 	}
 	// A grey chat (a peer or task report that asked nothing) is not in the row: the row is what waits on you, and a
-	// grey key there said IDLE beside chats that do wait (round 7).
+	// grey key there said IDLE beside chats that do wait.
 	return tierNone
 }
 
@@ -228,8 +228,8 @@ func (m *Memory) chatPressedRecently(place int, now time.Time) bool {
 
 // assignChats keeps the home chat row stable: a chat keeps its key while it still belongs in the row; a new one
 // takes the leftmost free key; when no key is free it takes the key of the chat that asks least (an update before a
-// finished turn, then the one waiting longest), since the newest finished chat is the one he picks most. A key
-// pressed in the last SpotGuard keeps its chat, so nothing moves under his finger.
+// finished turn, then the one waiting longest), since the newest finished chat is the one you pick most. A key
+// pressed in the last SpotGuard keeps its chat, so nothing moves under your finger.
 func (m *Memory) assignChats(sessions []live.SessionSnap, now time.Time) {
 	n := len(m.chatAt)
 	type cand struct {
@@ -302,7 +302,7 @@ func (m *Memory) assignChats(sessions []live.SessionSnap, now time.Time) {
 					worst = p
 				}
 			}
-			// The chat that asks least keeps its key while he has just pressed it: the newcomer waits for it rather
+			// The chat that asks least keeps its key while you have just pressed it: the newcomer waits for it rather
 			// than displacing another chat that would then come back on a different key.
 			if worst >= 0 && !m.chatPressedRecently(worst, now) {
 				w := elig[owner[worst]]

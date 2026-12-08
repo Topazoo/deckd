@@ -113,7 +113,7 @@ func TestEmptyHome(t *testing.T) {
 	}
 }
 
-// The chat row holds the chats waiting on him, newest first, and only those: working and idle chats wait on ALL CHATS.
+// The chat row holds the chats waiting on you, newest first, and only those: working and idle chats wait on ALL CHATS.
 func TestChatRowIsWaitingChatsNewestFirst(t *testing.T) {
 	m := NewMemory()
 	s := snapOf(chat("aa01", "old wait", "turn", "YOUR TURN", 50*time.Minute), chat("aa02", "working", "work", "WORKING", time.Minute),
@@ -134,7 +134,7 @@ func TestChatRowIsWaitingChatsNewestFirst(t *testing.T) {
 	}
 }
 
-// A chat keeps its key while it waits; a new one takes a free key; nothing moves under his finger.
+// A chat keeps its key while it waits; a new one takes a free key; nothing moves under your finger.
 func TestChatKeysAreStable(t *testing.T) {
 	m := NewMemory()
 	s := snapOf(chat("aa01", "one", "turn", "YOUR TURN", 10*time.Minute), chat("aa02", "two", "turn", "YOUR TURN", 5*time.Minute))
@@ -193,7 +193,7 @@ func TestAFullRowReplacesTheOldestWait(t *testing.T) {
 	}
 }
 
-// A chat he looked at leaves the row, unless it is blocked on him; and a chat that waited, worked, and waits again is
+// A chat you looked at leaves the row, unless it is blocked on you; and a chat that waited, worked, and waits again is
 // new, even in the same state word.
 func TestSeenChatsLeaveTheRowButBlockedOnesStay(t *testing.T) {
 	m := NewMemory()
@@ -353,13 +353,41 @@ func TestPRPageMergeKey(t *testing.T) {
 			t.Errorf("%s: %q hold %v, want %q hold %v", c.name, got, k.Hold != nil, c.want, c.hold)
 		}
 		if c.hold {
-			if k.Hold.Kind != "gate" || k.Hold.Gate.Method != "squash" || k.Hold.Heads[c.p.Key] != c.p.HeadOid || k.HoldMs != 1200 {
+			if k.Hold.Kind != "gate" || k.Hold.Gate.Method != "squash" || k.Hold.Heads[c.p.Key] != c.p.HeadOid || k.HoldMs != int(GateHold.Milliseconds()) {
 				t.Errorf("%s: hold %+v gate %+v ms %d", c.name, k.Hold, k.Hold.Gate, k.HoldMs)
 			}
 			if k.Face.State != "SQUASH" {
 				t.Errorf("%s: state %q", c.name, k.Face.State)
 			}
 		}
+	}
+}
+
+// The red count on home names exactly the PRs the PRs page shows as HAS CONFLICTS or CHECKS FAIL, right after the
+// ready ones: a draft with failing checks shows as DRAFT there, so home does not count it (it once said "2 OTHER
+// FAILING" over a page with one).
+func TestFailingCountMatchesThePRsPage(t *testing.T) {
+	ps := []github.PR{pr("o/a#1"),
+		pr("o/b#2", func(p *github.PR) { p.Checks = "fail" }),
+		pr("o/c#3", func(p *github.PR) { p.Mergeable = "CONFLICTING" }),
+		pr("o/d#4", func(p *github.PR) { p.Draft, p.Checks = true, "fail" }),
+		pr("o/e#5", func(p *github.PR) { p.Draft, p.Mergeable = true, "CONFLICTING" })}
+	s := snapOf(chat("aa01", "x", "work", "WORKING", time.Minute))
+	for _, p := range ps {
+		s.PRs[p.Key] = p
+		s.Sessions[0].PRs = append(s.Sessions[0].PRs, p.Key)
+	}
+	home := Layout(inp(t, s, NewMemory()))
+	if home[8].Face.State != "2 OTHER FAILING" {
+		t.Fatalf("home's PRS key says %q, want 2 OTHER FAILING", home[8].Face.State)
+	}
+	x := inp(t, s, NewMemory())
+	x.View = View{Name: "prs"}
+	k := Layout(x)
+	w := []string{k[2].Face.State, k[3].Face.State, k[4].Face.State, k[5].Face.State, k[6].Face.State}
+	failing := map[string]bool{w[1]: true, w[2]: true}
+	if w[0] != "READY" || !failing["CHECKS FAIL"] || !failing["HAS CONFLICTS"] || w[3] != "DRAFT" || w[4] != "DRAFT" {
+		t.Fatalf("PRs page reads %q: want READY, the two failing ones, then the drafts", w)
 	}
 }
 
@@ -560,7 +588,7 @@ func TestLayoutHoldsUpOnRandomSnapshots(t *testing.T) {
 			if (k.Hold != nil) != (k.HoldMs > 0) {
 				t.Fatalf("frame %d key %d: hold %+v holdMs %d", i, idx, k.Hold, k.HoldMs)
 			}
-			if k.Hold != nil && (!holdKinds[k.Hold.Kind] || (k.Hold.Kind == "gate" && k.HoldMs != 1200)) {
+			if k.Hold != nil && (!holdKinds[k.Hold.Kind] || (k.Hold.Kind == "gate" && k.HoldMs != int(GateHold.Milliseconds()))) {
 				t.Fatalf("frame %d key %d: hold %+v %d ms", i, idx, k.Hold, k.HoldMs)
 			}
 			if k.Tap != nil && !tapKinds[k.Tap.Kind] {
@@ -692,7 +720,7 @@ func TestAWSKeyWhenItCannotCheck(t *testing.T) {
 func TestARestartKeepsTheChatKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "spots.json")
 	m := NewMemory()
-	a, b := chat("0b8e5d9e-0000-4000-8000-000000000001", "docs refresh", "turn", "WAITING", 3*time.Hour), chat("0b8e5d9e-0000-4000-8000-000000000002", "xero finops", "turn", "WAITING", 2*time.Minute)
+	a, b := chat("0b8e5d9e-0000-4000-8000-000000000001", "docs refresh", "turn", "WAITING", 3*time.Hour), chat("0b8e5d9e-0000-4000-8000-000000000002", "ledger review", "turn", "WAITING", 2*time.Minute)
 	Layout(inp(t, snapOf(a, b), m))
 	before := m.Chats[a.ID]
 	if err := m.Save(path); err != nil {
@@ -724,10 +752,10 @@ func TestAChatThatFinishesWhileAwayIsNotSeen(t *testing.T) {
 		x.Now, x.IdleFor = now.Add(d), idle
 		Layout(x)
 	}
-	at(0, 0, c) // he is there and the chat is working in front
+	at(0, 0, c) // you are there and the chat is working in front
 	at(5*time.Second, 0, c)
 	c.Lane, c.State, c.Since = "turn", "WAITING", now.Add(10*time.Minute)
-	at(10*time.Minute, 9*time.Minute, c) // it finished while he was away (idle 9 minutes)
+	at(10*time.Minute, 9*time.Minute, c) // it finished while you were away (idle 9 minutes)
 	at(10*time.Minute+5*time.Second, 9*time.Minute, c)
 	if m.seen(c) {
 		t.Fatal("marked seen while nobody was at the Mac")
@@ -735,15 +763,15 @@ func TestAChatThatFinishesWhileAwayIsNotSeen(t *testing.T) {
 	if _, ok := m.Chats[c.ID]; !ok {
 		t.Fatal("not on the home row while it waits unseen")
 	}
-	at(10*time.Minute+6*time.Second, 0, c) // he is back: the count starts
-	at(10*time.Minute+9*time.Second, 0, c) // 3 s in front with him there
+	at(10*time.Minute+6*time.Second, 0, c) // you are back: the count starts
+	at(10*time.Minute+9*time.Second, 0, c) // 3 s in front with you there
 	if !m.seen(c) {
-		t.Fatal("not seen after sitting in front while he was there")
+		t.Fatal("not seen after sitting in front while you were there")
 	}
 }
 
-// A look does not clear a chat that is still stopped on him (user report, 2026-12-08): a reply that asks him something, an
-// offered command and an API error keep their keys and colours after he has seen them; a finished report that asks
+// A look does not clear a chat that is still stopped on you: a reply that asks you something, an
+// offered command and an API error keep their keys and colours after you have seen them; a finished report that asks
 // nothing leaves the row; a hold sets a chat aside until it changes.
 func TestAChatStillStalledAfterALookStaysFlagged(t *testing.T) {
 	asks := chat("aa01", "asks", "turn", "YOUR TURN", 10*time.Minute)
@@ -798,7 +826,7 @@ func TestAChatStillStalledAfterALookStaysFlagged(t *testing.T) {
 	}
 }
 
-// A chat key that waits on him holds to set it aside; one that is working has no hold.
+// A chat key that waits on you holds to set it aside; one that is working has no hold.
 func TestAWaitingChatKeyHoldsToSetItAside(t *testing.T) {
 	s := snapOf(chat("aa01", "waits", "turn", "YOUR TURN", time.Minute), chat("aa02", "works", "work", "WORKING", time.Minute))
 	x := inp(t, s, NewMemory())

@@ -3,7 +3,7 @@
 // knows about sessions, GitHub or the Stream Deck.
 package face
 
-// Lane is the state colour of a key. Colour is used only for state (visual language B4, settled 2026-12-07):
+// Lane is the state colour of a key. Colour is used only for state:
 // amber your turn, orange a decision (with a frame), blue working, red stalled, green done, grey quiet.
 type Lane string
 

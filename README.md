@@ -44,6 +44,11 @@ Then quit and reopen the Stream Deck app and double-click `deckd.streamDeckProfi
 `bin/deckd doctor` checks the setup and prints what is missing; `bin/deckd preview` draws the deck in a browser
 window without the hardware.
 
+The deck draws only while the device shows the deckd profile: on any other profile the Stream Deck app never tells
+deckd its keys are there. If the keys stay dark or show another set, pick deckd in the profile menu at the top of the
+Stream Deck window. `bin/deckd doctor` says which profile the app has set for the device, and `~/.deckd/deckd.log`
+says when deckd's keys appear and go.
+
 ## Settings
 
 Settings live in `~/.config/deckd/config.json`. Every field is optional. An example (all values invented):
@@ -88,7 +93,8 @@ Meet and Teams run inside a browser tab, where AppleScript cannot see their butt
 
 | Integration | What it reads | How |
 | --- | --- | --- |
-| Claude Code | sessions, turns, questions, permission prompts, usage | its transcripts under `~/.claude`; the optional plugin in `integrations/claude-code` reports exact states |
+| Claude Code | sessions, turns, questions, permission prompts | its session list and transcripts under `~/.claude` |
+| Claude usage | how much of the five-hour and weekly limits you have used | Claude Code's status line command, `deckd statusline` (below) |
 | GitHub | your pull requests, checks, reviews | the `gh` CLI |
 | Atlantis | plans and applies on pull requests | Atlantis's pull-request comments and statuses |
 | AWS | sign-in expiry, which roles answer now | the SSO cache's expiry time and `aws sts get-caller-identity` per role |
@@ -97,6 +103,19 @@ Meet and Teams run inside a browser tab, where AppleScript cannot see their butt
 | Zoom | mic, camera, hand, leave | the Meeting menu, through System Events |
 | Google Meet, Microsoft Teams (web) | mic, camera, hand, leave | the deckd calls browser extension, over a WebSocket on 127.0.0.1 |
 | Calendar | the next day's meetings and their Meet, Zoom or Teams links | the calendar's iCalendar feed, its address kept in the Keychain |
+
+### Claude usage
+
+The CLAUDE USED key shows how much of Claude's five-hour and weekly limits you have used, and when each resets.
+Claude Code gives those figures only to its status line command, so the deck reads them by being that command. In
+`~/.claude/settings.json`, with the path to your deckd binary:
+
+```json
+"statusLine": { "type": "command", "command": "/path/to/deckd statusline" }
+```
+
+`deckd statusline` keeps the two percentages and their reset times in `~/.deckd/statusline.json` and prints nothing,
+so the status line itself stays empty. Claude Code has one status line, so this replaces any you already have.
 
 ### Calendar
 
@@ -115,15 +134,10 @@ on the home page says JOIN; once you are in the call, the same key takes you bac
 
 ## Extending deckd
 
-- **A key from a script**: add `"scripts": {"name": {...}}` to the settings and put `script:<name>` in the grid. See
-  `internal/scripts`.
-- **A key or page in Go**: `layout.RegisterTile(name, tile)` adds a home key; `layout.RegisterPage(name, page)` adds
-  a page (a title, a line under it, and its keys).
-- **A browser**: `apps.RegisterBrowser(name, apps.Browser{List: ..., Focus: ...})` with two AppleScript scripts, one
-  that lists tabs and one that brings a tab forward. See `internal/apps/browser.go` for Dia, Chrome and Safari.
-- **An action**: `actions.Register(kind, actions.Handler{Effect: ..., Run: ...})`. The effect says what the action
-  may do: `Look` (reads), `Go` (opens or brings forward), `Do` (changes something; the deck only runs it after a
-  hold).
+A new key, page, data source or action is one file in `internal/extensions` that registers itself; a key can also
+be any program that prints JSON, and a browser is two AppleScript scripts. [EXTENDING.md](EXTENDING.md) walks
+through one tested example that has every part, and [ARCHITECTURE.md](ARCHITECTURE.md) shows how a change on your
+Mac reaches a key and how a press reaches an action.
 
 ## Security
 

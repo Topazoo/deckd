@@ -14,6 +14,10 @@ import (
 // The Mac's microphone: a tap mutes it (input level 0) and writes down the level it had; the next tap puts that level
 // back. It is the Mac's own input level, so it works with any call app: a Slack huddle, the Teams app, a call the
 // deck does not know about.
+//
+// The action's Text says which way the key promised: "on" only unmutes and "off" only mutes, so a press does what
+// its key said even when the level changed since the deck last read it (the level is read every 10 seconds). An
+// empty Text flips whatever the level is now.
 
 func init() {
 	Register("macMic", Handler{Effect: Go, Run: macMic})
@@ -22,11 +26,22 @@ func init() {
 // micBack is the level an unmute restores when none was written down (a mute made outside the deck).
 const micBack = 75
 
-func macMic(ctx context.Context, e *Env, _ layout.Action) Result {
+func macMic(ctx context.Context, e *Env, a layout.Action) Result {
 	run := apps.Runner(e.Run.Output)
 	now, err := apps.ReadMic(ctx, run)
 	if err != nil {
 		return Result{Word: "NO MIC", Out: err.Error()}
+	}
+	if e.Apps != nil {
+		// Every press re-reads the key's level, the ones with nothing to do too: a key drawn from a stale read (the
+		// mic unmuted in System Settings since) would otherwise keep showing MUTED for up to 10 seconds.
+		defer e.Apps.Refresh("mic")
+	}
+	switch {
+	case a.Text == "on" && now.Volume > 0:
+		return Result{OK: true, Word: "MIC ON"} // already on: nothing to do
+	case a.Text == "off" && now.Volume == 0:
+		return Result{OK: true, Word: "MUTED"}
 	}
 	want := 0
 	if now.Volume == 0 {
@@ -40,9 +55,6 @@ func macMic(ctx context.Context, e *Env, _ layout.Action) Result {
 		e.saveMic(now.Volume) // before muting: a failed write must not lose the level
 	}
 	got, err := apps.SetMic(ctx, run, want)
-	if e.Apps != nil {
-		e.Apps.Refresh("mic")
-	}
 	if err != nil {
 		return Result{Word: "FAILED", Cmd: cmd, Out: err.Error()}
 	}

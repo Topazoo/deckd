@@ -131,7 +131,7 @@ func TestHubFollowsASessionByEvents(t *testing.T) {
 		return x != nil && x.Lane == "decide" && x.State == "MERGE" && len(x.Gates) == 1 && x.Gates[0].Gate.Kind == "merge"
 	})
 
-	// He prompts; Claude Code marks the session busy.
+	// You prompt; Claude Code marks the session busy.
 	f.append(prompt("also bump the version", 0))
 	f.registry("busy")
 	d := f.waitFor("working", func(s Snapshot) bool { x := one(s); return x != nil && x.Lane == "work" })

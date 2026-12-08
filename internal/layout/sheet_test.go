@@ -39,7 +39,7 @@ func afternoon(now time.Time) live.Snapshot {
 	bank := p("ledgerly/bank-sync#563", "fix(bank-sync): retry the bank feed when it is rate limited", func(x *github.PR) {
 		x.Checks, x.Failing, x.PushedAt = "fail", []string{"integration"}, at(3*time.Hour)
 	})
-	smores := p("ledgerly/demo-app#52", "feat: demo flow for invoice upload", func(x *github.PR) { x.PushedAt = at(time.Hour) })
+	sprout := p("ledgerly/demo-app#52", "feat: demo flow for invoice upload", func(x *github.PR) { x.PushedAt = at(time.Hour) })
 	sdk := p("ledgerly/card-enrollment-sdk#212", "feat(sdk): v2 visual customization", func(x *github.PR) { x.MergeState = "BEHIND" })
 	dw := p("ledgerly/warehouse#219", "chore: nightly card table refresh", func(x *github.PR) { x.Review, x.MergeState = "REVIEW_REQUIRED", "BLOCKED" })
 	infra := p("ledgerly/platform#512", "feat(iam): read-only role for the prod platform", func(x *github.PR) {
@@ -62,8 +62,8 @@ func afternoon(now time.Time) live.Snapshot {
 	c6 := mk("c06", "sandbox self serve", "quiet", "UPDATED", 25*time.Minute)
 	c6.Origin = "notify"
 	c7 := withGate(mk("c07", "platform prod role", "decide", "APPLY", 40*time.Minute), "gh pr comment 512 --repo ledgerly/platform --body 'atlantis apply -p prod-platform'", &infra)
-	c8 := mk("c08", "smores demo", "work", "WORKING", 2*time.Minute)
-	c8.PRs = []string{smores.Key}
+	c8 := mk("c08", "sprout demo", "work", "WORKING", 2*time.Minute)
+	c8.PRs = []string{sprout.Key}
 	c9 := mk("c09", "review bot loop", "quiet", "UPDATED", 4*time.Minute)
 	c9.Origin = "scheduled"
 	c10 := mk("c10", "weekly digest", "quiet", "QUIET", 26*time.Hour)
@@ -75,7 +75,7 @@ func afternoon(now time.Time) live.Snapshot {
 	for _, k := range []string{"sessions", "transcripts", "procs", "focus", "agents", "github", "sso", "usage"} {
 		s.Sources[k] = live.SourceSnap{At: now, OK: true}
 	}
-	for _, x := range []github.PR{spec, bank, smores, sdk, dw, infra, team} {
+	for _, x := range []github.PR{spec, bank, sprout, sdk, dw, infra, team} {
 		s.PRs[x.Key] = x
 	}
 	for i, c := range []struct {

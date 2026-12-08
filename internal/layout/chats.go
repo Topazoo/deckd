@@ -24,7 +24,7 @@ func chatKey(in Input, s live.SessionSnap, name string) Key {
 		}
 	}
 	if model.NeedsYou(s.Lane) && !in.Mem.setAside(s) {
-		// A hold sets it aside until it changes: the way to clear a chat that waits but that he is done with, now that
+		// A hold sets it aside until it changes: the way to clear a chat that waits but that you are done with, now that
 		// a look no longer clears one (stillAsks).
 		k.Hold, k.HoldMs = &Action{Kind: "later", Session: s.ID, Label: "set aside " + name}, int(DoHold.Milliseconds())
 	}
@@ -64,10 +64,9 @@ func bubbleFor(l face.Lane) string {
 }
 
 // offerPage is where a chat that asks to merge or apply leads: that PR's page or that plan's page, which hold both
-// the hold that does it and OPEN CHAT. Both readers of round 6 could not tell whether to answer the chat or press the
-// deck, and in his last 30 days of chats no merge or apply offer (11 measured) was carried out by the chat after his
-// reply. ok is false for any other chat, and for a PR the deck cannot show (not his, or not read yet): that chat
-// goes to its tab as before.
+// the hold that does it and OPEN CHAT, so the choice between pressing the deck and answering the chat is made on
+// one page (shown only the chat, readers could not tell which to do). ok is false for any other chat, and for a PR
+// the deck cannot show (not yours, or not read yet): that chat goes to its tab as before.
 func offerPage(in Input, s live.SessionSnap) (*Action, bool) {
 	if s.Lane != model.LaneDecide {
 		return nil, false
@@ -129,8 +128,8 @@ func chatState(s live.SessionSnap, now time.Time) string {
 			word = s.State // API ERROR
 		}
 	case model.LaneTurn:
-		// The engine's own word. WAITING left both round-7 readers asking "waiting for what?"; YOUR TURN says who
-		// moves next, and rounds 3 and 4 read it right.
+		// Not WAITING, the engine's word, which left readers asking "waiting for what?": YOUR TURN says who
+		// moves next.
 		word = "YOUR TURN"
 		if s.State == "RESUME" {
 			word = "CAN RESUME"
@@ -143,7 +142,7 @@ func chatState(s live.SessionSnap, now time.Time) string {
 		}
 	default:
 		// One word for every grey chat: nothing asked of you. UPDATED beside IDLE read as one state in two words, or
-		// as something waiting (round 7, both readers).
+		// as something waiting.
 		word = "IDLE"
 	}
 	age := ""
@@ -176,7 +175,7 @@ func offerObject(s live.SessionSnap, verb string) string {
 	return ""
 }
 
-// chatLane is a chat's colour: amber while it waits on him and he has not looked (a blocked chat stays amber until
+// chatLane is a chat's colour: amber while it waits on you and you have not looked (a blocked chat stays amber until
 // answered), red while stopped, blue while working, plain otherwise.
 func chatLane(s live.SessionSnap, seen bool) face.Lane {
 	switch s.Lane {
@@ -194,7 +193,7 @@ func chatLane(s live.SessionSnap, seen bool) face.Lane {
 	return face.Quiet
 }
 
-// laneRank orders chats on ALL CHATS after the home row: what asks him first, then working, then the rest.
+// laneRank orders chats on ALL CHATS after the home row: what asks you first, then working, then the rest.
 func laneRank(s live.SessionSnap) int {
 	switch {
 	case s.Lane == model.LaneDecide:
@@ -212,7 +211,7 @@ func laneRank(s live.SessionSnap) int {
 }
 
 // chatsPage lists every open chat: the home row first, in its order, so the two pages agree; then the rest, what asks
-// him first, newest first within each. CLOSED CHATS keeps the corner.
+// you first, newest first within each. CLOSED CHATS keeps the corner.
 func chatsPage(in Input) [N]Key {
 	ss := append([]live.SessionSnap(nil), in.Snap.Sessions...)
 	place := func(s live.SessionSnap) int {
@@ -252,7 +251,7 @@ func closedPage(in Input) [N]Key {
 	items := make([]Key, 0, len(in.Snap.Closed))
 	for _, c := range in.Snap.Closed {
 		name := closedName(c)
-		// The history icon of the CLOSED CHATS key, not a bubble: a closed chat looked like an idle open one (round 7).
+		// The history icon of the CLOSED CHATS key, not a bubble: a closed chat looked like an idle open one.
 		f := face.Key{Kind: face.Chat, Icon: "clock-counter-clockwise", Name: name, State: "CLOSED " + strings.ToUpper(Age(in.Now.Sub(c.At))), Lane: face.Quiet}
 		k := Key{Face: f, Ident: "closed:" + c.ID}
 		if c.Cwd != "" {
@@ -273,8 +272,8 @@ func closedName(c live.ClosedSnap) string {
 	if w := wholeName(it); w != "" {
 		return w
 	}
-	if l := label.Of(it); len(l.Lines) > 0 {
+	if l := label.Of(it); len(l.Lines) > 0 && !nameless(it) {
 		return strings.Join(l.Lines, " ")
 	}
-	return firstNonEmpty(ShortRepo(c.Repo), "chat")
+	return repoName(c.Repo)
 }

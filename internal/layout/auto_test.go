@@ -97,7 +97,7 @@ func TestMacMicKeys(t *testing.T) {
 			on = k
 		}
 	}
-	if on.Face.Name != "MAC MIC ON" || on.Tap == nil || on.Tap.Kind != "macMic" {
+	if on.Face.Name != "MAC MIC ON" || on.Tap == nil || on.Tap.Kind != "macMic" || on.Tap.Text != "off" {
 		t.Fatalf("the mic key: %+v %+v", on.Face, on.Tap)
 	}
 	x.Apps.MacMic.Volume = 0
@@ -107,17 +107,25 @@ func TestMacMicKeys(t *testing.T) {
 			t.Fatalf("home's MORE key with the Mac muted: %+v", k.Face)
 		}
 	}
+	// In a call whose mic is on, with the Mac muted, the call's mic key unmutes the Mac: MORE is out of reach while
+	// the call holds the bottom row, and being heard is what the key is for.
 	x.Apps.Call = apps.Call{App: "zoom", Mic: "on", Cam: "on"}
 	found := false
 	for _, k := range Layout(x) {
-		if k.Ident == "call:mic:on" {
+		if k.Ident == "call:mic:macmuted" {
 			found = true
-			if k.Face.State != "BUT MAC MUTED" {
-				t.Fatalf("the call's mic is on but the Mac is muted: %+v", k.Face)
+			if k.Face.Name != "MAC MIC MUTED" || k.Tap == nil || k.Tap.Kind != "macMic" || k.Tap.Text != "on" {
+				t.Fatalf("the call's mic is on but the Mac is muted: %+v %+v", k.Face, k.Tap)
 			}
 		}
 	}
 	if !found {
-		t.Fatal("no call mic key")
+		t.Fatal("no call mic key for a muted Mac")
+	}
+	x.Apps.MacMic.Volume = 40
+	for _, k := range Layout(x) {
+		if k.Ident == "call:mic:on" && (k.Tap == nil || k.Tap.Kind != "call") {
+			t.Fatalf("with the Mac on, the call's mic key works the call: %+v", k.Tap)
+		}
 	}
 }

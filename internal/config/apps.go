@@ -49,6 +49,14 @@ func SlackChannelURL(team, channel string) string {
 	return "slack://channel?team=" + team + "&id=" + channel
 }
 
+// SlackOpenURL opens Slack on the workspace team, or Slack itself when team is not a workspace id.
+func SlackOpenURL(team string) string {
+	if !slackTeam.MatchString(team) {
+		return "slack://open"
+	}
+	return "slack://open?team=" + team
+}
+
 func (c *Config) fillApps() {
 	if c.Slack.Team != "" && !slackTeam.MatchString(c.Slack.Team) {
 		c.problems = append(c.problems, fmt.Sprintf("slack.team %q is not a workspace id (T...); the Slack page is off", c.Slack.Team))

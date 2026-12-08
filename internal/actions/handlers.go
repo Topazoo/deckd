@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -66,8 +67,8 @@ func init() {
 	Register("file", Handler{Effect: Go, Run: openFile})
 	Register("copy", Handler{Effect: Go, Run: copyText})
 	Register("refresh", Handler{Effect: Look, Run: refresh})
-	// A sign-in only opens the browser, where the approval stays his; a start, a new chat or a resume opens a
-	// Terminal window; a handoff copies a line and brings its chat forward, and he pastes it himself. All are taps.
+	// A sign-in only opens the browser, where the approval stays yours; a start, a new chat or a resume opens a
+	// Terminal window; a handoff copies a line and brings its chat forward, and you paste it yourself. All are taps.
 	Register("sso", Handler{Effect: Go, Run: ssoLogin})
 	Register("start", Handler{Effect: Go, Run: startSession})
 	Register("newchat", Handler{Effect: Go, Run: newChat})
@@ -240,10 +241,32 @@ func copyText(ctx context.Context, e *Env, a layout.Action) Result {
 	return Result{OK: true, Word: "COPIED", Cmd: cmd}
 }
 
-// refresh asks the hub to read a source again now.
+// Sources a refresh key may name: the hub's, then the apps poller's.
+var (
+	hubSources  = []string{"github", "agents", "focus"}
+	appsSources = []string{"browser", "call", "slack", "mic", "aws"}
+)
+
+// refresh reads sources again now. Text names one source (see hubSources and appsSources), or is empty for all of
+// them but aws, whose check starts the AWS CLI once per role. A name the deck does not have answers UNKNOWN, so a key
+// built with a typo says so instead of reading nothing.
 func refresh(ctx context.Context, e *Env, a layout.Action) Result {
+	var toHub, toApps []string
+	switch {
+	case a.Text == "":
+		toHub, toApps = hubSources, appsSources[:len(appsSources)-1]
+	case slices.Contains(hubSources, a.Text):
+		toHub = []string{a.Text}
+	case slices.Contains(appsSources, a.Text):
+		toApps = []string{a.Text}
+	default:
+		return Result{Word: "UNKNOWN", Out: "no source named " + a.Text}
+	}
 	if e.Hub != nil {
-		e.Hub.Refresh(a.Text)
+		e.Hub.Refresh(toHub...)
+	}
+	if e.Apps != nil {
+		e.Apps.Refresh(toApps...)
 	}
 	return Result{OK: true, Word: "READING"}
 }
@@ -464,8 +487,8 @@ func resumeChat(ctx context.Context, e *Env, a layout.Action) Result {
 	return inTerminal(ctx, e, "cd "+shellQuote(a.Path)+" && claude --resume "+shellQuote(a.ID), "OPENED")
 }
 
-// handoff puts a command a chat proposed on the clipboard, "! " in front, and brings the chat forward. He pastes it
-// into the chat and presses Return, so the chat runs it in its own shell and sees the result. The deck runs nothing.
+// handoff puts a command a chat proposed on the clipboard, "! " in front, and brings the chat forward. You paste it
+// into the chat and press Return, so the chat runs it in its own shell and sees the result. The deck runs nothing.
 func handoff(ctx context.Context, e *Env, a layout.Action) Result {
 	if !strings.HasPrefix(a.Text, "! ") || strings.ContainsAny(a.Text, "\r\n") {
 		return Result{Word: "BAD COMMAND"}
