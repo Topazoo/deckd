@@ -25,7 +25,9 @@ jobs:
   analyze:
     needs: visibility
     if: needs.visibility.outputs.public == 'true'
-    runs-on: macos-latest
+    # A Linux runner builds deckd for macOS (no cgo), so the analysis reads the macOS files. The macOS runners went
+    # unassigned for 15 minutes on 2 of 2 runs ("not acquired by Runner", 2026-12-08), which cancelled the check.
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       security-events: write
@@ -39,5 +41,10 @@ jobs:
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: go
-          build-mode: autobuild
+          build-mode: manual
+      - name: build for macOS
+        env:
+          GOOS: darwin
+          CGO_ENABLED: "0"
+        run: go build ./...
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
