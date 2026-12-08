@@ -40,6 +40,7 @@ copy without the key (loaded before deckd paired, or from another folder); `deck
 
 ## Checks
 
-`node --test integrations/browser-extension/test/` runs the content script against fake Meet and Teams pages, and the
-service worker's pairing against a fake deckd, with the same proof values `internal/pairing` checks. The fake pages
-hold only what the script looks at; whether Meet and Teams still use these ids shows only in a real call.
+`node --test integrations/browser-extension/test/*.test.mjs` runs the content script against fake Meet and Teams
+pages, and the service worker's pairing against a fake deckd, with the same proof values `internal/pairing` checks.
+The fake pages hold only what the script looks at; whether Meet and Teams still use these ids shows only in a real
+call.

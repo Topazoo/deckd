@@ -35,4 +35,5 @@ jobs:
       - name: Security patterns (gosec)
         run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 ./...
       - name: Browser extension checks
-        run: node --test integrations/browser-extension/test/
+        # The shell lists the files: Node 22 and later take no folder here.
+        run: node --test integrations/browser-extension/test/*.test.mjs

@@ -1,6 +1,6 @@
 // Checks worker.js's pairing with deckd: it says nothing about a call to, and takes no press from, a program on port
-// 47391 that has not proved it holds the pairing key. Run: node --test integrations/browser-extension/test/. The
-// proofs are checked against the vector internal/bridge/pair_test.go checks, worked out with Python's hmac.
+// 47391 that has not proved it holds the pairing key. Run: node --test integrations/browser-extension/test/*.test.mjs.
+// The proofs are checked against the vector internal/bridge/pair_test.go checks, worked out with Python's hmac.
 import assert from 'node:assert/strict'
 import { createHmac, webcrypto } from 'node:crypto'
 import fs from 'node:fs'
