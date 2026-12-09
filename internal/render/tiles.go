@@ -221,6 +221,9 @@ func (d *drawer) drawLines(lines []string, ys []float64, size float64, col color
 func (d *drawer) tile(k face.Key) {
 	t := toneOf(k.Lane)
 	iconCol, wordCol, stateCol := d.background(t, false)
+	if t == tonePlain && !k.Dim {
+		stateCol = laneInk(k.StateLane, stateCol)
+	}
 	if k.Quote {
 		d.quoted(k.Name, wordCol)
 		d.mark(k.Mark, wordCol)
@@ -279,6 +282,29 @@ func (d *drawer) tile(k face.Key) {
 	d.mark(k.Mark, wordCol)
 }
 
+// laneInk is the colour a quiet tile's state line takes from its StateLane, as a count's does: one more thing the key
+// says, in that lane's colour on a grey key (MORE's HOLD TO UNMUTE MIC in amber). It drew grey whatever StateLane said
+// (2026-12-08). None keeps col.
+func laneInk(l face.Lane, col color.NRGBA) color.NRGBA {
+	switch l {
+	case face.Stall, face.Notice:
+		return tRedInk
+	case face.Turn, face.Decide, face.Warn:
+		return tAmber
+	case face.Work:
+		return tBlue
+	case face.OK:
+		return tGreen
+	}
+	return col
+}
+
+// LinkNameFits reports whether a button with no icon and a state line (a link a chat touched) shows name whole.
+func LinkNameFits(name string) bool {
+	_, _, ok := fitLines(upperWords(name), nil, 30, []float64{27, 24, 21}, fontLabel, wordsW)
+	return ok
+}
+
 // wordsTile is a button with no icon (a docs page, a site): its words set as large as they fit and centred, on up to
 // three lines, a little higher when a state line sits under them (then at most two lines, clear of the corner mark).
 func (d *drawer) wordsTile(words, given []string, state string, hasState bool, wordCol, stateCol color.NRGBA) {
@@ -308,10 +334,16 @@ func (d *drawer) wordsTile(words, given []string, state string, hasState bool, w
 // and LET GO = CANCEL. A bar, not a darker band rising behind the words: the band's hard edge looked like a
 // drawing fault until the reader read the caption.
 func (d *drawer) holdFrame(k face.Key, iconCol, wordCol color.NRGBA) {
-	if k.Icon != "" && !d.c.icon(k.Icon, 54, 8, 36, iconCol) {
-		d.overflow("icon", k.Icon, 0, 0)
+	if w := strings.ToUpper(strings.TrimSpace(k.HoldWord)); w != "" {
+		// what the hold does, on a key whose own words do not say it: one sentence, KEEP HOLDING TO SET ASIDE
+		d.center("KEEP HOLDING", 40, 23, wordCol, fontLabel, wordsW, "words")
+		d.center("TO "+w, 72, 23, wordCol, fontLabel, wordsW, "hold word")
+	} else {
+		if k.Icon != "" && !d.c.icon(k.Icon, 54, 8, 36, iconCol) {
+			d.overflow("icon", k.Icon, 0, 0)
+		}
+		d.center("KEEP HOLDING", 72, 23, wordCol, fontLabel, wordsW, "words")
 	}
-	d.center("KEEP HOLDING", 72, 23, wordCol, fontLabel, wordsW, "words")
 	var track path
 	track.roundRect(14, 84, 116, 14, 7, 7, false)
 	d.c.fill(&track, holdTrack)
@@ -378,6 +410,10 @@ func chatLines(name string) (lines []string, size float64, dropped bool) {
 func (d *drawer) chat(k face.Key) {
 	t := toneOf(k.Lane)
 	iconCol, wordCol, stateCol := d.background(t, false)
+	if k.HoldFill > 0 { // a held chat answers as a held tile does (it drew nothing: audit 2026-12-08)
+		d.holdFrame(k, iconCol, wordCol)
+		return
+	}
 	bubble := "chat-circle"
 	switch k.Lane {
 	case face.Turn, face.Decide:
@@ -687,6 +723,9 @@ func (d *drawer) flat(k face.Key) {
 			if len(lines) > 0 {
 				d.drawLines(lines[:1], []float64{144 - 42 - 0.95*sz + 0.687*sz}, sz, wordCol, "words")
 			}
+			if len(lines) > 1 { // one line fits between the icon and the state: the rest was left out unseen
+				d.overflow("words", strings.Join(lines[1:], " "), sz, 0)
+			}
 			if Advance(state, 21, fontLabel) <= stateW {
 				d.center(state, 109+0.712*21, 21, stateCol, fontLabel, stateW, "state")
 			} else {
@@ -831,6 +870,9 @@ func threeLines(words []string, sz float64) []string {
 // black) or not done (a red key with the reason). The key's own name goes under the word.
 func (d *drawer) tileFlash(k face.Key) {
 	name := strings.ToUpper(strings.TrimSpace(firstNonEmptyStr(k.Subject, k.Name)))
+	if k.Kind == face.Chat && k.Subject == "" { // the chat's name as its key showed it (chatLines)
+		name = strings.NewReplacer("-", " ", "_", " ").Replace(name)
+	}
 	if name == "" && len(k.Lines) > 0 {
 		name = strings.ToUpper(strings.Join(k.Lines, " "))
 	}

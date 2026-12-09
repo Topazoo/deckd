@@ -7,3 +7,7 @@
 
 # Fuzz corpora the fuzzer finds locally (seeds live in the tests)
 **/testdata/fuzz/
+
+# The calls extension's pairing key: deckd install writes it to ~/.deckd/browser-extension, and a copy put beside the
+# extension's source for testing must never be committed
+pairing.json

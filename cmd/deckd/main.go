@@ -49,12 +49,15 @@ import (
 	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/intake/safe"
 	"github.com/topazoo/deckd/internal/layout"
+	"github.com/topazoo/deckd/internal/pairing"
 	"github.com/topazoo/deckd/internal/preview"
 	"github.com/topazoo/deckd/internal/render"
 	"github.com/topazoo/deckd/internal/render/label"
 	"github.com/topazoo/deckd/internal/replay"
 	"github.com/topazoo/deckd/internal/scripts"
 	"github.com/topazoo/deckd/internal/sources"
+	"github.com/topazoo/deckd/internal/version"
+	"github.com/topazoo/deckd/internal/wake"
 )
 
 func main() {
@@ -96,20 +99,23 @@ func setup(logf func(string, ...any)) *config.Config {
 	cfg, err := config.Load(config.Path())
 	if err != nil {
 		logf("config: %v (using defaults)", err)
+		layout.SetSettingsProblem(err.Error()) // MORE and SETTINGS say so on the deck
 	}
 	for _, p := range cfg.Check() {
 		logf("config: %s", p)
 	}
-	gates.Me = cfg.Login(github.GH)
+	gates.SetMe(cfg.Login(github.GH))
 	gates.TrustedAuthors = cfg.TrustedAuthors
 	github.Bot = cfg.ReviewBot
+	github.AtlantisUser = cfg.AtlantisUser
+	github.AtlantisOn = cfg.ToolOn("atlantis")
 	layout.SetRepoWords(cfg.RepoDrop, cfg.RepoShort)
 	model.SetLinkHosts(cfg.LinkHosts())
 	model.SetJiraKeys(cfg.JiraKeys)
 	label.AddGeneric(cfg.LabelDrop...)
 	layout.ReceiptsPath = filepath.Join(stateDir(), "receipts.jsonl")
-	if gates.Me == "" {
-		logf("github login unknown: every gate will refuse (set githubLogin, or sign in to gh)")
+	if gates.Login() == "" {
+		logf("github login unknown: every gate refuses until gh answers (asked again each minute), or set githubLogin")
 	}
 	return cfg
 }
@@ -149,7 +155,7 @@ func snap(args []string) int {
 		v := s.Sources[k]
 		fmt.Printf("source %-12s ok=%-5v stale=%-5v %s\n", k, v.OK, v.Stale, v.Error)
 	}
-	fmt.Printf("focus %s %s; signing %d; sso expires %s; prs %d\n", s.Focus.App, s.Focus.Tty, len(s.Signing), s.SSO.Local().Format("15:04"), len(s.PRs))
+	fmt.Printf("focus %s %s; signing %d; sso token ends %s; prs %d\n", s.Focus.App, s.Focus.Tty, len(s.Signing), s.SSO.Local().Format("15:04"), len(s.PRs))
 	for _, x := range s.Sessions {
 		ask := ""
 		if x.Ask != nil {
@@ -191,7 +197,7 @@ func frame(args []string) int {
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
 	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
 	cfg := setup(logf)
-	h, err := live.New(live.Config{Log: logf, SSOCheck: func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }})
+	h, err := live.New(live.Config{Log: logf, SSOCheck: ssoCheck(cfg)})
 	if err != nil {
 		logf("%v", err)
 		return 1
@@ -252,7 +258,9 @@ func previewCmd(args []string) int {
 			r.Kick()
 		}
 	}
-	hub, err := live.New(live.Config{Log: logf, OnChange: kick, SSOCheck: func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }})
+	var quiet atomic.Bool // nobody can see the deck: no key shows yet (deck.Config.Quiet)
+	quiet.Store(true)
+	hub, err := live.New(live.Config{Log: logf, OnChange: kick, SSOCheck: ssoCheck(cfg), Quiet: quiet.Load})
 	if err != nil {
 		logf("hub: %v", err)
 		return 1
@@ -268,8 +276,13 @@ func previewCmd(args []string) int {
 	})
 	desk := apps.New(cfg, apps.SystemRun, func() string { return hub.Snapshot().Focus.App }, kick)
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
+	calls.Log = logf
+	if *live_ { // a dry run presses nothing, and must not hold the port the deck's own bridge needs
+		callsKey(calls, logf)
+	}
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
+	desk.SetQuiet(quiet.Load)
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
 	// The preview reads auto-approve but never acts on it: the deck's own process does.
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), nil, kick).ReadOnly()
@@ -280,6 +293,7 @@ func previewCmd(args []string) int {
 	scriptRunner := scripts.New(cfg, kick)
 	extSources := sources.Start(ctx, kick)
 	r := deck.New(deck.Config{
+		Quiet:    deckSeen(&quiet, logf, hub, desk),
 		Ext:      extOf(scriptRunner.Results, extSources.Values),
 		Apps:     desk.State,
 		Auto:     approver.State,
@@ -327,14 +341,21 @@ func previewCmd(args []string) int {
 	}
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
+	go loginLater(ctx, cfg, logf, kick)
+	slept := &sleeper{logf: logf, hub: hub, desk: desk, zoneAtStart: zoneLink(), zoneNow: zoneLink, redraw: kick}
+	go wake.Watch(ctx, slept.woke)
 	go desk.Run(ctx)
 	go approver.Run(ctx)
 	go meetings.Run(ctx)
-	go func() {
-		if err := calls.Serve(ctx, bridge.Port); err != nil {
-			logf("calls bridge: %v", err)
-		}
-	}()
+	if *live_ {
+		go func() {
+			if err := calls.Serve(ctx, bridge.Port); err != nil {
+				logf("calls bridge: %v", err)
+			}
+		}()
+	} else {
+		logf("calls bridge: off in a dry run, so the deck keeps port %d (Meet and Teams on the web show here with -live)", bridge.Port)
+	}
 	go r.Run(ctx)
 	mode := "dry runs: presses run nothing (start with -live to change that)"
 	if *live_ {
@@ -379,13 +400,13 @@ func install(args []string) int {
 	from := fs.String("from", filepath.Join("dist", bundle.PluginUUID+".sdPlugin"), "the built plugin folder")
 	yes := fs.Bool("yes", false, "really copy it")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
-	home, _ := os.UserHomeDir()
-	to := filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "Plugins", bundle.PluginUUID+".sdPlugin")
+	to := pluginDir()
 	if _, err := os.Stat(filepath.Join(*from, "manifest.json")); err != nil {
 		fmt.Fprintln(os.Stderr, "no built plugin at", *from, "(run deckd bundle first)")
 		return 1
 	}
-	fmt.Printf("copy %s\n  to %s\n", *from, to)
+	ext := filepath.Join(stateDir(), bundle.ExtensionDir)
+	fmt.Printf("copy %s\n  to %s\nand write the browser extension for Meet and Teams to %s\n", *from, to, ext)
 	if !*yes {
 		fmt.Println("not copied: run again with -yes, then quit and reopen the Stream Deck app")
 		return 0
@@ -398,16 +419,241 @@ func install(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	fmt.Println("copied: quit and reopen the Stream Deck app, then double-click the profile to import it")
+	fmt.Println("copied: quit and reopen the Stream Deck app; deckd asks it for deckd's profile if the device shows none of its keys")
+	made, err := bundle.Extension(ext)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "browser extension:", err)
+		return 1
+	}
+	if made {
+		fmt.Println("browser extension written, with a new pairing key. Load it once: dia://extensions or chrome://extensions,")
+		fmt.Println("  Developer mode on, Load unpacked, then Cmd+Shift+G and " + ext)
+	} else {
+		fmt.Println("browser extension updated, its pairing key kept")
+	}
+	fmt.Println("  after each install, press the extension's reload button on that page")
 	return 0
 }
 
-// doctor checks what the deck needs and prints one line each.
-// version is set at release time with -ldflags "-X main.version=v1.2.3".
-var version = "dev"
+// watchSettings follows the settings file while the deck runs: a file that did not read became the defaults with no
+// sign on the deck, and a fixed file needed a restart (audit 2026-12-08). An edit that does not read is shown on the
+// deck while the deck keeps the settings it has; an edit back to those settings clears that; an edit that reads stops
+// deckd so the Stream Deck app starts it again, and the new run reads the file at its start. It stops once in two
+// minutes.
+func watchSettings(ctx context.Context, running *config.Config, ready chan<- struct{}, logf func(string, ...any),
+	redraw func(), problem func(string), restart func() error) {
+	var asked time.Time
+	err := config.Watch(ctx, config.Path(), ready, func(next *config.Config, err error) {
+		switch {
+		case err != nil:
+			problem(err.Error())
+			logf("settings: %v (the deck keeps the settings it has)", err)
+		case config.Same(next, running):
+			problem("")
+		case asked.IsZero() || time.Since(asked) > 2*time.Minute:
+			asked = time.Now()
+			problem("")
+			logf("settings changed: deckd starts again to read them")
+			if err := restart(); err != nil {
+				logf("settings: deckd did not stop (%v): quit and reopen the Stream Deck app", err)
+			}
+		}
+		redraw()
+	})
+	if err != nil {
+		logf("settings: not watched (%v): a change needs a restart of the plugin", err)
+	}
+}
+
+// startAgainStatus is the exit status after which the Stream Deck app starts deckd again: it did within 3 s after deckd
+// stopped with status 2, 2 of 2 (2026-12-09, Stream Deck 7.6.1).
+const startAgainStatus = 2
+
+// refresher reads again on a wake: the hub and the apps poller.
+type refresher interface{ Refresh(names ...string) }
+
+// sleeper reads again what a sleep made old. Go's clock stops while the Mac sleeps, so the pollers waited out the rest
+// of their intervals after a wake, up to 10 minutes for AWS's roles (audit 2026-12-08, lifecycle 11). Go also reads
+// the time zone at the start only, so after travel the deck showed times in the old zone (lifecycle 12).
+type sleeper struct {
+	logf        func(string, ...any)
+	hub, desk   refresher
+	zoneAtStart string        // the time zone link at the start (zoneLink); "" never moves
+	zoneNow     func() string // the link now
+	restart     func() error  // stops deckd so the Stream Deck app starts it again; nil in a preview
+	redraw      func()
+	asked       bool // a restart was asked for (wake.Watch calls woke on one goroutine)
+}
+
+func (s *sleeper) woke(slept time.Duration) {
+	s.logf("woke after about %s asleep: reading GitHub, AWS and the apps again", slept.Round(time.Minute))
+	s.hub.Refresh("github", "agents", "focus")
+	s.desk.Refresh("aws", "browser", "call", "slack", "mic")
+	if now := s.zoneNow(); s.zoneAtStart != "" && now != "" && now != s.zoneAtStart && !s.asked {
+		from, to := zoneName(s.zoneAtStart), zoneName(now)
+		if s.restart == nil {
+			s.logf("time zone: %s now, %s at the start: restart deckd preview to show times in %s", to, from, to)
+		} else {
+			s.asked = true
+			s.logf("time zone: %s now, %s at the start: deckd starts again to read it", to, from)
+			if err := s.restart(); err != nil {
+				s.logf("time zone: deckd did not stop (%v): quit and reopen the Stream Deck app", err)
+			}
+		}
+	}
+	s.redraw()
+}
+
+// zoneFile is the link macOS keeps to the time zone. Go reads the local zone from it once, at the start.
+const zoneFile = "/etc/localtime"
+
+// zoneLink is where zoneFile points now; "" when TZ is set (Go took the zone from it, which a move does not change)
+// or the link does not read.
+func zoneLink() string {
+	if _, set := os.LookupEnv("TZ"); set {
+		return ""
+	}
+	l, err := os.Readlink(zoneFile)
+	if err != nil {
+		return ""
+	}
+	return l
+}
+
+// zoneName is a zone link's name: America/Los_Angeles for /var/db/timezone/zoneinfo/America/Los_Angeles.
+func zoneName(link string) string {
+	if _, n, ok := strings.Cut(link, "zoneinfo/"); ok {
+		return n
+	}
+	return link
+}
+
+// deckSeen is the runtime's Quiet. While nobody can see the deck the reads slow down (quiet, which the hub and the
+// apps poller read), and once it is seen again the fast reads run at once (audit 2026-12-08, lifecycle 10). AWS's
+// roles and the read of every PR keep their pace either way, so they are not asked for.
+func deckSeen(quiet *atomic.Bool, logf func(string, ...any), hub, desk refresher) func(bool, string) {
+	return func(q bool, why string) {
+		quiet.Store(q)
+		if q {
+			logf("deck out of view (%s): the front app and Slack are read once a minute; the browser, mic and calls not at all", why)
+			return
+		}
+		logf("deck in view: reading the front app, GitHub and the apps at once")
+		hub.Refresh("focus", "github")
+		desk.Refresh("browser", "call", "slack", "mic")
+	}
+}
+
+// loginEvery is how often the deck asks gh for your login while it does not know it.
+var loginEvery = time.Minute
+
+// loginLater asks gh for your GitHub login every loginEvery while the deck does not know it, keeps the first answer and
+// redraws. Read only at the start, a start before the network was up, or while gh's sign-in had lapsed, left every PR
+// not yours until a restart (audit 2026-12-08).
+func loginLater(ctx context.Context, cfg *config.Config, logf func(string, ...any), redraw func()) {
+	if gates.Login() != "" {
+		return
+	}
+	t := time.NewTicker(loginEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if l := cfg.Login(github.GH); l != "" {
+				gates.SetMe(l)
+				logf("github login: %s (gh answered after the start)", l)
+				redraw()
+				return
+			}
+		}
+	}
+}
+
+// callsKey gives the calls bridge its pairing key, from the extension's folder that deckd install writes. Without one
+// the bridge does not listen, and says so in the log.
+func callsKey(calls *bridge.Bridge, logf func(string, ...any)) {
+	k, err := pairing.ReadKey(filepath.Join(stateDir(), bundle.ExtensionDir, pairing.KeyFile))
+	switch {
+	case err == nil:
+		calls.Key = k
+	case !errors.Is(err, os.ErrNotExist):
+		logf("calls bridge: %v", err)
+	}
+}
+
+// pluginDir is where the Stream Deck app keeps deckd's plugin.
+func pluginDir() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "Plugins", bundle.PluginUUID+".sdPlugin")
+}
+
+// startLine is the log's first line from each plugin start. It names the build, so the log tells two builds apart.
+func startLine(pid int, b version.Build) string {
+	return fmt.Sprintf("start, pid %d, %s", pid, b)
+}
+
+// lastStart reads the deck's log for its last start: when, and the build it named ("" from a build that names none).
+func lastStart(log string) (at, build string) {
+	for _, l := range strings.Split(log, "\n") {
+		if len(l) < 25 { // "2006-01-02 15:04:05.000 " and a word
+			continue
+		}
+		if msg := l[24:]; strings.HasPrefix(msg, "start, pid ") {
+			at, build = l[:19], ""
+			if _, rest, ok := strings.Cut(strings.TrimPrefix(msg, "start, pid "), ", "); ok {
+				build = rest
+			}
+		}
+	}
+	return at, build
+}
+
+// pluginBuild says which build the Stream Deck app runs: the binary in its plugin folder, and the build the deck's
+// log named when it last started. Another copy of deckd installed under the same plugin id replaces this one without
+// a word (on 2026-12-08, five times in a morning), so doctor names both and says when either is not this build.
+func pluginBuild(dir string, self version.Build, logPath string) (bool, string) {
+	var m struct{ Name, Version string }
+	b, err := os.ReadFile(filepath.Join(dir, "manifest.json")) // #nosec G304 -- the app's folder for deckd's plugin id
+	if err != nil {
+		return false, "not installed at " + dir + ": deckd bundle, then deckd install -yes"
+	}
+	_ = json.Unmarshal(b, &m) // a manifest that does not read names no version
+	installed := version.File(filepath.Join(dir, "bin", "deckd"))
+	plug := "plugin " + orNone(clipWord(m.Version))
+	if !installed.Same(self) {
+		return false, "the app's plugin is another build: " + installed.String() + " (" + plug + "); this deckd is " +
+			self.String() + ": deckd bundle, then deckd install -yes, then quit and reopen the Stream Deck app"
+	}
+	log, err := os.ReadFile(logPath) // #nosec G304 -- the deck's own log, in its state folder
+	if err != nil {
+		return true, "installed (" + plug + "); no start in the deck's log yet"
+	}
+	at, build := lastStart(string(log))
+	switch {
+	case at == "":
+		return true, "installed (" + plug + "); no start in the deck's log yet"
+	case build == "":
+		return false, "installed (" + plug + "), but the deck started at " + at + " from a build that names no build (an " +
+			"older deckd or another copy): quit and reopen the Stream Deck app"
+	case build != self.String():
+		return false, "installed (" + plug + "), but the deck started at " + at + " as " + clipWord(build) +
+			": quit and reopen the Stream Deck app"
+	}
+	return true, "the app runs this build (" + plug + "), since " + at
+}
+
+// clipWord keeps a word read from another program's file to a line's length.
+func clipWord(s string) string {
+	if r := []rune(s); len(r) > 80 {
+		return string(r[:80])
+	}
+	return s
+}
 
 func doctor() int {
-	fmt.Printf("     %-16s %s\n", "version", version)
+	fmt.Printf("     %-16s %s\n", "version", version.Self())
 	bad := 0
 	say := func(ok bool, what, detail string) {
 		mark := "ok  "
@@ -459,12 +705,15 @@ func doctor() int {
 		f, rerr := calendar.Read(b, now, now.Add(24*time.Hour), cfg.CalendarEmail)
 		say(rerr == nil, "calendar", fmt.Sprintf("%d events, %d repeating (%d with rules not read), %d in the next day%s", f.Total, f.Repeat, f.Skipped, len(f.Events), errText(rerr)))
 	}
+	fmt.Printf("     %-16s %s\n", "calls extension", extensionWord(filepath.Join(stateDir(), "deckd.log"), filepath.Join(stateDir(), bundle.ExtensionDir)))
 	say(render.FontError() == nil, "fonts", errText(render.FontError()))
 	_, err = exec.LookPath("claude")
 	say(err == nil, "claude", errText(err))
 	_, err = os.Stat("/Applications/Elgato Stream Deck.app")
 	say(err == nil, "stream deck app", errText(err))
 	if err == nil {
+		ok, detail := pluginBuild(pluginDir(), version.Self(), filepath.Join(stateDir(), "deckd.log"))
+		say(ok, "plugin", detail)
 		deviceProfiles(say)
 	}
 	fmt.Printf("     %-16s %s\n", "actions", strings.Join(actions.Kinds(), ", "))
@@ -473,6 +722,46 @@ func doctor() int {
 		return 1
 	}
 	return 0
+}
+
+// extensionWord says, from the deck's log, whether the deckd calls browser extension reached the deck since the plugin
+// last started. Meet and Teams in a browser need it for their call keys; without it a Meet tab gets GO TO MEET only.
+// dir is the folder deckd install writes it to, which is the copy that holds the pairing key.
+func extensionWord(path, dir string) string {
+	b, err := os.ReadFile(path) // #nosec G304 -- the deck's own log, in its state folder
+	if err != nil {
+		return "no deck log yet: start the deck, then look again"
+	}
+	start, ext, nokey := "", "", ""
+	for _, l := range strings.Split(string(b), "\n") {
+		if len(l) < 25 { // "2006-01-02 15:04:05.000 " and a word
+			continue
+		}
+		switch at, msg := l[:19], l[24:]; {
+		case strings.HasPrefix(msg, "start, pid "):
+			start, ext, nokey = at, "", ""
+		case strings.HasPrefix(msg, "calls bridge: no pairing key"):
+			nokey = at
+		case strings.HasPrefix(msg, "calls extension: "):
+			ext = at + " " + strings.TrimPrefix(msg, "calls extension: ")
+		}
+	}
+	setup := "deckd install -yes writes it to " + dir + "; load it there in dia://extensions or chrome://extensions " +
+		"(Developer mode, Load unpacked)"
+	switch {
+	case nokey != "":
+		return "the deck has no pairing key, so it takes no extension (since " + nokey + "): " + setup
+	case len(ext) > 20 && strings.HasPrefix(ext[20:], "refused"): // ext is the line's time, a space, then its words
+		return "refused one that could not pair at " + ext[:19] + ": a copy loaded before deckd's pairing, or from " +
+			"another folder. Load or reload " + dir + " in the browser"
+	case ext != "" && strings.HasSuffix(ext, "disconnected"):
+		return "last heard " + ext + "; it connects again when the browser opens"
+	case ext != "":
+		return "connected at " + strings.TrimSuffix(ext, " connected")
+	case start != "":
+		return "not heard from since the deck started at " + start + ": " + setup
+	}
+	return "not heard from in the deck's log: " + setup
 }
 
 // deviceProfiles says which profile the Stream Deck app has set for each device. The app announces deckd's keys only
@@ -498,6 +787,15 @@ func deviceProfiles(say func(ok bool, what, detail string)) {
 	}
 	for _, v := range profileVerdicts(ds) {
 		say(v.ok, "device profile", v.detail)
+	}
+	home, _ := os.UserHomeDir()
+	names, err := deck.EveryAppProfiles(filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3"))
+	if err != nil {
+		return
+	}
+	for _, n := range names {
+		say(false, "device profile", fmt.Sprintf("%q is linked to every app: when apps change, the Stream Deck app may "+
+			"show it in place of deckd's keys (unlink it from apps in its settings, or remove it)", clipWord(n)))
 	}
 }
 
@@ -562,14 +860,27 @@ func plugin(args []string) int {
 	}
 	dir := stateDir()
 	logf := openLog(filepath.Join(dir, "deckd.log"))
-	logf("start, pid %d", os.Getpid())
+	logf("%s", startLine(os.Getpid(), version.Self()))
 	cfg := setup(logf)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
+	// startAgain stops this run so the Stream Deck app starts deckd again (startAgainStatus). A new run gets what this
+	// one cannot: the keys of a deck the app attached again (deck.HandBack), and the settings and time zone, which are
+	// read at the start. The app's own restart link works only in its developer mode ("Feature only enabled in
+	// developer mode", 2026-12-09). Ending the read drops the socket without a close message, as a stopped process does.
+	var again atomic.Bool
+	startAgain := func(why string) {
+		if again.CompareAndSwap(false, true) {
+			logf("stopping so the Stream Deck app starts deckd again: %s", why)
+			cancel()
+		}
+	}
 
 	var rt atomic.Pointer[deck.Runtime]
-	hub, err := live.New(live.Config{Log: logf, SSOCheck: func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }, OnChange: func() {
+	var quiet atomic.Bool // nobody can see the deck: no key shows yet (deck.Config.Quiet)
+	quiet.Store(true)
+	hub, err := live.New(live.Config{Log: logf, SSOCheck: ssoCheck(cfg), Quiet: quiet.Load, OnChange: func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()
 		}
@@ -583,7 +894,11 @@ func plugin(args []string) int {
 		logf("connect: %v", err)
 		return 1
 	}
-	defer conn.Close()
+	defer func() {
+		if !again.Load() {
+			conn.Close()
+		}
+	}()
 
 	spots := filepath.Join(dir, "spots.json")
 	mem := layout.Load(spots)
@@ -594,8 +909,11 @@ func plugin(args []string) int {
 		}
 	})
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
+	calls.Log = logf
+	callsKey(calls, logf)
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
+	desk.SetQuiet(quiet.Load)
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), approvalLog(receipts), func() {
 		if r := rt.Load(); r != nil {
@@ -625,6 +943,7 @@ func plugin(args []string) int {
 		}
 	})
 	r := deck.New(deck.Config{
+		Quiet:    deckSeen(&quiet, logf, hub, desk),
 		Ext:      extOf(scriptRunner.Results, extSources.Values),
 		Apps:     desk.State,
 		Auto:     approver.State,
@@ -652,17 +971,34 @@ func plugin(args []string) int {
 		Cfg:     cfg,
 		Clip:    clipboard,
 		Awake:   env.AwakeUntil,
+		// The app announces deckd's keys only while a device shows a profile holding them: a device that shows none
+		// 30 s after it connects is asked, once a run, for deckd's own (seen 2026-12-08: blank for hours after a
+		// relaunch). The runtime logs what it saw and asked.
+		Plugin:   *uuid,
+		Profile:  bundle.ProfileName,
+		Relaunch: startAgain,
 	})
 	rt.Store(r)
-	// The app announces deckd's keys only while the device shows a profile holding them. Without this line a deck on
-	// another profile looks the same in the log as a working one (seen 2026-12-08: blank for hours after a relaunch).
-	time.AfterFunc(30*time.Second, func() {
-		if r.Shown() == 0 {
-			logf("keys: none shown 30 s after start; the device shows another profile (pick deckd's in the Stream Deck window), or is asleep")
-		}
-	})
 	scriptRunner.Start(ctx)
 	go hub.Run(ctx)
+	go watchSettings(ctx, cfg, nil, logf, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	}, layout.SetSettingsProblem, func() error { startAgain("the settings changed"); return nil })
+	slept := &sleeper{logf: logf, hub: hub, desk: desk, zoneAtStart: zoneLink(), zoneNow: zoneLink,
+		restart: func() error { startAgain("the time zone changed"); return nil },
+		redraw: func() {
+			if r := rt.Load(); r != nil {
+				r.Kick()
+			}
+		}}
+	go wake.Watch(ctx, slept.woke)
+	go loginLater(ctx, cfg, logf, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	})
 	go desk.Run(ctx)
 	go approver.Run(ctx)
 	go meetings.Run(ctx)
@@ -687,6 +1023,9 @@ func plugin(args []string) int {
 	err = conn.Read(ctx, r.Handle)
 	logf("stop: %v", err)
 	r.SaveMemory(spots)
+	if again.Load() {
+		return startAgainStatus
+	}
 	return 0
 }
 
@@ -774,4 +1113,13 @@ func approvalLog(r *actions.Receipts) auto.Log {
 		_ = r.Write(actions.Receipt{At: time.Now(), Phase: phase, Kind: "autoApprove", Effect: "do", Label: "auto-approve",
 			Target: target, Cmd: cmd, OK: ok, Word: word, Out: out})
 	}
+}
+
+// ssoCheck is the hub's AWS sign-in check: nil while AWS is off, so the deck asks AWS nothing for someone who does
+// not use it (note 63).
+func ssoCheck(cfg *config.Config) func(context.Context) (bool, error) {
+	if !cfg.ToolOn("aws") {
+		return nil
+	}
+	return func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }
 }

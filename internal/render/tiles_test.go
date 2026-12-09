@@ -86,7 +86,7 @@ func mockScreens() map[string][15]face.Key {
 		"prs": {
 			back, flat("MY PRS", "15 OPEN"), pr("SPROUT", "#52", "READY", face.Turn),
 			pr("BANKING", "#563", "CHECKS FAIL", face.Stall), pr("API DOCS", "#652", "BEHIND MAIN", face.None),
-			pr("API DOCS", "#758", "BEHIND MAIN", face.None), pr("WAREHOUSE", "#241", "NO CHECKS", face.None),
+			pr("API DOCS", "#758", "BEHIND MAIN", face.None), pr("WAREHOUSE", "#241", "NO CHECKS YET", face.None),
 			pr("CARD SDK", "#397", "IN REVIEW", face.None), pr("JAVA SDK", "#170", "IN REVIEW", face.None),
 			pr("PYTHON SDK", "#188", "IN REVIEW", face.None), pr("TS SDK", "#200", "IN REVIEW", face.None),
 			pr("PHP SDK", "#11", "IN REVIEW", face.None), pr("PHP SDK", "#12", "IN REVIEW", face.None),
@@ -113,7 +113,16 @@ func mockScreens() map[string][15]face.Key {
 			{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD TO", "MERGE"}, Name: "SPROUT #52", Lane: face.Turn, Flash: "MERGING", FlashBusy: true},
 			{Kind: face.Tile, Name: "SPROUT #52", Flash: "MERGED", FlashOK: true},
 			{Kind: face.Tile, Name: "BRANCH CHANGED", Flash: "NOT MERGED"},
-			x, x, x, x, x, x, x, x, x, x,
+			{Kind: face.Chat, Name: "billing-api", State: "YOUR TURN", Lane: face.Turn, Age: "9M"},
+			{Kind: face.Chat, Name: "billing-api", State: "YOUR TURN", Lane: face.Turn, Age: "9M", HoldWord: "SET ASIDE", HoldFill: 0.4},
+			{Kind: face.Chat, Name: "billing-api", State: "YOUR TURN", Lane: face.Turn, Age: "9M", Flash: "SET ASIDE", FlashOK: true},
+			{Kind: face.Flat, Name: "CANCELLED", Lane: face.Quiet},
+			{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD TO", "MERGE"}, State: "1 SECOND", Lane: face.Turn, HoldFill: 0.01},
+			{Kind: face.Flat, Name: "ON HOME", State: "PAGE CLOSED", Lane: face.Quiet},
+			{Kind: face.Chat, Name: "billing-api", State: "YOUR TURN", Lane: face.Turn, Flash: "IN FRONT", FlashOK: true},
+			{Kind: face.Tile, Icon: "book-open-text", Name: "API DOCS", Mark: face.MarkOut, Lane: face.Quiet, Flash: "OPENED", FlashOK: true},
+			{Kind: face.Tile, Icon: "terminal", Name: "MY SCRIPT", Lane: face.Quiet, Flash: "DONE", FlashOK: true},
+			x,
 		},
 	}
 }
@@ -259,5 +268,22 @@ func TestPathData(t *testing.T) {
 		if _, err := parsePathData(bad); err == nil {
 			t.Errorf("%q: no error", bad)
 		}
+	}
+}
+
+// A held chat draws its hold: what the hold does, KEEP HOLDING and the bar. It drew the plain chat, so a hold
+// looked like a key that did nothing (audit 2026-12-08).
+func TestAHeldChatDrawsItsHold(t *testing.T) {
+	needFonts(t)
+	plain := face.Key{Kind: face.Chat, Name: "billing-api", State: "YOUR TURN", Lane: face.Turn, HoldWord: "SET ASIDE"}
+	held := plain
+	held.HoldFill = 0.4
+	a, _ := Draw(plain)
+	b, of := Draw(held)
+	if bytes.Equal(a, b) {
+		t.Fatal("a held chat draws the same as an unheld one")
+	}
+	for _, o := range of {
+		t.Errorf("held chat: %s %q", o.Where, o.Text)
 	}
 }

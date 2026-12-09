@@ -24,7 +24,8 @@ import (
 
 // Config is the whole settings file.
 type Config struct {
-	// GitHubLogin is whose PRs the deck may merge. Empty: read from `gh api user` at start.
+	// GitHubLogin is whose PRs the deck may merge. Empty: read from `gh api user` at start, and each minute after
+	// until gh answers.
 	GitHubLogin string `json:"githubLogin,omitempty"`
 	// TrustedAuthors are other PR authors whose PRs the deck may merge (bots you merge for). Empty by default.
 	TrustedAuthors []string `json:"trustedAuthors,omitempty"`
@@ -62,6 +63,10 @@ type Config struct {
 	// without being named here. Off, its keys are not on home or MORE, the deck does not check it (Atlantis's statuses
 	// on a PR are still read, so a merge still waits for an unapplied plan), and an "atlantis apply" is a plain command.
 	Tools []string `json:"tools,omitempty"`
+	// AtlantisUser is the GitHub login Atlantis comments as when it runs with a user token (its --gh-user) rather
+	// than as a GitHub App. Empty: only a GitHub App whose login names Atlantis counts as Atlantis. Setting it turns
+	// the atlantis tool on.
+	AtlantisUser string `json:"atlantisUser,omitempty"`
 
 	// Docs are the pages on the DOCS page, most used first (at most 13 show).
 	Docs []Link `json:"docs,omitempty"`
@@ -132,6 +137,8 @@ func (c *Config) ToolOn(name string) bool {
 		return true
 	}
 	switch name {
+	case "atlantis":
+		return c.AtlantisUser != ""
 	case "aws":
 		return c.SSOSession != "" || c.AWSPortal != "" || len(c.AWS.Roles) > 0
 	case "slack":

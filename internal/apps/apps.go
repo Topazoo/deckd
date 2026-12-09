@@ -32,6 +32,11 @@ type State struct {
 	Slack   Slack  `json:"slack"`
 	AWS     AWS    `json:"aws"`
 	MacMic  MacMic `json:"macMic"`
+	// Extension: the deckd calls browser extension is connected from some browser (a CallSource that says so)
+	Extension bool `json:"extension"`
+	// ExtensionRefused: a copy of the extension tried to connect without the pairing key, most often one loaded before
+	// deckd install wrote the key (a CallSource that can say so: see CallSource)
+	ExtensionRefused bool `json:"extensionRefused"`
 }
 
 // Runner runs a program and returns its combined output. Tests replace it.
@@ -55,17 +60,22 @@ type Poller struct {
 	next  map[string]time.Time // when each read runs next
 	want  chan string
 	seenF map[string]time.Time // tab id -> when it was last the tab in front
-	calls CallSource
+	// openedF: tab id and address -> when the deck first saw that tab there
+	openedF map[string]time.Time
+	calls   CallSource
 
 	awsCLI   func() string   // the AWS CLI's path; "" when it is not installed
 	awsRoles func() []string // the profiles to check
 	busy     map[string]bool // reads running now (under mu)
 	again    map[string]bool // reads asked for by name while they ran: they run once more
 
+	awsMisses  int              // role reads in a row that some role could not answer (awsNext; on the aws read's goroutine)
 	signIn     func() time.Time // when the AWS sign-in ends, from the hub; nil: not followed (see SetSignIn)
 	signInSeen time.Time        // the end time Poll last saw (under mu)
 
 	only map[string]bool // when set, the only reads that run (see Only)
+
+	quiet func() bool // whether nobody can see the deck (see SetQuiet); nil: never
 }
 
 // Cadences. Reads are cheap (one lsappinfo, pgrep or osascript each), but a call's controls must feel immediate.
@@ -76,7 +86,11 @@ const (
 	callEvery      = 3 * time.Second
 	refusedEvery   = time.Minute // a read macOS or the app refused: ask again this often
 	awsEvery       = 10 * time.Minute
+	quietEvery     = time.Minute // while nobody can see the deck (SetQuiet): the most often a read runs
 )
+
+// scripted are the reads that run AppleScript: none runs while nobody can see the deck (SetQuiet).
+var scripted = map[string]bool{"browser": true, "call": true, "mic": true}
 
 // New makes a poller. front may be nil.
 func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poller {
@@ -84,20 +98,32 @@ func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poll
 		run = SystemRun
 	}
 	p := &Poller{cfg: cfg, run: run, front: front, kick: kick, now: time.Now, next: map[string]time.Time{},
-		want: make(chan string, 8), seenF: map[string]time.Time{}, awsCLI: awsCLI, awsRoles: cfg.AWSRoleProfiles,
+		want: make(chan string, 8), seenF: map[string]time.Time{}, openedF: map[string]time.Time{}, awsCLI: awsCLI, awsRoles: cfg.AWSRoleProfiles,
 		busy: map[string]bool{}, again: map[string]bool{}}
 	return p
 }
 
 // CallSource is a call the deck learns about from outside macOS scripting: the deckd calls browser extension
 // (package bridge) for Meet and Teams on the web.
+//
+// A source that pairs with what it hears from may also have Refused() bool: whether something tried to connect
+// without the pairing key just now, with nothing paired (package bridge has it).
 type CallSource interface {
 	Call() (Call, bool)      // the call it reports, if any
 	Press(ctl Control) error // press one of the call's controls
+	Connected() bool         // whether it hears from the browser at all, call or not
 }
 
 // SetCalls gives the poller a call source. Call it before Run.
 func (p *Poller) SetCalls(c CallSource) { p.calls = c }
+
+// SetQuiet tells the poller when nobody can see the deck: the screen is locked, or no deckd key shows. Reads then run
+// at most once a minute and AppleScript not at all (the browser's tabs, the Mac's mic, a call's menu): the reads
+// started thousands of programs an hour, locked or not (audit 2026-12-08, lifecycle 10). Refresh brings them back at
+// once. Call it before Run.
+func (p *Poller) SetQuiet(quiet func() bool) { p.quiet = quiet }
+
+func (p *Poller) quietNow() bool { return p.quiet != nil && p.quiet() }
 
 // SetSignIn gives the poller the AWS sign-in's end time, as the hub reads it from the SSO token cache. When it moves
 // later while a role reads SIGNED OUT or CAN'T CHECK, the roles are read again at once, so after a sign-in (from the
@@ -208,7 +234,10 @@ func (p *Poller) reads() []read {
 			}
 			return changed, callEvery
 		}},
-		{"aws", func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readAWS(ctx, now), awsEvery }},
+		{"aws", func(ctx context.Context, now time.Time) (bool, time.Duration) {
+			changed := p.readAWS(ctx, now)
+			return changed, p.awsNext()
+		}},
 		{"mic", func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readMic(ctx), micEvery }},
 	}
 }
@@ -232,10 +261,12 @@ func (p *Poller) ask(name string) {
 func (p *Poller) Poll(ctx context.Context) {
 	p.followSignIn()
 	now := p.now()
+	quiet := p.quietNow()
 	for _, r := range p.reads() {
 		p.mu.Lock()
 		switch {
 		case p.only != nil && !p.only[r.name]:
+		case quiet && scripted[r.name]: // waits for the deck to be seen; a Refresh then runs it at once
 		case !p.cfg.ToolOn(readTool[r.name]) && readTool[r.name] != "": // a tool that is off is never read
 		case p.busy[r.name]:
 		case !now.Add(tickSlack).Before(p.next[r.name]):
@@ -264,6 +295,9 @@ func (p *Poller) runRead(ctx context.Context, r read, began time.Time) {
 		}
 		changed, next := false, refusedEvery // a read that panics is tried again after a while
 		safe.Do("apps "+r.name, func() { changed, next = r.run(ctx, began) })
+		if next < quietEvery && p.quietNow() {
+			next = quietEvery
+		}
 		if changed && p.kick != nil {
 			p.kick()
 		}
@@ -281,7 +315,9 @@ func (p *Poller) runRead(ctx context.Context, r read, began time.Time) {
 }
 
 // refusal reads an osascript failure: ALLOW when macOS refused Apple Events (Automation), ACCESSIBILITY when UI
-// scripting was refused, else FAILED.
+// scripting was refused, else FAILED. System Events gives -1719 both for a refused assistive access and for
+// "Invalid index" (a menu or item that is not there), so only the words or -25211 mean Accessibility (audit
+// 2026-12-08).
 func refusal(out []byte, err error) string {
 	s := string(out)
 	if err != nil {
@@ -290,7 +326,7 @@ func refusal(out []byte, err error) string {
 	switch {
 	case strings.Contains(s, "-1743") || strings.Contains(s, "Not authorized to send Apple events"):
 		return "ALLOW"
-	case strings.Contains(s, "-25211") || strings.Contains(s, "-1719") || strings.Contains(s, "assistive access"):
+	case strings.Contains(s, "-25211") || strings.Contains(s, "assistive access"):
 		return "ACCESSIBILITY"
 	}
 	return "FAILED"

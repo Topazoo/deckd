@@ -8,6 +8,6 @@ import (
 
 // The tests run as an invented GitHub user, so the deck knows whose PRs it may run.
 func TestMain(m *testing.M) {
-	gates.Me = "tester"
+	gates.SetMe("tester")
 	os.Exit(m.Run())
 }

@@ -73,7 +73,7 @@ func pr(key string, mut ...func(*github.PR)) github.PR {
 	repo, n, _ := strings.Cut(key, "#")
 	num := 42
 	fmt.Sscan(n, &num)
-	p := github.PR{Key: key, Repo: repo, Number: num, Title: "feat(api): add the ledger export", State: "OPEN", Author: gates.Me,
+	p := github.PR{Key: key, Repo: repo, Number: num, Title: "feat(api): add the ledger export", State: "OPEN", Author: gates.Login(),
 		Mergeable: "MERGEABLE", Checks: "pass", Review: "APPROVED", Bot: "approved", MergeState: "CLEAN", HeadOid: strings.Repeat("c", 40),
 		ReadAt: t0, URL: "https://github.com/" + repo + "/pull/" + n}
 	for _, f := range mut {
@@ -853,6 +853,9 @@ func TestAWaitingChatKeyHoldsToSetItAside(t *testing.T) {
 		case "chat:aa01":
 			if k.Hold == nil || k.Hold.Kind != "later" || k.Hold.Session != "aa01" || k.HoldMs != int(DoHold.Milliseconds()) {
 				t.Fatalf("waiting chat: hold %+v %d", k.Hold, k.HoldMs)
+			}
+			if k.Face.HoldWord != "SET ASIDE" { // its face does not say what the hold does: the hold face must
+				t.Fatalf("waiting chat: hold word %q, want SET ASIDE", k.Face.HoldWord)
 			}
 		case "chat:aa02":
 			if k.Hold != nil {

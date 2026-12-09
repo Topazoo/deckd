@@ -185,7 +185,7 @@ func restoreMic(before int) bool {
 func env(dry bool) (*actions.Env, *config.Config) {
 	home := must(os.UserHomeDir())
 	cfg := must(config.Load(filepath.Join(home, ".config", "deckd", "config.json")))
-	gates.Me = cfg.Login(github.GH)
+	gates.SetMe(cfg.Login(github.GH))
 	return &actions.Env{Cfg: cfg, Receipts: actions.NewReceipts(filepath.Join(here, "drill-receipts.jsonl")),
 		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(), DryRun: dry,
 		AwakePath: filepath.Join(home, ".deckd", "awake.json")}, cfg // the deck's own record, so the deck shows it
@@ -254,7 +254,7 @@ func gateDrill(args []string) {
 	}
 	p := prs[g.Key()]
 	fmt.Printf("me=%q author=%q state=%s checks=%s review=%q mergeState=%s bot=%q head=%.8s\n",
-		gates.Me, p.Author, p.State, p.Checks, p.Review, p.MergeState, p.Bot, p.HeadOid)
+		gates.Login(), p.Author, p.State, p.Checks, p.Review, p.MergeState, p.Bot, p.HeadOid)
 	if p.Atlantis != nil {
 		fmt.Printf("atlantis: %s discarded=%v projects=%d\n", p.Atlantis.Summary(), p.Atlantis.Discarded, len(p.Atlantis.Projects))
 	}

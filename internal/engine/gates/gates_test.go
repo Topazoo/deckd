@@ -18,7 +18,7 @@ var (
 )
 
 func good(mut ...func(*github.PR)) github.PR {
-	p := github.PR{Key: "Org/repo#7", Repo: "Org/repo", Number: 7, State: "OPEN", Author: Me, Mergeable: "MERGEABLE",
+	p := github.PR{Key: "Org/repo#7", Repo: "Org/repo", Number: 7, State: "OPEN", Author: Login(), Mergeable: "MERGEABLE",
 		Checks: "pass", Review: "APPROVED", Bot: "approved", MergeState: "CLEAN", HeadOid: sha, ReadAt: now}
 	for _, m := range mut {
 		m(&p)

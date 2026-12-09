@@ -36,6 +36,7 @@ const SITES = {
   }
 }
 SITES['teams.live.com'] = SITES['teams.microsoft.com']
+SITES['teams.cloud.microsoft'] = SITES['teams.microsoft.com'] // work and school accounts
 
 const site = SITES[location.hostname]
 const LABELLED = 'button[aria-label], [role="button"][aria-label], [role="checkbox"][aria-label], [role="switch"][aria-label]'

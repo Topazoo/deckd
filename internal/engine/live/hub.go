@@ -19,8 +19,14 @@ import (
 )
 
 // backfillBytes is how much of a transcript is read when a session is first seen: enough for the turn state, the
-// last reply and the recent links of a long session (the JavaScript engine read the same 2 MB).
-const backfillBytes = 2 << 20
+// last reply and the recent links of a long session (the JavaScript engine read the same 2 MB). When that holds no
+// prompt, the deck reads further back, four times as much each time up to backfillMax: 94 of 1,720 turns in a week
+// were longer than 2 MB, and 44 of them, started by a peer, a /loop or a task report, read as yours (audit
+// 2026-12-08). Past backfillMax the turn's origin is unknown, and it lights only when it asks.
+const (
+	backfillBytes = 2 << 20
+	backfillMax   = 32 << 20
+)
 
 // Session is one live Claude Code session.
 type Session struct {
@@ -69,7 +75,16 @@ type Config struct {
 
 	// SSOCheck asks AWS whether the sign-in still works (see actions.CheckSSO); nil: the deck trusts the token cache.
 	SSOCheck func(ctx context.Context) (signedIn bool, err error)
+
+	// Quiet says whether nobody can see the deck (the screen is locked, or no deckd key shows). The front app is then
+	// read once a QuietEvery instead of every second, and offered gates' PRs with the rest, each minute. nil: never.
+	Quiet func() bool
 }
+
+// QuietEvery is the most often the front app is read while nobody can see the deck (Config.Quiet).
+const QuietEvery = time.Minute
+
+func (h *Hub) quiet() bool { return h.cfg.Quiet != nil && h.cfg.Quiet() }
 
 // SSOCheckEvery is the most often the hub asks AWS about the sign-in, and only while the cached token is ending.
 const SSOCheckEvery = 10 * time.Minute
@@ -99,6 +114,9 @@ type Hub struct {
 	w     *fsnotify.Watcher
 	procs *ProcWatch
 	kick  chan string // poller names to run now
+	// earlier and merges carry the background reads of transcripts' earlier parts (earlier.go).
+	earlier chan earlierJob
+	merges  chan func(*Hub)
 }
 
 // New makes a hub; Run starts it.
@@ -124,7 +142,8 @@ func New(cfg Config) (*Hub, error) {
 	}
 	h := &Hub{cfg: cfg, sessDir: filepath.Join(cfg.Home, ".claude", "sessions"), projects: filepath.Join(cfg.Home, ".claude", "projects"),
 		sessions: map[string]*Session{}, pidOf: map[string]int{}, byPath: map[string]string{}, pending: map[string]bool{},
-		prs: map[string]github.PR{}, sources: map[string]*Source{}, gone: map[string]time.Time{}, kick: make(chan string, 16)}
+		prs: map[string]github.PR{}, sources: map[string]*Source{}, gone: map[string]time.Time{}, kick: make(chan string, 16),
+		earlier: make(chan earlierJob, earlierQueue), merges: make(chan func(*Hub), 4)}
 	for _, k := range sourceNames {
 		h.sources[k] = &Source{}
 	}
@@ -157,6 +176,7 @@ func (h *Hub) Run(ctx context.Context) error {
 	}
 	defer w.Close()
 	h.w = w
+	go h.readEarlier(ctx)
 	procs, err := NewProcWatch()
 	if err != nil {
 		return err
@@ -196,6 +216,11 @@ func (h *Hub) Run(ctx context.Context) error {
 		case r := <-polls:
 			h.mu.Lock()
 			r(h)
+			h.mu.Unlock()
+			h.changed()
+		case m := <-h.merges:
+			h.mu.Lock()
+			m(h)
 			h.mu.Unlock()
 			h.changed()
 		case <-safety.C:
@@ -272,7 +297,7 @@ func (h *Hub) registryEvent(pid int, path string) bool {
 	if err != nil {
 		return false // half written; the next event or the safety scan reads it
 	}
-	if !Alive(pid) {
+	if !Alive(pid) || headless(r) {
 		return h.dropPid(pid)
 	}
 	if t, ok := h.gone[r.SessionID]; ok && h.cfg.Now().Sub(t) < time.Minute {
@@ -319,8 +344,20 @@ func (h *Hub) attach(s *Session) bool {
 		off := lineStart(p, fi.Size())
 		s.tl.SetOffset(off)
 		s.tl.SetFile(fi)
-		if _, err := s.tl.Backfill(backfillBytes); err != nil {
-			s.ReadErr = clip(err.Error(), 80)
+		n := int64(backfillBytes)
+		for ; ; n *= 4 {
+			s.Model.LastOrigin = model.Unknown // until a prompt is read
+			if _, err := s.tl.Backfill(n); err != nil {
+				s.ReadErr = clip(err.Error(), 80)
+				break
+			}
+			if s.Model.LastOrigin != model.Unknown || n >= off || n >= backfillMax {
+				break
+			}
+			s.Model.ResetPending() // read again from further back, to the turn's prompt
+		}
+		if n < off {
+			h.readLater(s, off) // what the chat mentioned before that part (earlier.go)
 		}
 	}
 	h.poll(s)

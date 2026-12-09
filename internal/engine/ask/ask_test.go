@@ -51,3 +51,29 @@ func FuzzAsk(f *testing.F) {
 		_ = Ending(s)
 	})
 }
+
+// A question above a closing status or evidence line is still the reply's ask: 53 of 3,065 real reply endings of two
+// or more paragraphs had one there and none in the last, and the deck read "0 waiting" while docs-overhaul asked for
+// an approval (audit 2026-12-08). Above the last paragraph only a direct question counts, two paragraphs up at most.
+func TestAQuestionAboveAClosingLineIsTheAsk(t *testing.T) {
+	text := "I checked the release.\n\nShould I post a short ask in Slack to the approvers?\n\nPR #11 is green and APPROVED. [VERIFIED: gh pr view 11]"
+	if r := AskAtEnd(text); r == nil {
+		t.Fatal("no ask, want the question's (the rules read it as SEND message)")
+	}
+	if r := Ask(Ending(text)); r != nil {
+		t.Fatalf("the last paragraph alone asks %+v: the test text does not show the case", r)
+	}
+	for _, no := range []string{
+		"Should I start?\n\nI started.\n\nStep one done.\n\nStep two done.",
+		"Merged #12 and applied dev.\n\nAll checks green.",
+		"Done.",
+		"",
+	} {
+		if r := AskAtEnd(no); r != nil {
+			t.Errorf("%q asks %+v, want nothing", no, r)
+		}
+	}
+	if r := AskAtEnd("Report below.\n\nWant me to merge #12?"); r == nil || r.Obj != "#12" {
+		t.Errorf("the last paragraph still reads first: %+v", r)
+	}
+}

@@ -206,7 +206,11 @@ func (h *Hub) sessionSnap(s *Session, now time.Time, signing bool) SessionSnap {
 			out.Ask = ask.Ask(m.Recap.Text)
 		}
 		if out.Ask == nil {
-			out.Ask = ask.Ask(ask.Ending(m.LastText))
+			out.Ask = ask.AskAtEnd(m.LastText)
+		}
+		if out.Ask == nil && m.Asked != nil {
+			a := *m.Asked // an earlier question still open after a turn you did not start
+			out.Ask = &a
 		}
 	}
 	if h.focus.App == "Terminal" && s.Tty != "" && s.Tty == h.focus.Tty {
