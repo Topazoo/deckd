@@ -72,10 +72,17 @@ type Config struct {
 	// the device asleep or unplugged), with why, and when it is seen again (why ""). deckd's reads slow down in
 	// between. Called outside the runtime's lock; nil: not told.
 	Quiet func(quiet bool, why string)
+
+	// Relaunch ends this run so the Stream Deck app starts deckd again, with why for the log; nil: never. See HandBack.
+	Relaunch func(why string)
 }
 
 // ProfileWait is how long after a device connects the deck waits for one of its keys before it asks for its profile.
 const ProfileWait = 30 * time.Second
+
+// HandBack is how long a deck that left while showing deckd's keys waits, once it is back, for the app to hand them
+// back (willAppear) before it asks to be started again (Config.Relaunch).
+const HandBack = 5 * time.Second
 
 // device is a Stream Deck the app said is connected.
 type device struct {
@@ -207,10 +214,14 @@ type Runtime struct {
 	quiet     bool // as last told to cfg.Quiet: the screen is locked or no deckd key shows (tellQuiet)
 	idleAt    time.Time
 	started   time.Time
-	startSaid bool               // the line 30 s after start, when no device was named, is written
-	devices   map[string]*device // connected, by the app's id
-	shownOn   map[string]bool    // devices that showed one of the deck's keys this run
-	askedOn   map[string]bool    // devices asked for deckd's profile this run
+	startSaid bool                 // the line 30 s after start, when no device was named, is written
+	devices   map[string]*device   // connected, by the app's id
+	shownOn   map[string]bool      // devices that showed one of the deck's keys this run
+	askedOn   map[string]bool      // devices asked for deckd's profile this run
+	gone      map[string]bool      // devices that disconnected while showing deckd's keys
+	backAt    map[string]time.Time // ...and connected again then, waiting for the app to hand the keys back (HandBack)
+	waitSaid  bool                 // the line that a start again waits for an action is written
+	again     bool                 // a start again was asked for
 	dirty     chan struct{}
 	actions   chan func()
 }
@@ -237,7 +248,8 @@ func New(cfg Config) *Runtime {
 	r := &Runtime{cfg: cfg, ctxAt: map[string]int{}, ctxDev: map[string]string{}, sent: map[string]string{},
 		flashes: map[string]flash{}, says: map[int]sayFace{}, inflight: map[string]bool{},
 		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64),
-		devices: map[string]*device{}, shownOn: map[string]bool{}, askedOn: map[string]bool{}}
+		devices: map[string]*device{}, shownOn: map[string]bool{}, askedOn: map[string]bool{},
+		gone: map[string]bool{}, backAt: map[string]time.Time{}}
 	r.view = layout.View{Name: "home", Entered: cfg.Now()}
 	r.quiet = true // no key shows until the app says one does
 	r.started = cfg.Now()
@@ -406,6 +418,8 @@ func (r *Runtime) Handle(ev Event) {
 		}
 		first := len(r.ctxAt) == 0
 		r.shownOn[ev.Device] = true
+		delete(r.backAt, ev.Device) // handed back,
+		delete(r.gone, ev.Device)   // or before the app says the deck is back
 		if _, ok := r.ctxAt[ev.Context]; !ok {
 			r.atCtx[i] = append(r.atCtx[i], ev.Context)
 		}
@@ -429,20 +443,42 @@ func (r *Runtime) Handle(ev Event) {
 		}
 		r.tellQuiet()
 	case "keyDown":
+		r.mu.Lock()
+		if _, ok := r.ctxAt[ev.Context]; ok { // a press on one of deckd's keys: the app hands them to this run
+			delete(r.backAt, ev.Device)
+			delete(r.gone, ev.Device)
+		}
+		r.mu.Unlock()
 		r.keyDown(ev.Context)
 	case "keyUp":
 		r.keyUp(ev.Context)
 	case "deviceDidDisconnect":
 		r.mu.Lock()
+		name := r.deviceName(ev.Device)
+		showing := false
+		for _, d := range r.ctxDev {
+			showing = showing || d == ev.Device
+		}
+		if showing {
+			r.gone[ev.Device] = true
+		}
+		delete(r.backAt, ev.Device)
 		delete(r.devices, ev.Device)
 		r.mu.Unlock()
+		if showing {
+			r.cfg.Log("device: %s disconnected while showing deckd's keys", name)
+		} else {
+			r.cfg.Log("device: %s disconnected", name)
+		}
 	case "systemDidWakeUp", "deviceDidConnect":
+		line := "app: the Mac woke"
 		r.mu.Lock()
 		if ev.Event == "deviceDidConnect" {
-			r.connected(ev)
+			line = r.connected(ev)
 		}
 		clear(r.sent)
 		r.mu.Unlock()
+		r.cfg.Log("%s", line)
 		r.checkIdle()
 		r.Kick()
 	}
@@ -564,8 +600,8 @@ func (r *Runtime) Drain() {
 	}
 }
 
-// connected keeps a device the app named. r.mu is held.
-func (r *Runtime) connected(ev Event) {
+// connected keeps a device the app named, and says what it is for the log. r.mu is held.
+func (r *Runtime) connected(ev Event) string {
 	d := &device{name: ev.Device}
 	if in := ev.DeviceInfo; in != nil {
 		if in.Name != "" {
@@ -578,6 +614,63 @@ func (r *Runtime) connected(ev Event) {
 		d.askAt = r.cfg.Now().Add(ProfileWait)
 	}
 	r.devices[ev.Device] = d
+	if r.gone[ev.Device] {
+		delete(r.gone, ev.Device)
+		r.backAt[ev.Device] = r.cfg.Now()
+		return fmt.Sprintf("device: %s is back; waiting %s for the app to hand back deckd's keys", d.name, HandBack)
+	}
+	if d.size != "" {
+		return fmt.Sprintf("device: %s connected, %s keys", d.name, d.size)
+	}
+	return fmt.Sprintf("device: %s connected", d.name)
+}
+
+// deviceName is how the log names a device: the name the app gave it, else its id. r.mu is held.
+func (r *Runtime) deviceName(id string) string {
+	if d := r.devices[id]; d != nil && d.name != "" {
+		return d.name
+	}
+	if id == "" {
+		return "a Stream Deck"
+	}
+	return id
+}
+
+// handBack starts deckd again when a deck that left while showing its keys is back and the app has handed none of
+// them back in HandBack. Seen 2026-12-09 with Stream Deck 7.6.1, twice: after the lid closed and opened, the app
+// announced no key and sent no press for an hour, until deckd restarted; the restart made the app announce every key
+// within half a second, both times. A start again cancels an action under way, so it waits for that to finish.
+func (r *Runtime) handBack(now time.Time) {
+	if r.cfg.Relaunch == nil {
+		return
+	}
+	r.mu.Lock()
+	var due []string
+	for id, at := range r.backAt {
+		if now.Sub(at) >= HandBack {
+			due = append(due, id)
+		}
+	}
+	if len(due) == 0 || r.again {
+		r.mu.Unlock()
+		return
+	}
+	slices.Sort(due)
+	name := r.deviceName(due[0])
+	busy := len(r.inflight) > 0 || r.anyPress()
+	say := busy && !r.waitSaid
+	r.waitSaid = r.waitSaid || busy
+	r.again = !busy
+	r.mu.Unlock()
+	if busy {
+		if say {
+			r.cfg.Log("keys: %s is back without deckd's keys; waiting for the action under way before deckd starts again", name)
+		}
+		return
+	}
+	why := fmt.Sprintf("the app attached %s again but handed back none of deckd's keys in %s", name, HandBack)
+	r.cfg.Log("keys: %s; starting deckd again, which makes the app announce them", why)
+	r.cfg.Relaunch(why)
 }
 
 // askProfile asks the app, once a run, to show deckd's profile on each connected device that has shown none of its
@@ -628,6 +721,7 @@ func (r *Runtime) askProfile(now time.Time) {
 // frame computes the layout and sends what changed.
 func (r *Runtime) frame() {
 	r.askProfile(r.cfg.Now())
+	r.handBack(r.cfg.Now())
 	snap := r.cfg.Snap()
 	r.mu.Lock()
 	now := r.cfg.Now()

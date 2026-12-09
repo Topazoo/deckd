@@ -12,7 +12,7 @@ import (
 )
 
 // While the deck runs, an edit to the settings that does not read is shown on the deck and changes nothing, an edit
-// back to the settings in use clears it, and an edit that reads asks the Stream Deck app to restart deckd, once.
+// back to the settings in use clears it, and an edit that reads starts deckd again, once.
 func TestSettingsEditsWhileTheDeckRuns(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o700)

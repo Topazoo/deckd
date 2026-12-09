@@ -14,8 +14,8 @@ func (r *refreshes) Refresh(names ...string) { r.names = append(r.names, names..
 
 // After the Mac sleeps, the deck reads again what the sleep made old (audit 2026-12-08, lifecycle 11): Go's clock
 // stops while the Mac sleeps, so the pollers would wait out the rest of their intervals, up to 10 minutes for AWS's
-// roles. A time zone that moved while it slept (lifecycle 12) asks the Stream Deck app to restart deckd, once: Go reads
-// the zone at the start only, so times stayed in the old zone.
+// roles. A time zone that moved while it slept (lifecycle 12) starts deckd again, once: Go reads the zone at the start
+// only, so times stayed in the old zone.
 func TestAfterSleepTheDeckReadsAgain(t *testing.T) {
 	var hub, desk refreshes
 	zone := "/var/db/timezone/zoneinfo/America/Los_Angeles"

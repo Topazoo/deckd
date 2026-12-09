@@ -437,9 +437,9 @@ func install(args []string) int {
 
 // watchSettings follows the settings file while the deck runs: a file that did not read became the defaults with no
 // sign on the deck, and a fixed file needed a restart (audit 2026-12-08). An edit that does not read is shown on the
-// deck while the deck keeps the settings it has; an edit back to those settings clears that; an edit that reads asks
-// the Stream Deck app to restart deckd, which reads the file at its start. It asks once in two minutes: the app takes
-// this process down in the meantime.
+// deck while the deck keeps the settings it has; an edit back to those settings clears that; an edit that reads stops
+// deckd so the Stream Deck app starts it again, and the new run reads the file at its start. It stops once in two
+// minutes.
 func watchSettings(ctx context.Context, running *config.Config, ready chan<- struct{}, logf func(string, ...any),
 	redraw func(), problem func(string), restart func() error) {
 	var asked time.Time
@@ -453,9 +453,9 @@ func watchSettings(ctx context.Context, running *config.Config, ready chan<- str
 		case asked.IsZero() || time.Since(asked) > 2*time.Minute:
 			asked = time.Now()
 			problem("")
-			logf("settings changed: asking the Stream Deck app to restart deckd, which reads them at its start")
+			logf("settings changed: deckd starts again to read them")
 			if err := restart(); err != nil {
-				logf("settings: the restart was not asked for (%v): quit and reopen the Stream Deck app", err)
+				logf("settings: deckd did not stop (%v): quit and reopen the Stream Deck app", err)
 			}
 		}
 		redraw()
@@ -465,11 +465,9 @@ func watchSettings(ctx context.Context, running *config.Config, ready chan<- str
 	}
 }
 
-// restartPlugin asks the Stream Deck app to restart deckd's plugin, as its own restart link does: the app stops this
-// process and starts the plugin again.
-func restartPlugin() error {
-	return exec.Command("/usr/bin/open", "streamdeck://plugins/restart/"+bundle.PluginUUID).Run() // #nosec G204 -- a fixed link
-}
+// startAgainStatus is the exit status after which the Stream Deck app starts deckd again: it did within 3 s after deckd
+// stopped with status 2, 2 of 2 (2026-12-09, Stream Deck 7.6.1).
+const startAgainStatus = 2
 
 // refresher reads again on a wake: the hub and the apps poller.
 type refresher interface{ Refresh(names ...string) }
@@ -482,7 +480,7 @@ type sleeper struct {
 	hub, desk   refresher
 	zoneAtStart string        // the time zone link at the start (zoneLink); "" never moves
 	zoneNow     func() string // the link now
-	restart     func() error  // asks the Stream Deck app to restart deckd; nil in a preview
+	restart     func() error  // stops deckd so the Stream Deck app starts it again; nil in a preview
 	redraw      func()
 	asked       bool // a restart was asked for (wake.Watch calls woke on one goroutine)
 }
@@ -497,9 +495,9 @@ func (s *sleeper) woke(slept time.Duration) {
 			s.logf("time zone: %s now, %s at the start: restart deckd preview to show times in %s", to, from, to)
 		} else {
 			s.asked = true
-			s.logf("time zone: %s now, %s at the start: asking the Stream Deck app to restart deckd, which reads it at its start", to, from)
+			s.logf("time zone: %s now, %s at the start: deckd starts again to read it", to, from)
 			if err := s.restart(); err != nil {
-				s.logf("time zone: the restart was not asked for (%v): quit and reopen the Stream Deck app", err)
+				s.logf("time zone: deckd did not stop (%v): quit and reopen the Stream Deck app", err)
 			}
 		}
 	}
@@ -867,6 +865,17 @@ func plugin(args []string) int {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
+	// startAgain stops this run so the Stream Deck app starts deckd again (startAgainStatus). A new run gets what this
+	// one cannot: the keys of a deck the app attached again (deck.HandBack), and the settings and time zone, which are
+	// read at the start. The app's own restart link works only in its developer mode ("Feature only enabled in
+	// developer mode", 2026-12-09). Ending the read drops the socket without a close message, as a stopped process does.
+	var again atomic.Bool
+	startAgain := func(why string) {
+		if again.CompareAndSwap(false, true) {
+			logf("stopping so the Stream Deck app starts deckd again: %s", why)
+			cancel()
+		}
+	}
 
 	var rt atomic.Pointer[deck.Runtime]
 	var quiet atomic.Bool // nobody can see the deck: no key shows yet (deck.Config.Quiet)
@@ -885,7 +894,11 @@ func plugin(args []string) int {
 		logf("connect: %v", err)
 		return 1
 	}
-	defer conn.Close()
+	defer func() {
+		if !again.Load() {
+			conn.Close()
+		}
+	}()
 
 	spots := filepath.Join(dir, "spots.json")
 	mem := layout.Load(spots)
@@ -961,8 +974,9 @@ func plugin(args []string) int {
 		// The app announces deckd's keys only while a device shows a profile holding them: a device that shows none
 		// 30 s after it connects is asked, once a run, for deckd's own (seen 2026-12-08: blank for hours after a
 		// relaunch). The runtime logs what it saw and asked.
-		Plugin:  *uuid,
-		Profile: bundle.ProfileName,
+		Plugin:   *uuid,
+		Profile:  bundle.ProfileName,
+		Relaunch: startAgain,
 	})
 	rt.Store(r)
 	scriptRunner.Start(ctx)
@@ -971,8 +985,9 @@ func plugin(args []string) int {
 		if r := rt.Load(); r != nil {
 			r.Kick()
 		}
-	}, layout.SetSettingsProblem, restartPlugin)
-	slept := &sleeper{logf: logf, hub: hub, desk: desk, zoneAtStart: zoneLink(), zoneNow: zoneLink, restart: restartPlugin,
+	}, layout.SetSettingsProblem, func() error { startAgain("the settings changed"); return nil })
+	slept := &sleeper{logf: logf, hub: hub, desk: desk, zoneAtStart: zoneLink(), zoneNow: zoneLink,
+		restart: func() error { startAgain("the time zone changed"); return nil },
 		redraw: func() {
 			if r := rt.Load(); r != nil {
 				r.Kick()
@@ -1008,6 +1023,9 @@ func plugin(args []string) int {
 	err = conn.Read(ctx, r.Handle)
 	logf("stop: %v", err)
 	r.SaveMemory(spots)
+	if again.Load() {
+		return startAgainStatus
+	}
 	return 0
 }
 

@@ -32,13 +32,15 @@ const (
 	ProfileName = "profiles/deckd"
 )
 
-// starter is the plugin's Node entry: it runs bin/deckd with the arguments the app gave it and stops with it. The
-// app documents Node plugins; a native CodePathMac binary is the other way (Plugin's native flag).
-const starter = `// Runs the deck (bin/deckd) with the arguments the Stream Deck app passed, and stops when it stops.
+// starter is the plugin's Node entry: it runs bin/deckd with the arguments the app gave it and stops with it, with 1
+// when deckd was killed, so the app starts it again. The app documents Node plugins; a native CodePathMac binary is the
+// other way (Plugin's native flag).
+const starter = `// Runs the deck (bin/deckd) with the arguments the Stream Deck app passed, and stops when it stops: with its
+// status, or 1 when it was killed, so the app starts it again.
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const deck = spawn(path.join(__dirname, 'bin', 'deckd'), process.argv.slice(2), { stdio: 'inherit' })
-deck.on('exit', code => process.exit(code ?? 0))
+deck.on('exit', code => process.exit(code ?? 1))
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => deck.kill(sig))
 `
 

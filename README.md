@@ -26,6 +26,9 @@ keys and pages. It is early software, used daily by its author, macOS only, and 
 - The deck never sends messages or posts anything on its own.
 - Chat names in Chinese, Japanese and Korean show as written. A name in a script that runs right to left or joins its
   letters (Arabic, Hebrew, Hindi, Thai and others) shows the chat's folder instead, as the deck cannot draw it.
+- When the Mac sleeps or the screen locks, the Stream Deck app disconnects the deck, and connects it again when you are
+  back. Stream Deck 7.6.1 then gives the running deckd none of its keys. If none comes back within 5 seconds, deckd
+  stops and the app starts it again, which brings them back.
 
 ## Requirements
 
@@ -57,8 +60,8 @@ import by hand with a double-click.
 
 ## Settings
 
-Settings live in `~/.config/deckd/config.json`. Every field is optional. When you save the file, deckd asks the
-Stream Deck app to restart it, and the new settings take effect; a save that does not read changes nothing, and MORE
+Settings live in `~/.config/deckd/config.json`. Every field is optional. When you save the file, deckd stops and the
+Stream Deck app starts it again with the new settings; a save that does not read changes nothing, and MORE
 on home says SETTINGS ERROR until the file reads again (`bin/deckd doctor` says what is wrong). An example (all values
 invented):
 

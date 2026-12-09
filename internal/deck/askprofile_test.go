@@ -21,6 +21,7 @@ type profileRig struct {
 	now   time.Time
 	asks  []string // "<context> <device> <profile>" of each switchToProfile sent
 	lines []string
+	again []string // why, for each relaunch the runtime asked for
 }
 
 func newProfileRig(t *testing.T, profile string) *profileRig {
@@ -53,8 +54,19 @@ func newProfileRig(t *testing.T, profile string) *profileRig {
 		},
 		Plugin:  "REG-UUID",
 		Profile: profile,
+		Relaunch: func(why string) {
+			g.mu.Lock()
+			g.again = append(g.again, why)
+			g.mu.Unlock()
+		},
 	})
 	return g
+}
+
+func (g *profileRig) relaunches() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.again...)
 }
 
 func (g *profileRig) wait(seconds int) {
@@ -165,7 +177,7 @@ func TestTheDeckAsksOnlyWhereItsProfileFits(t *testing.T) {
 	if a := g.asked(); len(a) != 1 || a[0] != "REG-UUID D1 profiles/deckd" {
 		t.Fatalf("asks: %q, want only the 5 x 3 device", a)
 	}
-	if g.logged("8 x 4") != 1 {
+	if g.logged("this one has 8 x 4 keys") != 1 {
 		t.Errorf("no line says the 8 x 4 device does not fit: %q", g.lines)
 	}
 	h := newProfileRig(t, "")
