@@ -32,7 +32,8 @@ var MeetLink = regexp.MustCompile(`^https://meet\.google\.com/[a-z]{3}-[a-z]{4}-
 func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused bool) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	prev := p.State().Call
+	st := p.State()
+	prev := st.Call
 	var c Call
 	if out, err := p.run(ctx, "/usr/bin/pgrep", "-x", "CptHost"); err == nil && strings.TrimSpace(string(out)) != "" {
 		c = p.readZoom(ctx)
@@ -48,10 +49,15 @@ func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused 
 		}
 	}
 	refused = c.Err == "ALLOW" || c.Err == "ACCESSIBILITY"
+	ext := p.calls != nil && p.calls.Connected()
+	unpaired := false
+	if r, ok := p.calls.(interface{ Refused() bool }); ok {
+		unpaired = r.Refused()
+	}
 	p.mu.Lock()
 	changed = prev.App != c.App || prev.URL != c.URL || prev.Mic != c.Mic || prev.Cam != c.Cam || prev.Hand != c.Hand ||
-		prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave
-	p.st.Call = c
+		prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave || st.Extension != ext || st.ExtensionRefused != unpaired
+	p.st.Call, p.st.Extension, p.st.ExtensionRefused = c, ext, unpaired
 	p.mu.Unlock()
 	return changed, refused
 }
@@ -97,7 +103,13 @@ return n as text`
 func (p *Poller) readZoom(ctx context.Context) Call {
 	c := Call{App: "zoom", Joined: true}
 	out, err := p.run(ctx, osascript, "-e", zoomMenuScript)
-	if err != nil {
+	switch {
+	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		// Cut off by the time limit: most likely waiting on macOS's question about controlling System Events, the
+		// first read on a Mac. ASKING lets the key point at the question (audit 2026-12-08).
+		c.Err = "ASKING"
+		return c
+	case err != nil:
 		c.Err = refusal(out, err)
 		return c
 	}
@@ -168,16 +180,19 @@ func (p *Poller) Press(ctx context.Context, ctl Control) error {
 // zoomItem is the Meeting menu item that works ctl, by the names Zoom showed at the last read; "" when none does.
 // Only names Zoom itself showed are ever clicked.
 func zoomItem(menu []string, ctl Control) string {
-	prefixes := map[Control][]string{
+	// Whole names, in order of preference: LEAVE takes "Leave meeting" over "End meeting", and never an item that
+	// ends the meeting for everyone. It took the first item starting with "leave meeting" or "end meeting", so a
+	// host's menu listing "End meeting for all" first would have ended the call for all (audit 2026-12-08).
+	names := map[Control][]string{
 		Mic:   {"mute audio", "unmute audio"},
 		Cam:   {"start video", "stop video"},
 		Hand:  {"raise hand", "lower hand"},
 		Leave: {"leave meeting", "end meeting"},
 	}[ctl]
-	for _, n := range menu {
-		l := strings.ToLower(n)
-		for _, pre := range prefixes {
-			if strings.HasPrefix(l, pre) && plainName.MatchString(n) {
+	for _, want := range names {
+		for _, n := range menu {
+			l := strings.TrimRight(strings.ToLower(strings.TrimSpace(n)), ".\u2026")
+			if l == want && plainName.MatchString(n) {
 				return n
 			}
 		}

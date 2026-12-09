@@ -139,7 +139,7 @@ func TestLightPolicy(t *testing.T) {
 		{"a question in a peer turn", "idle", []map[string]any{input(0, "peer", true, "go"), question(time.Minute)}, LaneDecide, "ANSWER?"},
 		{"a permission prompt in a /loop turn", "waiting", []map[string]any{fire(0), input(time.Second, "scheduled", true, "/babysit"), working(time.Minute)}, LaneDecide, "APPROVE?"},
 		{"an API error in your turn", "idle", []map[string]any{prompt(0, "go"), apiError(time.Minute)}, LaneStall, "API ERROR"},
-		{"an API error in a /loop turn", "idle", []map[string]any{fire(0), input(time.Second, "scheduled", true, "/babysit"), apiError(time.Minute)}, LaneQuiet, "UPDATED"},
+		{"an API error in a /loop turn", "idle", []map[string]any{fire(0), input(time.Second, "scheduled", true, "/babysit"), apiError(time.Minute)}, LaneStall, "API ERROR"},
 	}
 	for _, c := range cases {
 		s := New("x")

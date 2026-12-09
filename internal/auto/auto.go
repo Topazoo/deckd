@@ -283,6 +283,8 @@ var (
 	footer   = regexp.MustCompile("verdict:\\s*`?([A-Z_]+)`?")
 )
 
+// query reads the last 50 comments: with 15, 2 of 21 open PRs had the bot's newest verdict further back (39 and 22
+// comments) and read WAITING (audit 2026-12-08).
 const query = `query($q: String!) { viewer { login } search(query: $q, type: ISSUE, first: 30) { nodes { ... on PullRequest {
   number title url state isDraft reviewDecision headRefOid headRefName
   repository { nameWithOwner owner { login } }
@@ -290,7 +292,7 @@ const query = `query($q: String!) { viewer { login } search(query: $q, type: ISS
   author { login }
   commits(last: 1) { nodes { commit { oid committedDate } } }
   reviews(last: 30) { nodes { author { login } state submittedAt commit { oid } } }
-  comments(last: 15) { nodes { author { login } createdAt body } } } } } }`
+  comments(last: 50) { nodes { author { login } createdAt body } } } } } }`
 
 type login struct {
 	Login string `json:"login"`

@@ -75,10 +75,11 @@ APPLIED.
 | `internal/engine/live` | the hub: watches Claude Code's sessions and the other event sources, keeps the snapshot |
 | `internal/engine/model` | one session's state, built line by line from its transcript |
 | `internal/engine/ask` | what a session needs from you, as a verb and a short object |
-| `internal/engine/github` | the pull requests the sessions mention, in one batched GraphQL call through `gh` |
+| `internal/engine/github` | the pull requests the sessions mention, through `gh`, 15 to a GraphQL query: a PR a chat just named at once, offered gates' PRs every 15 s, the rest each minute (merged ones are read once); out of view, gates' PRs wait for the minute |
 | `internal/engine/gates` | merging a PR and posting an Atlantis apply, with their checks and read-back |
 | `internal/apps` | the desktop apps: browser tabs, Zoom, Meet and Teams calls, Slack's badge, AWS roles, the Mac's mic |
 | `internal/bridge` | deckd's end of the calls browser extension for Meet and Teams on the web |
+| `internal/pairing` | the key deckd and the calls browser extension share, and the proofs each makes with it |
 | `internal/auto` | auto-approve: a colleague's pull requests, approved while you have it on |
 | `internal/calendar` | meetings from your calendar's iCalendar feed |
 | `internal/scripts` | script keys: programs that print JSON |
@@ -94,6 +95,8 @@ APPLIED.
 | `internal/bundle` | the plugin folder and profile the Stream Deck app installs |
 | `internal/intake/safe`, `internal/intake/tail` | contain panics to one unit of work; follow an append-only file |
 | `internal/replay` | scores the engine against recorded transcripts |
+| `internal/wake` | notices the Mac slept (Go's clock stops in sleep), so deckd reads GitHub, AWS and the apps again |
+| `internal/version` | names a build: its release, commit and the first 16 hex characters of its SHA-256 |
 
 ## What deckd keeps on disk
 

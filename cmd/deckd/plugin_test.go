@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/topazoo/deckd/internal/engine/live"
+	"github.com/topazoo/deckd/internal/layout"
 )
 
 // A fake Stream Deck app: the plugin registers, draws all 15 keys from the real renderer, follows a press into the
@@ -81,9 +82,11 @@ func TestPluginAgainstAFakeStreamDeckApp(t *testing.T) {
 			"payload": map[string]any{"coordinates": map[string]int{"column": i % 5, "row": i / 5}, "controller": "Keypad"}})
 	}
 	images := map[string]string{}
-	collect := func(d time.Duration) {
+	// collect takes the app's messages until ok says what the test waits for has come, or d has passed: a fixed wait
+	// was too short for a busy CI Mac under the race detector (14 of 15 keys drawn in 3 s, 2026-12-08).
+	collect := func(ok func() bool, d time.Duration) {
 		deadline := time.After(d)
-		for {
+		for !ok() {
 			select {
 			case m := <-got:
 				if m.Event == "setImage" {
@@ -96,7 +99,7 @@ func TestPluginAgainstAFakeStreamDeckApp(t *testing.T) {
 			}
 		}
 	}
-	collect(3 * time.Second)
+	collect(func() bool { return len(images) == 15 }, 30*time.Second)
 	if len(images) != 15 {
 		t.Fatalf("drew %d keys, want 15", len(images))
 	}
@@ -107,16 +110,19 @@ func TestPluginAgainstAFakeStreamDeckApp(t *testing.T) {
 	}
 	// MORE (bottom right) opens its page, whose top-left key is BACK; BACK brings home back.
 	homeFirst := images["k0"]
-	press := func(k string) {
+	press := func(k string, ok func() bool) {
+		// A key that changed within layout.TapGuard ignores a tap (the deck cannot have been read yet), so the test
+		// lets that pass, as a person would.
+		collect(func() bool { return false }, layout.TapGuard+200*time.Millisecond)
 		send(map[string]any{"event": "keyDown", "context": k, "payload": map[string]any{}})
 		send(map[string]any{"event": "keyUp", "context": k, "payload": map[string]any{}})
-		collect(1500 * time.Millisecond)
+		collect(ok, 15*time.Second)
 	}
-	press("k14")
+	press("k14", func() bool { return images["k0"] != homeFirst })
 	if images["k0"] == homeFirst {
 		t.Fatal("MORE did not open its page (the first key did not become BACK)")
 	}
-	press("k0")
+	press("k0", func() bool { return images["k0"] == homeFirst })
 	if images["k0"] != homeFirst {
 		t.Fatal("BACK did not bring the home page back")
 	}

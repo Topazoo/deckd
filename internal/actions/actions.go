@@ -12,6 +12,7 @@ package actions
 
 import (
 	"context"
+	"errors"
 
 	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/auto"
@@ -47,7 +48,7 @@ type Handler struct {
 // Result is what a handler did: the word for the key and the details for the receipt.
 type Result struct {
 	OK      bool
-	Word    string   // shown on the key; empty for a quiet success
+	Word    string   // shown on the key; empty: the deck says IN FRONT, OPENED or DONE for a second
 	Pending bool     // the outcome is read back later (an Atlantis apply)
 	Lines   []string // words shown on the key for a moment
 	Cmd     []string // the command as run, for the receipt
@@ -113,6 +114,7 @@ type Env struct {
 	// Auto approves a colleague's pull requests while on (package auto); nil: its keys do nothing.
 	Auto  *auto.Watcher
 	awake awake
+	sso   signIn
 }
 
 // Perform runs one action from a press. hold says whether it came from a completed hold.
@@ -128,11 +130,14 @@ func (e *Env) Perform(ctx context.Context, a layout.Action, hold bool) layout.Ou
 	}
 	now := e.now()
 	if h.Effect != Look {
-		if e.Receipts == nil {
-			return layout.Outcome{Word: "NO RECEIPT"}
+		// The receipt comes first. A Do whose receipt cannot be written does not run (SECURITY.md, check 4). A Go
+		// (bring forward, open, mute) runs anyway: on a full disk every chat, tab and mute key said NO RECEIPT and
+		// did nothing (audit 2026-12-08, lifecycle 7).
+		err := errNoReceipts
+		if e.Receipts != nil {
+			err = e.Receipts.Write(Receipt{At: now, Phase: "start", Kind: a.Kind, Effect: h.Effect.String(), Label: a.Label, Session: a.Session, Hold: hold, Target: target(a), DryRun: e.DryRun})
 		}
-		// The receipt comes first; an action whose receipt cannot be written does not run (safety rule 8).
-		if err := e.Receipts.Write(Receipt{At: now, Phase: "start", Kind: a.Kind, Effect: h.Effect.String(), Label: a.Label, Session: a.Session, Hold: hold, Target: target(a), DryRun: e.DryRun}); err != nil {
+		if err != nil && h.Effect == Do {
 			return layout.Outcome{Word: "NO RECEIPT"}
 		}
 	}
@@ -145,6 +150,9 @@ func (e *Env) Perform(ctx context.Context, a layout.Action, hold bool) layout.Ou
 	}
 	return layout.Outcome{OK: r.OK, Word: r.Word, Pending: r.Pending, Lines: r.Lines}
 }
+
+// errNoReceipts is an Env with no receipts log.
+var errNoReceipts = errors.New("no receipts log")
 
 func (e *Env) now() time.Time {
 	if e.Now != nil {

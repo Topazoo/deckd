@@ -45,7 +45,7 @@ func tabRec(window, id, active, pinned, url, title string) string {
 }
 
 func newPoller(f *fake, front string) *Poller {
-	p := New(&config.Config{Browser: "Dia"}, f.run, func() string { return front }, nil)
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, f.run, func() string { return front }, nil)
 	p.now = func() time.Time { return t0 }
 	return p
 }
@@ -157,6 +157,7 @@ type fakeCalls struct {
 
 func (f *fakeCalls) Call() (Call, bool)      { return f.c, f.c.App != "" }
 func (f *fakeCalls) Press(ctl Control) error { f.pressed = append(f.pressed, ctl); return nil }
+func (f *fakeCalls) Connected() bool         { return true }
 
 func TestACallFromTheBrowserExtension(t *testing.T) {
 	f := &fake{rules: []rule{
@@ -240,5 +241,27 @@ func TestMacMicReads(t *testing.T) {
 	}
 	if _, err := SetMic(context.Background(), func(ctx context.Context, name string, args ...string) ([]byte, error) { return []byte("27\n"), nil }, 0); err == nil {
 		t.Error("a level that did not change read as set")
+	}
+}
+
+// refusingCalls is a call source whose extension tried to connect without the pairing key.
+type refusingCalls struct{ fakeCalls }
+
+func (refusingCalls) Connected() bool { return false }
+func (refusingCalls) Refused() bool   { return true }
+
+// A call source that can say an extension failed to pair (package bridge) sets ExtensionRefused, so a Meet tab's key
+// can say to update the extension rather than that there is none.
+func TestAnExtensionThatDidNotPairIsShown(t *testing.T) {
+	f := &fake{rules: []rule{
+		{match: "pgrep", err: errors.New("exit status 1")},
+		{match: "osascript", out: tabs(tabRec("w1", "t9", "true", "false", "https://meet.google.com/abc-defg-hij", "Meet: standup"))},
+	}}
+	p := newPoller(f, "Dia")
+	p.SetCalls(&refusingCalls{})
+	p.readTabs(context.Background(), true, t0)
+	p.readCall(context.Background(), t0)
+	if st := p.State(); !st.ExtensionRefused || st.Extension {
+		t.Fatalf("extension %v, refused %v", st.Extension, st.ExtensionRefused)
 	}
 }

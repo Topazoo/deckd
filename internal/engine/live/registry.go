@@ -32,6 +32,13 @@ type Registry struct {
 	Version         string `json:"version"`
 }
 
+// headless is a run no one is at the prompt of: `claude -p` and the Agent SDK (entrypoint sdk-*), which a voice tool
+// or a script may start all day, each for a minute or two. They are not chats and are not listed. A background job
+// (kind background) is, as its work is yours.
+func headless(r Registry) bool {
+	return strings.HasPrefix(r.Entrypoint, "sdk") && r.Kind != "background"
+}
+
 var registryName = regexp.MustCompile(`^(\d{1,9})\.json$`)
 
 // RegistryPid returns the pid a registry file is named for, or 0 when the file is not a registry entry.

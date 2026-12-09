@@ -27,6 +27,7 @@ func chatKey(in Input, s live.SessionSnap, name string) Key {
 		// A hold sets it aside until it changes: the way to clear a chat that waits but that you are done with, now that
 		// a look no longer clears one (stillAsks).
 		k.Hold, k.HoldMs = &Action{Kind: "later", Session: s.ID, Label: "set aside " + name}, int(DoHold.Milliseconds())
+		k.Face.HoldWord = "SET ASIDE" // a chat's face does not say what its hold does: the hold face does
 	}
 	return k
 }
@@ -85,7 +86,9 @@ func offerPage(in Input, s live.SessionSnap) (*Action, bool) {
 				return &Action{Kind: "view", View: "pr", ID: p.Key, Label: "PR " + p.Key}, true
 			}
 		case gates.Apply:
-			return &Action{Kind: "view", View: "plan", ID: g.Gate.Cmd, Label: "plan " + g.Gate.Key()}, true
+			if atlantisOn(in) {
+				return &Action{Kind: "view", View: "plan", ID: g.Gate.Cmd, Label: "plan " + g.Gate.Key()}, true
+			}
 		}
 		return nil, false
 	}

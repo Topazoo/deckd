@@ -21,6 +21,7 @@ type fixture struct {
 	hub     *Hub
 	changes chan struct{}
 	cancel  context.CancelFunc
+	stop    func() // cancel, then wait for the hub to stop
 	tpath   string
 	regPath string
 }
@@ -67,19 +68,22 @@ func (f *fixture) registry(status string) {
 }
 
 func (f *fixture) start() {
-	f.changes = make(chan struct{}, 1)
+	changes := make(chan struct{}, 1) // this hub's own: a hub being stopped still calls OnChange
+	f.changes = changes
 	h, err := New(Config{Home: f.home, NoPoll: true, OnChange: func() {
 		select {
-		case f.changes <- struct{}{}:
+		case changes <- struct{}{}:
 		default:
 		}
 	}})
 	must(f.t, err)
 	f.hub = h
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	f.cancel = cancel
+	f.stop = func() { cancel(); <-done } // as a plugin restart is: the old hub is gone before the new one starts
 	f.t.Cleanup(cancel)
-	go h.Run(ctx)
+	go func() { h.Run(ctx); close(done) }()
 }
 
 // waitFor waits for the snapshot to satisfy ok and returns how long it took.

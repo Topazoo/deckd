@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/topazoo/deckd/internal/apps"
@@ -217,7 +218,9 @@ func awsPage(in Input) (string, string, []Key) {
 	}
 	state := ""
 	if signedIn {
-		state = "SIGNED IN TILL " + clock(in.Snap.SSO)
+		// No end time: the cache's time is the access token's, which the AWS CLI renews each hour while the sign-in
+		// lasts. The sign-in's own end is not in the cache.
+		state = "SIGNED IN"
 	}
 	return "AWS", state, items
 }
@@ -274,6 +277,38 @@ func callOn(in Input) bool {
 	return c.App == "zoom" || ((c.App == "meet" || c.App == "teams") && (c.Joined || c.Err != ""))
 }
 
+// meetTabFor is how long after a tab came to a Meet meeting's address the call row offers it while the extension
+// does not report it: most meetings end within the hour, and a tab left open after its call gives the row back.
+const meetTabFor = time.Hour
+
+// meetTabKey is the call row's last key while a Meet meeting is open in the browser and the deckd calls extension
+// does not report it, so the deck can neither read nor work its controls. Its face says why there is no mute key and
+// its tap brings the tab forward, to mute there. Without it, 3 of 4 calls in a week showed nothing at all
+// (audit 2026-12-08). Its "call:" ident keeps the deck awake through quiet listening, as a call's keys do.
+func meetTabKey(in Input) (Key, bool) {
+	if in.Apps.Call.App != "" {
+		return Key{}, false
+	}
+	var best apps.Tab
+	for _, t := range in.Apps.Browser.Tabs {
+		if apps.MeetLink.MatchString(t.URL) && !t.Opened.IsZero() && in.Now.Sub(t.Opened) < meetTabFor && t.Opened.After(best.Opened) {
+			best = t
+		}
+	}
+	if best.ID == "" {
+		return Key{}, false
+	}
+	state := "NO DECK EXTENSION" // integrations/browser-extension is not loaded, or cannot reach the deck
+	switch {
+	case in.Apps.Extension:
+		state = "DECK CAN'T READ IT" // the extension is there and says nothing about this tab
+	case in.Apps.ExtensionRefused:
+		state = "OLD DECK EXTENSION" // a copy without the pairing key: load the one deckd install wrote (doctor)
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "GO TO MEET", State: state, Lane: face.Stall, Mark: face.MarkOut},
+		Tap: &Action{Kind: "tab", ID: best.Window + "/" + best.ID, Label: "go to the Meet tab"}, Ident: "call:meettab"}, true
+}
+
 // callRow is the home row the call takes over, or -1.
 func callRow(in Input) int {
 	switch r := in.Cfg.CallRow; {
@@ -295,6 +330,11 @@ func cantTell(name, ident, app string) Key {
 
 // callKeys are the call's controls: mic, camera, hand, leave (a hold), and the call itself. When the deck cannot
 // read the call it says what to turn on in their place.
+//
+// A control keeps one ident whichever state it shows (call:mic for MIC ON and MUTED), so the word its press ends with
+// shows on the face it turns into, and a second tap waits for the first instead of flipping the state back (note
+// 58). Each tap names the state it is for (Want), so a tap that lands after the state changed under it, say the host
+// muted him, presses nothing.
 func callKeys(in Input) []Key {
 	c := in.Apps.Call
 	app := map[string]string{"zoom": "ZOOM", "meet": "MEET", "teams": "TEAMS"}[c.App]
@@ -303,9 +343,13 @@ func callKeys(in Input) []Key {
 	if c.Since.IsZero() {
 		front.Face.State = "IN CALL"
 	}
+	hand, leave := handKey(c), leaveKey(c)
 	if c.Mic == "" && c.Cam == "" {
+		// Neither mic nor camera read: what the row can still do keeps its place (it hid a LEAVE it had read).
 		var allow Key
 		switch c.Err {
+		case "ASKING":
+			allow = flatKey("lock-key", "ANSWER THE MAC", "TO READ "+app, face.Stall, "call:asking") // its question about System Events
 		case "ACCESSIBILITY":
 			allow = Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK ZOOM", State: "ADD STREAM DECK", Lane: face.Stall, Mark: face.MarkOut},
 				Tap: &Action{Kind: "settings", Text: "accessibility", Label: "accessibility settings"}, Ident: "call:allow"}
@@ -315,14 +359,14 @@ func callKeys(in Input) []Key {
 		default:
 			allow = flatKey("video-camera", "IN A CALL", "CAN'T READ IT", face.Quiet, "call:unknown")
 		}
-		return []Key{allow, blank(), blank(), blank(), front}
+		return []Key{allow, blank(), hand, leave, front}
 	}
 	mic := Key{Face: face.Key{Kind: face.Tile, Icon: "microphone", Name: "MIC ON", State: "TAP TO MUTE", Lane: face.Work},
-		Tap: &Action{Kind: "call", Text: "mic", Label: "mute"}, Ident: "call:mic:on"}
+		Tap: &Action{Kind: "call", Text: "mic", Want: "off", Label: "mute"}, Ident: "call:mic"}
 	switch {
 	case c.Mic == "off":
 		mic = Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MUTED", State: "TAP TO UNMUTE", Lane: face.Quiet},
-			Tap: &Action{Kind: "call", Text: "mic", Label: "unmute"}, Ident: "call:mic:off"}
+			Tap: &Action{Kind: "call", Text: "mic", Want: "on", Label: "unmute"}, Ident: "call:mic"}
 	case macMuted(in):
 		// The call's mic is on (or unread), but the Mac's own microphone is at zero, so the call hears nothing. What
 		// you want from this key then is to be heard: it unmutes the Mac. (The Mac mic key on MORE is out of reach
@@ -334,30 +378,38 @@ func callKeys(in Input) []Key {
 		mic = cantTell("MIC", "call:mic:unknown", app)
 	}
 	cam := Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "CAMERA ON", State: "TAP TO STOP", Lane: face.Work},
-		Tap: &Action{Kind: "call", Text: "cam", Label: "camera off"}, Ident: "call:cam:on"}
+		Tap: &Action{Kind: "call", Text: "cam", Want: "off", Label: "camera off"}, Ident: "call:cam"}
 	switch c.Cam {
 	case "off":
 		cam = Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera-slash", Name: "CAMERA OFF", State: "TAP TO START", Lane: face.Quiet},
-			Tap: &Action{Kind: "call", Text: "cam", Label: "camera on"}, Ident: "call:cam:off"}
+			Tap: &Action{Kind: "call", Text: "cam", Want: "on", Label: "camera on"}, Ident: "call:cam"}
 	case "":
 		// Guessing ON here made a tap over a camera that was off turn it on: see cantTell.
 		cam = cantTell("CAMERA", "call:cam:unknown", app)
 	}
-	hand := blank()
+	return []Key{mic, cam, hand, leave, front}
+}
+
+// handKey raises or lowers the hand, as read; blank when the call showed no hand.
+func handKey(c apps.Call) Key {
 	switch c.Hand {
 	case "up":
-		hand = Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "HAND UP", State: "TAP TO LOWER", Lane: face.Turn},
-			Tap: &Action{Kind: "call", Text: "hand", Label: "lower hand"}, Ident: "call:hand:up"}
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "HAND UP", State: "TAP TO LOWER", Lane: face.Turn},
+			Tap: &Action{Kind: "call", Text: "hand", Want: "down", Label: "lower hand"}, Ident: "call:hand"}
 	case "down":
-		hand = Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "RAISE HAND", Lane: face.Quiet},
-			Tap: &Action{Kind: "call", Text: "hand", Label: "raise hand"}, Ident: "call:hand:down"}
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "hand-palm", Name: "RAISE HAND", Lane: face.Quiet},
+			Tap: &Action{Kind: "call", Text: "hand", Want: "up", Label: "raise hand"}, Ident: "call:hand"}
 	}
-	leave := blank()
-	if c.Leave {
-		leave = Key{Face: face.Key{Kind: face.Tile, Icon: "phone-x", Name: "LEAVE CALL", State: "HOLD 1 SECOND", Lane: face.Quiet},
-			Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO", "LEAVE THE CALL"}},
-			Hold:   &Action{Kind: "leave", Label: "leave the call"},
-			HoldMs: int(DoHold.Milliseconds()), Ident: "call:leave"}
+	return blank()
+}
+
+// leaveKey leaves the call on a hold; blank when the call showed no way to leave.
+func leaveKey(c apps.Call) Key {
+	if !c.Leave {
+		return blank()
 	}
-	return []Key{mic, cam, hand, leave, front}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "phone-x", Name: "LEAVE CALL", State: "HOLD 1 SECOND", Lane: face.Quiet},
+		Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO", "LEAVE THE CALL"}},
+		Hold:   &Action{Kind: "leave", Label: "leave the call"},
+		HoldMs: int(DoHold.Milliseconds()), Ident: "call:leave"}
 }

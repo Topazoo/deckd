@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/topazoo/deckd/internal/config"
@@ -30,6 +31,8 @@ func prStatus(p github.PR) (word string, lane face.Lane, rank int) {
 		return "CHECKS FAIL", face.Stall, 1
 	case unapplied(p) != "":
 		return unapplied(p), face.Quiet, 2
+	case p.Ready && p.Checks == "none":
+		return "READY, NO CI", face.Decide, 0
 	case p.Ready:
 		return "READY", face.Decide, 0
 	case p.Review == "CHANGES_REQUESTED":
@@ -38,8 +41,8 @@ func prStatus(p github.PR) (word string, lane face.Lane, rank int) {
 		return "BEHIND MAIN", face.Quiet, 3
 	case p.Checks == "pending":
 		return "CHECKS RUNNING", face.Work, 4
-	case p.Checks == "none":
-		return "NO CHECKS RAN", face.Quiet, 5
+	case p.Checks == "none" && !gates.NoCI(&p, p.ReadAt):
+		return "NO CHECKS YET", face.Quiet, 5
 	case p.Review == "REVIEW_REQUIRED":
 		return "AWAITING REVIEW", face.Quiet, 6
 	}
@@ -56,8 +59,9 @@ func unapplied(p github.PR) string {
 
 // plainWords are the gate check's refusals in plain words, as keys and passing words show them.
 var plainWords = map[string]string{
-	"MERGED": "ALREADY MERGED", "CLOSED": "PR IS CLOSED", "NOT YOURS": "NOT YOUR PR", "NEW PUSH": "NEW COMMITS",
-	"DRAFT": "STILL A DRAFT", "CONFLICT": "HAS CONFLICTS", "CI FAILS": "CHECKS FAIL", "NO CHECKS": "NO CHECKS RAN",
+	"MERGED": "ALREADY MERGED", "CLOSED": "PR IS CLOSED", "NOT YOURS": "NOT YOUR PR", "NO LOGIN": "NO GITHUB LOGIN",
+	"NEW PUSH": "NEW COMMITS",
+	"DRAFT":    "STILL A DRAFT", "CONFLICT": "HAS CONFLICTS", "CI FAILS": "CHECKS FAIL", "NO CHECKS": "NO CHECKS YET",
 	"CI RUNNING": "CHECKS RUNNING", "BOT: FIX": "BOT WANTS CHANGES", "BOT: READ": "BOT LEFT COMMENTS",
 	"BOT: OLD": "BOT NOT RE-RUN", "BEHIND": "BEHIND MAIN", "CHECKING": "GITHUB CHECKING", "STALE": "READING GITHUB",
 	"NO PR DATA": "PR NOT READ YET", "NO PLAN": "NO PLAN YET", "PLAN FAILED": "PLAN FAILED", "PLANNING": "STILL PLANNING",
@@ -80,6 +84,8 @@ func reason(refusal string, p github.PR) string {
 		return ""
 	case refusal == "UNAPPROVED" && p.Review == "CHANGES_REQUESTED":
 		return "CHANGES ASKED"
+	case strings.HasPrefix(refusal, "LOCKED BY "): // Atlantis's, already in words: LOCKED BY #1157
+		return refusal
 	}
 	if w, ok := plainWords[refusal]; ok {
 		return w
@@ -350,6 +356,18 @@ func branchKey(p github.PR) Key {
 	return flatKey("git-branch", "BRANCH", "UP TO DATE", face.OK, id)
 }
 
+// mergeState is the merge key's last line: how it merges, and NO CI when no checks ran, said on the key that merges.
+func mergeState(g gates.Gate, p github.PR) string {
+	m := strings.ToUpper(g.Method)
+	switch {
+	case !gates.NoCI(&p, p.ReadAt):
+		return m
+	case m == "":
+		return "NO CI"
+	}
+	return m + ", NO CI"
+}
+
 // mergeKey is the PR page's one key that changes something: HOLD TO MERGE while every check passes, or why not yet.
 func mergeKey(in Input, p github.PR) Key {
 	id := "pr:merge:" + p.Key
@@ -367,7 +385,7 @@ func mergeKey(in Input, p github.PR) Key {
 		return Key{Face: face.Key{Kind: face.Flat, Name: "CAN'T MERGE YET", Lines: nil, State: reason(r, p), Lane: face.Quiet, Icon: "git-merge"}, Ident: id}
 	}
 	return Key{
-		Face: face.Key{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD 1 SECOND", "TO MERGE"}, State: strings.ToUpper(g.Method),
+		Face: face.Key{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD 1 SECOND", "TO MERGE"}, State: mergeState(g, p),
 			Lane: face.Decide, Subject: prName(p)},
 		Tap:    &Action{Kind: "say", Lines: []string{"HOLD FOR", "1 SECOND", "TO MERGE"}},
 		Hold:   &Action{Kind: "gate", Gate: &g, Heads: map[string]string{p.Key: p.HeadOid}, Label: "merge " + p.Key},
@@ -385,7 +403,7 @@ func plansPage(in Input) [N]Key {
 		state, lane := "READY", face.Decide
 		if c.Refusal != "" {
 			state, lane = reason(c.Refusal, prOf(pl.g)), face.Quiet
-			if c.Refusal == "PLAN FAILED" {
+			if c.Refusal == "PLAN FAILED" || strings.HasPrefix(c.Refusal, "LOCKED BY") {
 				lane = face.Stall
 			}
 		}
@@ -445,6 +463,8 @@ func planKey(p github.PR, g gates.Gate) Key {
 		f = face.Key{Kind: face.Flat, Icon: "stack", Name: "PLAN", State: "NOT READ YET", Lane: face.Quiet}
 	case !ok:
 		f = face.Key{Kind: face.Flat, Icon: "stack", Name: "PLAN", State: "NO PLAN YET", Lane: face.Quiet}
+	case ap.Plan == "failed" && p.Atlantis.LockWord() != "":
+		f = face.Key{Kind: face.Flat, Icon: "lock-key", Name: "PLAN", State: p.Atlantis.LockWord(), Lane: face.Stall}
 	case ap.Plan == "failed":
 		f = face.Key{Kind: face.Flat, Icon: "x-circle", Name: "PLAN", State: "FAILED", Lane: face.Stall}
 	case ap.Plan == "planning":
@@ -468,7 +488,27 @@ func planKey(p github.PR, g gates.Gate) Key {
 		}
 		k.Tap = &Action{Kind: "url", URL: p.Atlantis.PlanURL, Label: "the plan for " + prName(p)}
 	}
+	if u := lockerURL(p); u != "" { // the PR holding the lock, where it can be applied or let go
+		k.Face.Kind, k.Face.Mark = face.Tile, face.MarkOut
+		k.Tap = &Action{Kind: "url", URL: u, Label: "the PR holding the lock"}
+	}
 	return k
+}
+
+// lockerURL is the page of the one PR whose lock stopped p's plan; "" when none did, or several.
+func lockerURL(p github.PR) string {
+	if p.Atlantis == nil || len(p.Atlantis.LockedBy) != 1 {
+		return ""
+	}
+	i := strings.LastIndex(p.URL, "/pull/")
+	if i < 0 {
+		return ""
+	}
+	u := p.URL[:i] + "/pull/" + strconv.Itoa(p.Atlantis.LockedBy[0])
+	if !config.WebURL(u) {
+		return ""
+	}
+	return u
 }
 
 // planProjectOf is the project of the PR's Atlantis plan that the apply names.

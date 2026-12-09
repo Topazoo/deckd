@@ -12,13 +12,15 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"github.com/topazoo/deckd/internal/apps"
-	"github.com/topazoo/deckd/internal/auto"
-	"github.com/topazoo/deckd/internal/calendar"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/auto"
+	"github.com/topazoo/deckd/internal/calendar"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/live"
@@ -32,8 +34,12 @@ const (
 	Frame     = 100 * time.Millisecond // at most 10 frames a second
 	AwayAfter = 10 * time.Minute       // without keyboard, mouse or a deck press
 	FlashFor  = 3 * time.Second
-	SentMax   = 2 * time.Minute // an apply waits this long for Atlantis to report, then says CHECK PR
+	SentMax   = 2 * time.Minute  // an apply waits this long for Atlantis to report, then says CHECK PR
+	ApplyMax  = 10 * time.Minute // ...or this long while Atlantis says the apply is in progress
 	SayFor    = 5 * time.Second
+	CancelFor = time.Second             // CANCELLED, after a hold let go before it fired
+	QuietFor  = time.Second             // the word of an action that succeeded without one (quietWord)
+	AsideFor  = 1500 * time.Millisecond // SET ASIDE, where the chat was, after the finger lifts
 )
 
 // Outcome is what an action did (layout.Outcome, kept here under its old name).
@@ -59,9 +65,35 @@ type Config struct {
 	Clip     func() string                           // reads the clipboard; called only on a tap of a copied-link start
 	Awake    func(now time.Time) time.Time           // when KEEP AWAKE's caffeinate ends; nil or zero: not running
 	Sent     func(i int, png []byte)                 // after key i's picture went to the app (deckd mirrors it to a file)
+	Plugin   string                                  // the id the app started the plugin with (-pluginUUID): switchToProfile's context
+	Profile  string                                  // the profile the plugin's manifest bundles (bundle.ProfileName); "": never ask for it
+
+	// Quiet is told when nobody can see the deck (the screen is locked, or no deckd key shows: another profile, or
+	// the device asleep or unplugged), with why, and when it is seen again (why ""). deckd's reads slow down in
+	// between. Called outside the runtime's lock; nil: not told.
+	Quiet func(quiet bool, why string)
+
+	// Relaunch ends this run so the Stream Deck app starts deckd again, with why for the log; nil: never. See HandBack.
+	Relaunch func(why string)
+}
+
+// ProfileWait is how long after a device connects the deck waits for one of its keys before it asks for its profile.
+const ProfileWait = 30 * time.Second
+
+// HandBack is how long a deck that left while showing deckd's keys waits, once it is back, for the app to hand them
+// back (willAppear) before it asks to be started again (Config.Relaunch).
+const HandBack = 5 * time.Second
+
+// device is a Stream Deck the app said is connected.
+type device struct {
+	name  string
+	fits  bool      // 5 x 3 keys: deckd's profile is made for it
+	size  string    // its keys, "8 x 4", for the log
+	askAt time.Time // when to ask for deckd's profile if none of its keys has shown; zero: not waiting
 }
 
 type press struct {
+	ctx   string // the key it is on: only its own key up ends it
 	at    time.Time
 	key   layout.Key // frozen at the press
 	armed bool       // its hold may fire
@@ -90,27 +122,83 @@ func busyWord(a *layout.Action) string {
 		return "MERGING"
 	case a.Kind == "awake":
 		return "STARTING"
+	case a.Kind == "sso":
+		return "IN BROWSER"
+	case a.Kind == "call":
+		switch a.Text + " " + a.Want {
+		case "mic off":
+			return "MUTING"
+		case "mic on":
+			return "UNMUTING"
+		case "cam off":
+			return "STOPPING"
+		case "cam on":
+			return "STARTING"
+		case "hand up":
+			return "RAISING"
+		case "hand down":
+			return "LOWERING"
+		}
+		return "SENDING"
 	}
 	return "RUNNING"
 }
 
-type pending struct {
-	index int
-	key   layout.Key
-	since time.Time
-	prs   []string
-	gate  *gates.Gate
+// quietWord is what a key says for a second after its action succeeded without a word of its own: a tap that
+// brought a window forward left the key as it was (33 of 40 actions in a day), and a press that seemed to do nothing
+// was pressed again (audit 2026-12-08). An action kind an extension adds says DONE.
+func quietWord(kind string) string {
+	switch kind {
+	case "raise", "tab", "app", "callfront":
+		return "IN FRONT"
+	case "url", "file", "slack", "settings":
+		return "OPENED"
+	}
+	return "DONE"
 }
+
+// doneAtOnce is the word of a hold that is done the moment it fires (deck memory only): shown as done, not as
+// under way with a turning ring, which read RUNNING on a chat that had already left home (audit 2026-12-08).
+func doneAtOnce(a *layout.Action) string {
+	if a != nil && a.Kind == "later" {
+		return "SET ASIDE"
+	}
+	return ""
+}
+
+// showsRunning is an action whose key shows a turning ring and its busy word while it runs: a hold, or a call press,
+// which waits up to two seconds for the call to report (actions.callControl).
+func showsRunning(a *layout.Action, key layout.Key) bool {
+	return a == key.Hold || a.Kind == "call"
+}
+
+type pending struct {
+	index  int
+	key    layout.Key
+	since  time.Time
+	prs    []string
+	gate   *gates.Gate
+	signIn bool      // an AWS sign-in, settled when a later sign-in shows than sso
+	sso    time.Time // the sign-in's end when the tap was made
+}
+
+// SignInMax is how long a sign-in key waits in flight for the sign-in to show before it lets go.
+const SignInMax = 10 * time.Minute
 
 // Runtime is the deck's state. All methods are safe to call from any goroutine.
 type Runtime struct {
-	cfg       Config
-	mu        sync.Mutex
-	ctxAt     map[string]int
-	atCtx     [layout.N]string
-	sent      [layout.N]string // hash of the face last sent
+	cfg   Config
+	mu    sync.Mutex
+	ctxAt map[string]int // the app's context for a key -> its place
+	// atCtx is the contexts showing each place, one for each device: two decks on deckd's profile both show every key.
+	// With one context for each place, the second deck's keys took the first's places and the first went dead (audit
+	// 2026-12-08, lifecycle 9).
+	atCtx     [layout.N][]string
+	ctxDev    map[string]string // context -> the device it is on
+	sent      map[string]string // context -> hash of the face last sent to it
 	keys      [layout.N]layout.Key
 	identAt   [layout.N]time.Time
+	timedHome time.Time // when a page last went home on its own (ViewTimeout), not by a press
 	press     [layout.N]*press
 	view      layout.View
 	flashes   map[string]flash // by ident
@@ -123,7 +211,17 @@ type Runtime struct {
 	lastPress time.Time
 	away      bool
 	locked    bool
+	quiet     bool // as last told to cfg.Quiet: the screen is locked or no deckd key shows (tellQuiet)
 	idleAt    time.Time
+	started   time.Time
+	startSaid bool                 // the line 30 s after start, when no device was named, is written
+	devices   map[string]*device   // connected, by the app's id
+	shownOn   map[string]bool      // devices that showed one of the deck's keys this run
+	askedOn   map[string]bool      // devices asked for deckd's profile this run
+	gone      map[string]bool      // devices that disconnected while showing deckd's keys
+	backAt    map[string]time.Time // ...and connected again then, waiting for the app to hand the keys back (HandBack)
+	waitSaid  bool                 // the line that a start again waits for an action is written
+	again     bool                 // a start again was asked for
 	dirty     chan struct{}
 	actions   chan func()
 }
@@ -147,9 +245,14 @@ func New(cfg Config) *Runtime {
 	if cfg.Layout == nil {
 		cfg.Layout = layout.Layout
 	}
-	r := &Runtime{cfg: cfg, ctxAt: map[string]int{}, flashes: map[string]flash{}, says: map[int]sayFace{}, inflight: map[string]bool{},
-		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64)}
+	r := &Runtime{cfg: cfg, ctxAt: map[string]int{}, ctxDev: map[string]string{}, sent: map[string]string{},
+		flashes: map[string]flash{}, says: map[int]sayFace{}, inflight: map[string]bool{},
+		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64),
+		devices: map[string]*device{}, shownOn: map[string]bool{}, askedOn: map[string]bool{},
+		gone: map[string]bool{}, backAt: map[string]time.Time{}}
 	r.view = layout.View{Name: "home", Entered: cfg.Now()}
+	r.quiet = true // no key shows until the app says one does
+	r.started = cfg.Now()
 	r.lastPress = cfg.Now()
 	return r
 }
@@ -209,9 +312,35 @@ func (r *Runtime) checkIdle() {
 	r.mu.Lock()
 	now := r.cfg.Now()
 	r.idleAt = now.Add(-idle)
+	if r.locked && !locked {
+		// The lock lifted: he is back. Away is sticky (a frame keeps it), so it is cleared here and the faces come
+		// back without a press; it used to wait for a press that only woke the deck (audit 2026-12-08).
+		r.away = false
+	}
 	r.locked = locked
 	r.mu.Unlock()
+	r.tellQuiet()
 	r.Kick()
+}
+
+// tellQuiet tells cfg.Quiet when nobody can see the deck any more, or can again: the screen is locked, or no deckd key
+// shows. Each change is told once.
+func (r *Runtime) tellQuiet() {
+	r.mu.Lock()
+	quiet, why := r.locked, "the screen is locked"
+	if !quiet && len(r.ctxAt) == 0 {
+		quiet, why = true, "no deckd key shows"
+	}
+	if !quiet {
+		why = ""
+	}
+	tell := r.cfg.Quiet
+	changed := quiet != r.quiet
+	r.quiet = quiet
+	r.mu.Unlock()
+	if changed && tell != nil {
+		tell(quiet, why)
+	}
 }
 
 // awayNow: the screen is locked, or nobody touched keyboard, mouse or deck for AwayAfter, outside a call (inCall).
@@ -244,8 +373,23 @@ func (r *Runtime) inCall() bool {
 	return false
 }
 
-// Shown is how many of the deck's keys the Stream Deck app has said are on the device. It stays 0 while the device
-// shows another profile: the app announces a key (willAppear) only when its profile is on the device.
+// dropCtx forgets a key the app no longer shows, and a press on it (under mu).
+func (r *Runtime) dropCtx(c string) {
+	i, ok := r.ctxAt[c]
+	if !ok {
+		return
+	}
+	delete(r.ctxAt, c)
+	delete(r.ctxDev, c)
+	delete(r.sent, c)
+	r.atCtx[i] = slices.DeleteFunc(r.atCtx[i], func(x string) bool { return x == c })
+	if p := r.press[i]; p != nil && p.ctx == c {
+		r.press[i] = nil
+	}
+}
+
+// Shown is how many of the deck's keys the Stream Deck app has said are on the devices (15 a deck). It stays 0 while
+// no device shows deckd's profile: the app announces a key (willAppear) only when its profile is on the device.
 func (r *Runtime) Shown() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -264,47 +408,91 @@ func (r *Runtime) Handle(ev Event) {
 			return
 		}
 		r.mu.Lock()
-		if old := r.atCtx[i]; old != "" && old != ev.Context {
-			delete(r.ctxAt, old)
+		if at, ok := r.ctxAt[ev.Context]; ok && at != i {
+			r.dropCtx(ev.Context) // the app moved it
+		}
+		for _, c := range slices.Clone(r.atCtx[i]) {
+			if c != ev.Context && r.ctxDev[c] == ev.Device {
+				r.dropCtx(c) // this device's older key at this place
+			}
 		}
 		first := len(r.ctxAt) == 0
+		r.shownOn[ev.Device] = true
+		delete(r.backAt, ev.Device) // handed back,
+		delete(r.gone, ev.Device)   // or before the app says the deck is back
+		if _, ok := r.ctxAt[ev.Context]; !ok {
+			r.atCtx[i] = append(r.atCtx[i], ev.Context)
+		}
 		r.ctxAt[ev.Context] = i
-		r.atCtx[i] = ev.Context
-		r.sent[i] = ""
+		r.ctxDev[ev.Context] = ev.Device
+		r.sent[ev.Context] = ""
 		r.mu.Unlock()
 		if first {
 			r.cfg.Log("keys: the device shows deckd's profile")
 		}
+		r.tellQuiet()
 		r.Kick()
 	case "willDisappear":
 		r.mu.Lock()
 		_, had := r.ctxAt[ev.Context]
-		if i, ok := r.ctxAt[ev.Context]; ok {
-			delete(r.ctxAt, ev.Context)
-			if r.atCtx[i] == ev.Context {
-				r.atCtx[i], r.sent[i] = "", ""
-			}
-			r.press[i] = nil
-		}
+		r.dropCtx(ev.Context)
 		gone := had && len(r.ctxAt) == 0
 		r.mu.Unlock()
 		if gone {
 			r.cfg.Log("keys: none shown; the device left deckd's profile, or slept")
 		}
+		r.tellQuiet()
 	case "keyDown":
+		r.mu.Lock()
+		if _, ok := r.ctxAt[ev.Context]; ok { // a press on one of deckd's keys: the app hands them to this run
+			delete(r.backAt, ev.Device)
+			delete(r.gone, ev.Device)
+		}
+		r.mu.Unlock()
 		r.keyDown(ev.Context)
 	case "keyUp":
 		r.keyUp(ev.Context)
-	case "systemDidWakeUp", "deviceDidConnect":
+	case "deviceDidDisconnect":
 		r.mu.Lock()
-		r.sent = [layout.N]string{}
+		name := r.deviceName(ev.Device)
+		showing := false
+		for _, d := range r.ctxDev {
+			showing = showing || d == ev.Device
+		}
+		if showing {
+			r.gone[ev.Device] = true
+		}
+		delete(r.backAt, ev.Device)
+		delete(r.devices, ev.Device)
 		r.mu.Unlock()
+		if showing {
+			r.cfg.Log("device: %s disconnected while showing deckd's keys", name)
+		} else {
+			r.cfg.Log("device: %s disconnected", name)
+		}
+	case "systemDidWakeUp", "deviceDidConnect":
+		line := "app: the Mac woke"
+		r.mu.Lock()
+		if ev.Event == "deviceDidConnect" {
+			line = r.connected(ev)
+		}
+		clear(r.sent)
+		r.mu.Unlock()
+		r.cfg.Log("%s", line)
 		r.checkIdle()
 		r.Kick()
 	}
 }
 
 func (r *Runtime) keyDown(ctx string) {
+	r.mu.Lock()
+	wake := r.away || r.awayNow(r.cfg.Now())
+	r.mu.Unlock()
+	if wake {
+		// Read the lock now, not at the next 5-second read: a stale lock sent the deck away again after each press,
+		// so every press in the first seconds after unlocking did nothing (audit 2026-12-08).
+		r.checkIdle()
+	}
 	r.mu.Lock()
 	defer r.Kick()
 	defer r.mu.Unlock()
@@ -313,10 +501,16 @@ func (r *Runtime) keyDown(ctx string) {
 		return
 	}
 	now := r.cfg.Now()
-	p := &press{at: now, key: r.keys[i]}
-	if r.away || r.awayNow(now) {
-		p.wake = true // the first press after away only wakes
+	p := &press{ctx: ctx, at: now, key: r.keys[i]}
+	onHome := false
+	if wake {
+		p.wake = true // the first press after away only wakes: its key showed no words
 		r.away = false
+	} else if now.Sub(r.timedHome) < layout.HomeGuard && !r.identAt[i].Before(r.timedHome) {
+		// The page went home on its own a moment ago (ViewTimeout): this press was meant for the page, BACK most
+		// likely, and would raise home's chat there and grey it as seen (audit 2026-12-08). It does nothing and
+		// the key says the deck is on home.
+		p.stale, onHome = true, true
 	} else if now.Sub(r.identAt[i]) < layout.TapGuard {
 		// BACK sits where home's first chat sits, so one press too many coming back would open a chat. A key
 		// that became something else this recently cannot have been read yet.
@@ -335,6 +529,9 @@ func (r *Runtime) keyDown(ctx string) {
 	if !p.wake {
 		delete(r.says, i) // a new press ends the key's passing word: after a tap's "hold for 1 second", the hold's fill shows
 	}
+	if onHome {
+		r.says[i] = sayFace{f: face.Key{Kind: face.Flat, Name: "ON HOME", State: "PAGE CLOSED", Lane: face.Quiet}, until: now.Add(layout.HomeGuard)}
+	}
 	if r.view.Name == "home" {
 		r.cfg.Memory.Press(i, now) // memory knows which keys are spots (a spot never changes owner just after a press)
 	}
@@ -349,17 +546,31 @@ func (r *Runtime) keyUp(ctx string) {
 		return
 	}
 	p := r.press[i]
+	if p != nil && p.ctx != ctx {
+		r.mu.Unlock() // the same place pressed on the other deck: that press is not this key's to end
+		return
+	}
 	r.press[i] = nil
-	r.sent[i] = "" // redraw without the fill
+	for _, c := range r.atCtx[i] {
+		r.sent[c] = "" // redraw without the fill
+	}
 	now := r.cfg.Now()
 	r.lastPress = now
 	var tap *layout.Action
 	switch {
+	case p != nil && p.fired && doneAtOnce(p.key.Hold) != "":
+		// the key it was on has left (a chat set aside leaves home): its word stays a moment where it was
+		f := p.key.Face
+		f.Flash, f.FlashOK = doneAtOnce(p.key.Hold), true
+		r.says[i] = sayFace{f: f, until: now.Add(AsideFor)}
 	case p == nil || p.wake || p.fired || p.stale:
 	case p.key.Ident != "" && r.inflight[p.key.Ident]:
 		// its action is running: the press showed that and does nothing
 	case p.key.Hold != nil && now.Sub(p.at) >= TapMax:
-		// a hold let go early: cancelled, nothing happens
+		// a hold let go early: cancelled, nothing happens, and the key says so (silence read as a dead key)
+		if p.armed {
+			r.says[i] = sayFace{f: sayOf([]string{"CANCELLED"}), until: now.Add(CancelFor)}
+		}
 	default:
 		tap = p.key.Tap
 	}
@@ -389,13 +600,134 @@ func (r *Runtime) Drain() {
 	}
 }
 
+// connected keeps a device the app named, and says what it is for the log. r.mu is held.
+func (r *Runtime) connected(ev Event) string {
+	d := &device{name: ev.Device}
+	if in := ev.DeviceInfo; in != nil {
+		if in.Name != "" {
+			d.name = in.Name
+		}
+		d.fits = in.Type == 0 && in.Size.Columns == layout.Cols && in.Size.Rows == layout.N/layout.Cols
+		d.size = fmt.Sprintf("%d x %d", in.Size.Columns, in.Size.Rows)
+	}
+	if !r.shownOn[ev.Device] && !r.askedOn[ev.Device] {
+		d.askAt = r.cfg.Now().Add(ProfileWait)
+	}
+	r.devices[ev.Device] = d
+	if r.gone[ev.Device] {
+		delete(r.gone, ev.Device)
+		r.backAt[ev.Device] = r.cfg.Now()
+		return fmt.Sprintf("device: %s is back; waiting %s for the app to hand back deckd's keys", d.name, HandBack)
+	}
+	if d.size != "" {
+		return fmt.Sprintf("device: %s connected, %s keys", d.name, d.size)
+	}
+	return fmt.Sprintf("device: %s connected", d.name)
+}
+
+// deviceName is how the log names a device: the name the app gave it, else its id. r.mu is held.
+func (r *Runtime) deviceName(id string) string {
+	if d := r.devices[id]; d != nil && d.name != "" {
+		return d.name
+	}
+	if id == "" {
+		return "a Stream Deck"
+	}
+	return id
+}
+
+// handBack starts deckd again when a deck that left while showing its keys is back and the app has handed none of
+// them back in HandBack. Seen 2026-12-09 with Stream Deck 7.6.1, twice: after the lid closed and opened, the app
+// announced no key and sent no press for an hour, until deckd restarted; the restart made the app announce every key
+// within half a second, both times. A start again cancels an action under way, so it waits for that to finish.
+func (r *Runtime) handBack(now time.Time) {
+	if r.cfg.Relaunch == nil {
+		return
+	}
+	r.mu.Lock()
+	var due []string
+	for id, at := range r.backAt {
+		if now.Sub(at) >= HandBack {
+			due = append(due, id)
+		}
+	}
+	if len(due) == 0 || r.again {
+		r.mu.Unlock()
+		return
+	}
+	slices.Sort(due)
+	name := r.deviceName(due[0])
+	busy := len(r.inflight) > 0 || r.anyPress()
+	say := busy && !r.waitSaid
+	r.waitSaid = r.waitSaid || busy
+	r.again = !busy
+	r.mu.Unlock()
+	if busy {
+		if say {
+			r.cfg.Log("keys: %s is back without deckd's keys; waiting for the action under way before deckd starts again", name)
+		}
+		return
+	}
+	why := fmt.Sprintf("the app attached %s again but handed back none of deckd's keys in %s", name, HandBack)
+	r.cfg.Log("keys: %s; starting deckd again, which makes the app announce them", why)
+	r.cfg.Relaunch(why)
+}
+
+// askProfile asks the app, once a run, to show deckd's profile on each connected device that has shown none of its
+// keys ProfileWait after it connected. The app announces the keys only while a profile holding them shows, and after
+// a relaunch a device can sit on another profile for hours (seen 2026-12-08: 9 of 9 starts, 5 h 46 min). A device that
+// has shown a key, or was asked, is left alone for the rest of the run: a profile picked by hand stays, and a declined
+// install is not asked again. The app switches only to a profile the plugin's manifest bundles.
+func (r *Runtime) askProfile(now time.Time) {
+	if r.cfg.Profile == "" {
+		return
+	}
+	type ask struct {
+		id string
+		d  device
+	}
+	var asks []ask
+	r.mu.Lock()
+	for id, d := range r.devices {
+		if d.askAt.IsZero() || now.Before(d.askAt) {
+			continue
+		}
+		d.askAt = time.Time{}
+		if !r.shownOn[id] && !r.askedOn[id] {
+			r.askedOn[id] = true
+			asks = append(asks, ask{id, *d})
+		}
+	}
+	none := !r.startSaid && now.Sub(r.started) >= ProfileWait && len(r.devices) == 0 && len(r.ctxAt) == 0
+	r.startSaid = r.startSaid || now.Sub(r.started) >= ProfileWait
+	r.mu.Unlock()
+	if none {
+		r.cfg.Log("keys: none shown 30 s after start, and the app named no connected Stream Deck")
+	}
+	for _, a := range asks {
+		if !a.d.fits {
+			r.cfg.Log("keys: none shown on %s 30 s after it connected; deckd's profile is for a 5 x 3 Stream Deck, and this one has %s keys", a.d.name, a.d.size)
+			continue
+		}
+		msg := map[string]any{"event": "switchToProfile", "context": r.cfg.Plugin, "device": a.id, "payload": map[string]any{"profile": r.cfg.Profile}}
+		if err := r.cfg.Send(msg); err != nil {
+			r.cfg.Log("keys: asking for deckd's profile on %s: %v", a.d.name, err)
+			continue
+		}
+		r.cfg.Log("keys: none shown on %s 30 s after it connected; asked the Stream Deck app for deckd's profile (the first time, the app asks to install it)", a.d.name)
+	}
+}
+
 // frame computes the layout and sends what changed.
 func (r *Runtime) frame() {
+	r.askProfile(r.cfg.Now())
+	r.handBack(r.cfg.Now())
 	snap := r.cfg.Snap()
 	r.mu.Lock()
 	now := r.cfg.Now()
 	if r.view.Name != "home" && now.Sub(r.view.Entered) > layout.ViewTimeout && now.Sub(r.lastPress) > layout.ViewTimeout && !r.anyPress() {
 		r.view, r.stack = layout.View{Name: "home", Entered: now}, nil
+		r.timedHome = now
 	}
 	if !r.popAt.IsZero() && !now.Before(r.popAt) {
 		if r.view.Name == r.popFrom.Name && r.view.ID == r.popFrom.ID {
@@ -453,22 +785,27 @@ func (r *Runtime) frame() {
 	r.keys = keys
 	r.settlePending(snap, now)
 	var out []struct {
-		i   int
-		f   face.Key
-		ctx string
+		i    int
+		f    face.Key
+		ctxs []string
 	}
 	for i := range keys {
 		f := r.faceOf(i, now)
 		h := hash(f)
-		if r.atCtx[i] == "" || h == r.sent[i] {
-			continue
+		var to []string
+		for _, c := range r.atCtx[i] {
+			if r.sent[c] != h {
+				r.sent[c] = h
+				to = append(to, c)
+			}
 		}
-		r.sent[i] = h
-		out = append(out, struct {
-			i   int
-			f   face.Key
-			ctx string
-		}{i, f, r.atCtx[i]})
+		if len(to) > 0 {
+			out = append(out, struct {
+				i    int
+				f    face.Key
+				ctxs []string
+			}{i, f, to})
+		}
 	}
 	r.mu.Unlock()
 	for _, i := range fire {
@@ -487,12 +824,20 @@ func (r *Runtime) frame() {
 			r.cfg.Log("draw key %d: %v", o.i, err)
 			continue
 		}
-		if err := r.cfg.Send(setImage(o.ctx, png)); err != nil {
-			r.cfg.Log("send key %d: %v", o.i, err)
-			r.mu.Lock()
-			r.sent[o.i] = ""
-			r.mu.Unlock()
-		} else if r.cfg.Sent != nil {
+		sent := false
+		for _, c := range o.ctxs {
+			if err := r.cfg.Send(setImage(c, png)); err != nil {
+				r.cfg.Log("send key %d: %v", o.i, err)
+				r.mu.Lock()
+				if _, ok := r.sent[c]; ok {
+					r.sent[c] = ""
+				}
+				r.mu.Unlock()
+				continue
+			}
+			sent = true
+		}
+		if sent && r.cfg.Sent != nil {
 			r.cfg.Sent(o.i, png)
 		}
 	}
@@ -530,14 +875,18 @@ func (r *Runtime) faceOf(i int, now time.Time) face.Key {
 		k = p.key
 		f := k.Face
 		switch {
+		case p.fired && doneAtOnce(p.key.Hold) != "":
+			f.Flash, f.FlashOK = doneAtOnce(p.key.Hold), true
 		case p.fired:
 			f.Flash, f.FlashBusy = busyWord(p.key.Hold), true
 		case p.stop != "" && r.inflight[p.key.Ident]:
 			f.Flash, f.FlashBusy = p.stop, true
 		case p.stop != "":
 			f.Flash, f.FlashOK = p.stop, false
-		case p.armed:
-			f.HoldFill = min(1, float64(now.Sub(p.at))/float64(time.Duration(p.key.HoldMs)*time.Millisecond))
+		case p.armed && now.Sub(p.at) >= TapMax:
+			// Nothing of the hold shows during a tap: KEEP HOLDING flashed on every tap (audit 2026-12-08). Past a
+			// tap the bar starts empty and fills by the moment the hold fires.
+			f.HoldFill = holdShare(now.Sub(p.at), time.Duration(p.key.HoldMs)*time.Millisecond)
 		}
 		return f
 	}
@@ -553,6 +902,14 @@ func (r *Runtime) faceOf(i int, now time.Time) face.Key {
 		}
 	}
 	return f
+}
+
+// holdShare is how full the hold's bar is after held of a hold of need: empty at TapMax, full when it fires.
+func holdShare(held, need time.Duration) float64 {
+	if need <= TapMax {
+		return min(1, float64(held)/float64(need))
+	}
+	return min(1, max(0.01, float64(held-TapMax)/float64(need-TapMax)))
 }
 
 func hash(f face.Key) string {
@@ -669,7 +1026,7 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 	}
 	if key.Ident != "" {
 		r.inflight[key.Ident] = true
-		if a == key.Hold {
+		if showsRunning(a, key) {
 			r.flashes[key.Ident] = flash{word: busyWord(a), busy: true, until: now.Add(SentMax)}
 		}
 	}
@@ -709,8 +1066,12 @@ func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome) {
 	defer r.mu.Unlock()
 	now := r.cfg.Now()
 	if out.Pending {
-		r.pend[key.Ident] = pending{index: i, key: key, since: now, prs: prKeysOf(a), gate: a.Gate}
-		r.flashes[key.Ident] = flash{word: busyWord(&a), busy: true, until: now.Add(SentMax)}
+		p, wait := pending{index: i, key: key, since: now, prs: prKeysOf(a), gate: a.Gate}, SentMax
+		if a.Kind == "sso" {
+			p.signIn, p.sso, wait = true, r.cfg.Snap().SSO, SignInMax
+		}
+		r.pend[key.Ident] = p
+		r.flashes[key.Ident] = flash{word: busyWord(&a), busy: true, until: now.Add(wait)}
 		return
 	}
 	delete(r.inflight, key.Ident)
@@ -729,11 +1090,11 @@ func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome) {
 			word, why = head, w
 		}
 	}
-	if word == "" {
-		delete(r.flashes, key.Ident)
-		return
+	until := now.Add(FlashFor)
+	if word == "" { // a success with no word of its own (out.OK: a failure says FAILED above)
+		word, until = quietWord(a.Kind), now.Add(QuietFor)
 	}
-	r.flashes[key.Ident] = flash{word: word, why: why, ok: out.OK, until: now.Add(FlashFor)}
+	r.flashes[key.Ident] = flash{word: word, why: why, ok: out.OK, until: until}
 }
 
 // sayOf is words shown on a key for a moment, as a flat key breaks them (up to three lines).
@@ -748,10 +1109,23 @@ func prKeysOf(a layout.Action) []string {
 	return a.Gate.Keys()
 }
 
-// settlePending reads an apply back. A merge reads itself back inside the gate run (MERGED or CHECK PR); an apply
+// settlePending reads an apply or a sign-in back. A sign-in settles when the deck reads a later sign-in. A merge reads itself back inside the gate run (MERGED or CHECK PR); an apply
 // waits here for Atlantis to report on the PR: APPLIED, APPLY FAILED, or CHECK PR when nothing settles within SentMax.
 func (r *Runtime) settlePending(snap live.Snapshot, now time.Time) {
 	for id, p := range r.pend {
+		if p.signIn {
+			switch {
+			case snap.SSO.After(p.sso):
+				r.flashes[id] = flash{word: "SIGNED IN", ok: true, until: now.Add(FlashFor)}
+			case now.Sub(p.since) >= SignInMax:
+				delete(r.flashes, id) // the face says where the sign-in stands
+			default:
+				continue
+			}
+			delete(r.pend, id)
+			delete(r.inflight, id)
+			continue
+		}
 		if p.gate != nil && len(p.prs) == 1 {
 			if pr, ok := snap.PRs[p.prs[0]]; ok {
 				switch gates.ApplyResult(*p.gate, &pr) {
@@ -765,6 +1139,12 @@ func (r *Runtime) settlePending(snap live.Snapshot, now time.Time) {
 					delete(r.pend, id)
 					delete(r.inflight, id)
 					continue
+				case "applying":
+					// Atlantis is at it: an apply that takes over SentMax flashed CHECK PR although it worked (3 of
+					// 73 took 129 to 141 s, audit 2026-12-08). It waits up to ApplyMax.
+					if now.Sub(p.since) < ApplyMax {
+						continue
+					}
 				}
 			}
 		}
