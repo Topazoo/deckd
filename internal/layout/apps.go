@@ -22,42 +22,44 @@ func init() {
 	RegisterPage("aws", awsPage)
 }
 
-// browserName names the browsers the deck lists tabs from, for the browser key and page: DIA, or DIA + CHROME when
-// it lists two; BROWSERS when their names do not fit (fits is the key's own test); BROWSER when none is set up.
-func browserName(in Input, fits func(string) bool) string {
-	var names []string
-	for _, b := range in.Cfg.TabBrowsers() {
-		names = append(names, apps.ShortName(firstNonEmpty(apps.BrowserNamed(b), b)))
-	}
-	switch s := strings.Join(names, " + "); {
-	case len(names) == 0:
+// browserName names the browser key and page: the one browser the deck reads tabs from (DIA), BROWSERS when it reads
+// two or more, BROWSER when none is set up.
+func browserName(in Input) string {
+	names := in.Cfg.TabBrowsers()
+	switch len(names) {
+	case 0:
 		return "BROWSER"
-	case len(names) == 1 || fits(s):
-		return s
+	case 1:
+		return apps.ShortName(firstNonEmpty(apps.BrowserNamed(names[0]), names[0]))
 	}
 	return "BROWSERS"
 }
 
-// manyBrowsers reports whether the deck lists tabs from more than one browser, so each tab names its browser.
+// manyBrowsers reports whether the deck reads tabs from more than one browser: then the browser page has a key for each
+// open browser, and each browser's tabs have a page of their own.
 func manyBrowsers(in Input) bool { return len(apps.TabBrowsers(in.Cfg.TabBrowsers())) > 1 }
 
-// browserKey opens the browser page: the docs, sites and artifacts pages, then the tabs open in the browsers.
+// browserKey opens the browser page: the docs, sites and artifacts pages, then the browser's tabs, or with two or more
+// browsers a key for each.
 func browserKey(in Input) Key {
 	d := in.Apps.Browser
-	f := face.Key{Kind: face.Tile, Icon: "browsers", Name: browserName(in, render.TileNameFits), Mark: face.MarkPage, Lane: face.Quiet}
+	f := face.Key{Kind: face.Tile, Icon: "browsers", Name: browserName(in), Mark: face.MarkPage, Lane: face.Quiet}
 	switch {
 	case len(d.Refused()) > 0: // home says so until macOS lets the deck read every browser; the page has the key
 		f.State = "ALLOW ACCESS"
 	case d.Running():
-		f.State = itoa(len(d.Tabs)) + " " + plural(len(d.Tabs), "TAB", "TABS")
+		f.State = tabCount(len(d.Tabs))
 	}
 	return Key{Face: f, Tap: &Action{Kind: "view", View: "browser", Label: "browser"}, Ident: "browser"}
 }
 
-// browserPage: where to go (docs, sites, artifacts), then a key for each browser macOS has not let the deck read, then
-// the tabs of all the browsers in one list, the ones you were on lately first: you move between browsers, so the tab
-// you just left comes first whichever browser it is in.
+// browserPage: where to go (docs, sites, artifacts), then the browser's tabs, the ones you were on lately first. With
+// two or more browsers, a key for each open one instead, in the order the settings name them, which opens that
+// browser's tabs: each list stays short, and you know which browser a tab is in (note 92).
 func browserPage(in Input) (string, string, []Key) {
+	if in.View.ID != "" {
+		return browserTabsPage(in, in.View.ID)
+	}
 	var items []Key
 	for _, k := range []Key{docsKey(in), sitesKey(in), artifactsKey(in)} {
 		if k.Tap != nil {
@@ -65,11 +67,69 @@ func browserPage(in Input) (string, string, []Key) {
 		}
 	}
 	d := in.Apps.Browser
-	for _, app := range d.Refused() {
-		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK SEE " + apps.ShortName(app), State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
-			Tap: &Action{Kind: "settings", Text: "automation", Label: "automation settings"}, Ident: "browser:allow:" + app})
+	if !manyBrowsers(in) {
+		for _, app := range d.Refused() {
+			items = append(items, allowKey(app))
+		}
+		items = append(items, tabKeys(d.Tabs)...)
+		return browserName(in), tabsState(d.Running(), len(d.Refused()) > 0, len(d.Tabs)), items
 	}
-	tabs := append([]apps.Tab(nil), d.Tabs...)
+	open := 0
+	for _, b := range d.Browsers {
+		switch {
+		case b.Err == "ALLOW":
+			items = append(items, allowKey(b.App))
+		case b.Running:
+			open++
+			n := len(tabsIn(d, b.App))
+			items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "app-window", Name: apps.ShortName(b.App), State: tabCount(n), Mark: face.MarkPage, Lane: face.Quiet},
+				Tap: &Action{Kind: "view", View: "browser", ID: b.App, Label: "tabs in " + b.App}, Ident: "browser:" + b.App})
+		}
+	}
+	// The title counts the tabs too: home's key said 51 TABS, and 2 OPEN alone read as a different number (cold
+	// read, 2026-12-09).
+	state := plural(open, "1 OPEN", itoa(open)+" OPEN")
+	if s := state + " · " + tabCount(len(d.Tabs)); open > 0 && fitsHeading(s) {
+		state = s
+	}
+	if open == 0 && len(d.Refused()) == 0 {
+		state = "NONE OPEN"
+	}
+	return browserName(in), state, items
+}
+
+// browserTabsPage is one browser's tabs, the ones you were on lately first.
+func browserTabsPage(in Input, app string) (string, string, []Key) {
+	d := in.Apps.Browser
+	var read apps.BrowserRead
+	for _, b := range d.Browsers {
+		if b.App == app {
+			read = b
+		}
+	}
+	var items []Key
+	if read.Err == "ALLOW" {
+		items = append(items, allowKey(app))
+	}
+	tabs := tabsIn(d, app)
+	items = append(items, tabKeys(tabs)...)
+	return apps.ShortName(app), tabsState(read.Running, read.Err == "ALLOW", len(tabs)), items
+}
+
+// tabsIn is the tabs of one browser.
+func tabsIn(d apps.Tabs, app string) []apps.Tab {
+	var out []apps.Tab
+	for _, t := range d.Tabs {
+		if t.App == app {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// tabKeys is a key for each tab, the ones you were on lately first; tabs not seen in front keep their order after them.
+func tabKeys(tabs []apps.Tab) []Key {
+	tabs = append([]apps.Tab(nil), tabs...)
 	sort.SliceStable(tabs, func(i, j int) bool {
 		a, b := tabs[i], tabs[j]
 		if a.Seen.IsZero() != b.Seen.IsZero() {
@@ -77,67 +137,66 @@ func browserPage(in Input) (string, string, []Key) {
 		}
 		return a.Seen.After(b.Seen)
 	})
-	many := manyBrowsers(in)
+	var out []Key
 	for _, t := range tabs {
-		items = append(items, browserTabKey(t, many))
+		out = append(out, browserTabKey(t))
 	}
-	state := ""
+	return out
+}
+
+// tabsState is a tabs page's heading line: how many, and that the latest come first when that fits.
+func tabsState(running, refused bool, n int) string {
 	switch {
-	case d.Running():
-		state = itoa(len(d.Tabs)) + " " + plural(len(d.Tabs), "TAB", "TABS") + " · RECENT FIRST"
-		if !fitsHeading(state) {
-			state = itoa(len(d.Tabs)) + " " + plural(len(d.Tabs), "TAB", "TABS")
+	case running:
+		if s := tabCount(n) + " · RECENT FIRST"; fitsHeading(s) {
+			return s
 		}
-	case len(d.Refused()) == 0:
-		state = "NOT OPEN"
+		return tabCount(n)
+	case !refused:
+		return "NOT OPEN"
 	}
-	return browserName(in, render.FlatFits), state, items
+	return ""
+}
+
+func tabCount(n int) string { return itoa(n) + " " + plural(n, "TAB", "TABS") }
+
+// allowKey opens the setting that lets the deck read a browser macOS has not let it read yet.
+func allowKey(app string) Key {
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK SEE " + apps.ShortName(app), State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
+		Tap: &Action{Kind: "settings", Text: "automation", Label: "automation settings"}, Ident: "browser:allow:" + app}
 }
 
 func fitsHeading(s string) bool { return len([]rune(s)) <= 20 }
 
-// browserTabKey brings one browser tab forward, in its own browser. When the deck lists several browsers, the key's
-// last line names the tab's browser first: DIA · GITHUB, CHROME · IN FRONT.
-func browserTabKey(t apps.Tab, many bool) Key {
+// browserTabKey brings one browser tab forward, in its own browser.
+func browserTabKey(t apps.Tab) Key {
 	name := tabName(t)
-	prefix := ""
-	if many {
-		prefix = apps.ShortName(t.App) + " · "
-	}
-	f := face.Key{Kind: face.Tile, Name: name, State: siteLine(prefix, t.URL), Mark: face.MarkOut, Lane: face.Quiet}
+	f := face.Key{Kind: face.Tile, Name: name, State: siteLine(t.URL), Mark: face.MarkOut, Lane: face.Quiet}
 	if t.Front {
-		f.State = prefix + "IN FRONT"
+		f.State = "IN FRONT"
 	}
 	return Key{Face: f, Tap: &Action{Kind: "tab", ID: t.Ref(), Label: "tab " + name}, Ident: "tab:" + t.App + "/" + t.ID}
 }
 
-// siteLine is a tab's site for its key's last line, after prefix (its browser's name, when the deck lists several):
-// the site's own name, else its host, with leading parts dropped while it does not fit (SEC.ACME.CO for
-// broker.sec.acme.co), never past the name the host was registered under (ACME.CO, ACME.CO.UK), then that name
-// without its ending (ACME). Last, after a browser's name, the name alone; with none, the site cut with "…".
-func siteLine(prefix, u string) string {
-	fits := func(t string) bool { return render.Fits(prefix+t, 19) }
-	alone := strings.TrimSuffix(prefix, " · ")
+// siteLine is a tab's site for its key's last line: the site's own name, else its host, with leading parts dropped
+// while it does not fit (SEC.ACME.CO for broker.sec.acme.co), never past the name the host was registered under
+// (ACME.CO, ACME.CO.UK), then that name without its ending (ACME), cut with "…" when even that is too long.
+func siteLine(u string) string {
+	fits := func(t string) bool { return render.Fits(t, 19) }
 	s := apps.Site(u)
-	switch {
-	case s == "":
-		return alone
-	case fits(s):
-		return prefix + s
+	if s == "" || fits(s) {
+		return s
 	}
 	parts := strings.Split(s, ".")
 	least := registered(parts)
 	for len(parts) > least {
 		parts = parts[1:]
 		if t := strings.Join(parts, "."); fits(t) {
-			return prefix + t
+			return t
 		}
 	}
 	if len(parts) > 1 && fits(parts[0]) {
-		return prefix + parts[0]
-	}
-	if prefix != "" {
-		return alone
+		return parts[0]
 	}
 	return cutToFit(parts[0], fits)
 }

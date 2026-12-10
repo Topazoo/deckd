@@ -352,6 +352,30 @@ func TestBackReturnsThroughThePages(t *testing.T) {
 	}
 }
 
+// BACK from one browser's tabs goes to BROWSERS, a page of the same name without the browser (note 92).
+func TestBackFromABrowsersTabsGoesToBrowsers(t *testing.T) {
+	g := newRig(t)
+	press := func(i int, a layout.Action) {
+		g.set(i, layout.Key{Face: face.Key{Kind: face.Tile}, Tap: &a, Ident: fmt.Sprintf("k%d:%s:%s", i, a.View, a.ID)})
+		g.wait(2 * time.Second)
+		g.down(i)
+		g.up(i)
+	}
+	press(11, layout.Action{Kind: "view", View: "browser"})
+	press(3, layout.Action{Kind: "view", View: "browser", ID: "Google Chrome"})
+	if v := g.r.View(); v.Name != "browser" || v.ID != "Google Chrome" {
+		t.Fatalf("view %+v", v)
+	}
+	press(0, layout.Action{Kind: "back"})
+	if v := g.r.View(); v.Name != "browser" || v.ID != "" {
+		t.Fatalf("BACK from Chrome's tabs gave %+v, want BROWSERS", v)
+	}
+	press(0, layout.Action{Kind: "back"})
+	if v := g.r.View(); v.Name != "home" {
+		t.Fatalf("BACK from BROWSERS gave %+v", v)
+	}
+}
+
 // After a merge from a PR's page, the page shows the result, then goes back to the list.
 func TestAMergeReturnsToTheList(t *testing.T) {
 	g := newRig(t)
