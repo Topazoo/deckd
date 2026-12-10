@@ -121,9 +121,10 @@ A merge or an apply a chat asked for goes into that chat too, so the chat sees i
 checks: the hold reads the PR again and checks it as the deck's own merge or apply would (CI, the review, the commit
 you saw, Atlantis's plan), then types the command it checked, pinned to that commit
 (`gh pr merge 11 --repo acme/widgets --squash --match-head-commit <sha>`), in place of the chat's own line. The key
-says MERGED once GitHub does. This holds on COMMANDS and on the PR or plan page, whose hold reads TO MERGE IN CHAT.
-While the chat is busy, the key says CHAT IS BUSY and waits. A merge no chat asked for, and one whose chat the deck
-cannot type into (no Terminal tab, an older Claude Code), is run by the deck itself, as it is with `run` off.
+says MERGED once GitHub does. This holds on COMMANDS and on the PR and plan pages, whose holds read TO MERGE IN CHAT
+and TO APPLY IN CHAT. While the chat is busy, the key says CHAT IS BUSY and waits. A merge no chat asked for, and one
+whose chat the deck cannot type into (no Terminal tab, an older Claude Code), is run by the deck itself, as it is with
+`run` off.
 
 A key whose command cannot run or merge right now says why when you hold it, and does nothing else: CAN'T RUN, CHAT
 IS BUSY; CAN'T MERGE, NOT YOUR PR. A quick tap still copies it.
