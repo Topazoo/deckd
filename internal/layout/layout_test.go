@@ -509,7 +509,7 @@ func TestAwayDisarmsEveryHold(t *testing.T) {
 
 var tapKinds = map[string]bool{"view": true, "back": true, "home": true, "page": true, "flash": true, "say": true, "clipstart": true,
 	"raise": true, "app": true, "url": true, "file": true, "copy": true, "handoff": true, "newchat": true, "resume": true, "sso": true, "refresh": true}
-var holdKinds = map[string]bool{"later": true, "leave": true, "gate": true, "awake": true, "awakeStop": true, "run": true,
+var holdKinds = map[string]bool{"later": true, "leave": true, "gate": true, "awake": true, "awakeStop": true, "run": true, "runInChat": true,
 	"autoApprove": true, "autoApproveStop": true}
 
 // Random snapshots on every page: layout never panics, every key draws without text that does not fit, a tap only

@@ -709,6 +709,7 @@ func doctor() int {
 	say(render.FontError() == nil, "fonts", errText(render.FontError()))
 	_, err = exec.LookPath("claude")
 	say(err == nil, "claude", errText(err))
+	fmt.Printf("     %-16s %s\n", "run in chat", runInChatWord(cfg))
 	_, err = os.Stat("/Applications/Elgato Stream Deck.app")
 	say(err == nil, "stream deck app", errText(err))
 	if err == nil {
@@ -1127,4 +1128,20 @@ func ssoCheck(cfg *config.Config) func(context.Context) (bool, error) {
 		return nil
 	}
 	return func(ctx context.Context) (bool, error) { return actions.CheckSSO(ctx, cfg) }
+}
+
+// runInChatWord says whether a hold types a chat's command into the chat: off until the settings' gates name "run",
+// and off while ~/.claude/keybindings.json may change the keys it types.
+func runInChatWord(cfg *config.Config) string {
+	if !cfg.GateOn("run") {
+		return "off: add \"run\" to gates to run a chat's commands in the chat on a hold"
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "off: no home folder"
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "keybindings.json")); err == nil {
+		return "off: ~/.claude/keybindings.json may change ctrl+s, backspace or Return, so a hold copies instead"
+	}
+	return "on: a hold types a chat's command into its Terminal tab (Claude Code 2.1.333 or later)"
 }

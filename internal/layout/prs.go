@@ -548,10 +548,21 @@ func applyKey(in Input, g live.GateSnap) Key {
 	}
 }
 
-// commandsPage lists the commands chats left for you to run yourself. A tap copies the command with "! " in front and
-// brings its chat forward: you paste it into the chat and press Return, so the chat runs it and sees the result.
+// commandsPage lists the commands chats left for you to run, newest first; opened from a chat's key, only that chat's,
+// with a key to the chat. A tap copies the command with "! " in front and brings its chat forward, to paste it
+// yourself. A hold runs it: any command but a merge or an apply is typed into its chat, which runs it in its own shell
+// and sees the result; a merge or an apply holds as its PR or plan page does, with the same checks.
 func commandsPage(in Input) [N]Key {
 	cs := commandsOf(in)
+	if in.View.ID != "" {
+		var mine []command
+		for _, c := range cs {
+			if c.s.ID == in.View.ID {
+				mine = append(mine, c)
+			}
+		}
+		cs = mine
+	}
 	names := map[string]string{}
 	var ss []live.SessionSnap
 	for _, c := range cs {
@@ -577,12 +588,29 @@ func commandsPage(in Input) [N]Key {
 			k.Tap = &Action{Kind: "copy", Text: c.g.Gate.Cmd, Label: "copy: " + verb}
 			k.Face.State = "COPIES IT"
 		}
+		k.Hold, k.HoldMs, k.Face.HoldWord = commandKeyHold(in, c, names[c.s.ID])
 		items = append(items, k)
+	}
+	var fixed *Key
+	state := "TAP: COPY, GO TO CHAT"
+	if in.Cfg.GateOn("run") {
+		state = "TAP: COPY. HOLD: RUN"
+	}
+	if in.View.ID != "" {
+		for _, s := range in.Snap.Sessions {
+			if s.ID == in.View.ID && s.Tty != "" {
+				k := tabKey(in, s, DisplayName(s))
+				k.Face.Icon = bubbleFor(k.Face.Lane)
+				k.Face.State, k.Face.Lane = "OPEN CHAT", face.Quiet
+				k.Ident = "cmdchat:" + s.ID
+				fixed = &k
+			}
+		}
 	}
 	if len(items) == 0 {
 		items = []Key{flatKey("check-circle", "NO COMMANDS", "WAITING ON YOU", face.OK, "cmd:none")}
 	}
-	return listPage(in, "COMMANDS", "TAP: COPY, GO TO CHAT", items, nil)
+	return listPage(in, "COMMANDS", state, items, fixed)
 }
 
 // commandObject is what a command acts on, in a word or two: the PR it merges or approves, the plan it applies, the

@@ -23,6 +23,14 @@ func chatKey(in Input, s live.SessionSnap, name string) Key {
 			k.Face.Mark, k.Tap = face.MarkPage, tap
 		}
 	}
+	tap, hold, word, ident := commandPress(in, s, name)
+	if tap != nil { // several commands: its commands page, where each has its hold
+		k.Face.Mark, k.Tap = face.MarkPage, tap
+	}
+	if hold != nil { // one command it can take now: the hold runs it in the chat
+		k.Hold, k.HoldMs, k.Face.HoldWord, k.Ident = hold, int(DoHold.Milliseconds()), word, ident
+		return k
+	}
 	if model.NeedsYou(s.Lane) && !in.Mem.setAside(s) {
 		// A hold sets it aside until it changes: the way to clear a chat that waits but that you are done with, now that
 		// a look no longer clears one (stillAsks).
