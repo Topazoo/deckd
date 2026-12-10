@@ -82,3 +82,70 @@ func TestAHeldChatSaysItIsSetAside(t *testing.T) {
 		t.Fatalf("the next chat does not show after the word: %q %q", f.Name, f.Flash)
 	}
 }
+
+// mergeCommand is a COMMANDS key for a merge the deck will not do: a tap copies it and goes to its chat, and it has no
+// hold, only why.
+func mergeCommand() layout.Key {
+	return layout.Key{Face: face.Key{Kind: face.Tile, Icon: "copy", Name: "MERGE WIDGETS #10", State: "RELEASE NOTES"},
+		Tap:    &layout.Action{Kind: "handoff"},
+		NoHold: &layout.Refusal{Word: "CAN'T MERGE", Why: "NOT YOUR PR"}, Ident: "cmd:s1:merge"}
+}
+
+// A hold on a key that cannot hold now says why and does nothing: six holds on a merge the deck would not do each
+// copied the command and went to its chat, and read as a hold that does not work (note 87). A tap still taps.
+func TestAHoldOnAKeyThatCannotHoldSaysWhy(t *testing.T) {
+	g := newRig(t)
+	g.set(2, mergeCommand())
+	g.wait(2 * time.Second)
+	g.down(2)
+	if !g.r.holding() {
+		t.Fatalf("a press on a key with a why does not draw on the tick")
+	}
+	g.wait(250 * time.Millisecond)
+	if f := g.face(2); f.Flash != "" {
+		t.Fatalf("a 0.25 s press already says %q", f.Flash)
+	}
+	g.wait(200 * time.Millisecond)
+	if f := g.face(2); f.Flash != "CAN'T MERGE" || f.Subject != "NOT YOUR PR" || f.FlashOK || f.FlashBusy {
+		t.Fatalf("held 0.45 s: flash %q subject %q ok %v busy %v", f.Flash, f.Subject, f.FlashOK, f.FlashBusy)
+	}
+	g.wait(2 * time.Second)
+	g.up(2)
+	g.expect("") // no copy, no trip to the chat
+	if g.r.holding() {
+		t.Fatalf("still drawing on the tick after the key went up")
+	}
+	g.wait(100 * time.Millisecond)
+	if f := g.face(2); f.Flash != "CAN'T MERGE" || f.Subject != "NOT YOUR PR" {
+		t.Fatalf("after letting go: flash %q subject %q", f.Flash, f.Subject)
+	}
+	g.wait(SayFor)
+	if f := g.face(2); f.Flash != "" || f.Name != "MERGE WIDGETS #10" {
+		t.Fatalf("why still shows after %v: %q %q", SayFor, f.Flash, f.Name)
+	}
+	g.down(2)
+	g.wait(200 * time.Millisecond)
+	g.up(2)
+	g.expect("handoff hold=false")
+}
+
+// A hold that goes away under the finger because the key can no longer hold (its chat started working) says why,
+// not CHANGED.
+func TestAHoldThatGoesAwaySaysWhy(t *testing.T) {
+	g := newRig(t)
+	k := layout.Key{Face: face.Key{Kind: face.Chat, Name: "deck work", State: "RUN? 1M"}, Tap: &layout.Action{Kind: "raise"},
+		Hold: &layout.Action{Kind: "runInChat"}, HoldMs: 1000, Ident: "chat:s1"}
+	g.set(0, k)
+	g.wait(2 * time.Second)
+	g.down(0)
+	g.wait(400 * time.Millisecond)
+	k.Hold, k.HoldMs, k.NoHold = nil, 0, &layout.Refusal{Word: "CAN'T RUN", Why: "CHAT IS BUSY"}
+	g.set(0, k)
+	g.wait(200 * time.Millisecond)
+	if f := g.face(0); f.Flash != "CHAT IS BUSY" {
+		t.Fatalf("hold gone under the finger: flash %q", f.Flash)
+	}
+	g.wait(time.Second)
+	g.up(0)
+	g.expect("")
+}

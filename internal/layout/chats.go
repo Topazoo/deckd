@@ -31,6 +31,10 @@ func chatKey(in Input, s live.SessionSnap, name string) Key {
 		k.Hold, k.HoldMs, k.Face.HoldWord, k.Ident = hold, int(DoHold.Milliseconds()), word, ident
 		return k
 	}
+	if no := commandNoHold(in, s); no != nil { // one command it cannot take now (CHAT IS BUSY): a hold says so
+		k.NoHold = no
+		return k
+	}
 	if model.NeedsYou(s.Lane) && !in.Mem.setAside(s) {
 		// A hold sets it aside until it changes: the way to clear a chat that waits but that you are done with, now that
 		// a look no longer clears one (stillAsks).
