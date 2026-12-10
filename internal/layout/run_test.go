@@ -1,13 +1,17 @@
 package layout
 
 import (
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
+	"github.com/topazoo/deckd/internal/render"
 )
 
 func keyOf(keys [N]Key, ident string) (Key, bool) {
@@ -177,8 +181,121 @@ func TestCommandsPageHolds(t *testing.T) {
 	if k, _ := keyOf(keys, "cmd:aa01"); k.NoHold != nil {
 		t.Errorf("aa01 runs, yet says %+v", k.NoHold)
 	}
-	if k, _ := keyOf(keys, "cmd:cc03"); k.Hold == nil || k.Hold.Kind != "gate" || k.HoldMs != int(GateHold.Milliseconds()) || k.Face.HoldWord != "MERGE" {
+	// a merge goes into its chat after the deck's checks (note 88), with the merge's own longer hold
+	if k, _ := keyOf(keys, "cmd:cc03"); k.Hold == nil || k.Hold.Kind != "gateInChat" || k.Hold.Session != "cc03" ||
+		k.HoldMs != int(GateHold.Milliseconds()) || k.Face.HoldWord != "MERGE IN CHAT" {
 		t.Errorf("cc03 (merge): hold %+v %d ms word %q", k.Hold, k.HoldMs, k.Face.HoldWord)
+	}
+}
+
+// A merge a chat asked for runs in that chat, after the deck's checks, so the chat sees it done (note 88): the hold
+// types the command the deck checked, pinned to the head the key showed, into that chat. While the chat is busy the
+// key waits and says so. A chat the deck cannot type into (no tab, an older Claude Code) has its merge run by the
+// deck, as does a PR no chat asks to merge, and every merge while running in chats is off.
+func TestAMergeAChatAskedForRunsInThatChat(t *testing.T) {
+	p := pr("acme/widgets#11")
+	cmd := "gh pr merge 11 -R acme/widgets --squash"
+	idle := ready(withGate(chat("cc03", "release", "decide", "MERGE", time.Minute), cmd, &p))
+	in := func(s live.SessionSnap, run bool) Input {
+		snap := snapOf(s)
+		snap.PRs[p.Key] = p
+		x := runOn(t, snap)
+		if !run {
+			x.Cfg = merges(t)
+		}
+		return x
+	}
+	k := mergeKey(in(idle, true), p)
+	if k.Hold == nil || k.Hold.Kind != "gateInChat" || k.Hold.Session != "cc03" || k.Hold.Text != cmd || k.Hold.Gate == nil ||
+		k.Hold.Gate.Key() != p.Key || k.Hold.Heads[p.Key] != p.HeadOid || k.Face.HoldWord != "MERGE IN CHAT" ||
+		strings.Join(k.Face.Lines, " ") != "HOLD 1 SECOND TO MERGE IN CHAT" {
+		t.Fatalf("idle chat: %+v hold %+v", k.Face, k.Hold)
+	}
+	if _, over := render.Draw(k.Face); len(over) > 0 {
+		t.Errorf("the merge key draws with words left out: %+v", over)
+	}
+	if got, want := gateLine(*k.Hold.Gate, &p), "gh pr merge 11 --repo acme/widgets --squash --match-head-commit "+p.HeadOid; got != want {
+		t.Errorf("typed line: %q, want %q", got, want)
+	}
+
+	busy := idle
+	busy.Status = "busy"
+	if k := mergeKey(in(busy, true), p); k.Hold != nil || k.Face.Name != "CAN'T MERGE YET" || k.Face.State != "CHAT IS BUSY" {
+		t.Errorf("busy chat: %+v hold %+v", k.Face, k.Hold)
+	}
+	x := in(busy, true)
+	x.View = View{Name: "commands"}
+	if k, _ := keyOf(Layout(x), "cmd:cc03"); k.Hold != nil || k.NoHold == nil || *k.NoHold != (Refusal{Word: "CAN'T MERGE", Why: "CHAT IS BUSY"}) {
+		t.Errorf("busy chat on COMMANDS: hold %+v no hold %+v", k.Hold, k.NoHold)
+	}
+
+	noTab, old := idle, idle
+	noTab.Tty = ""
+	old.Version = "2.1.300"
+	for name, x := range map[string]Input{"no tab": in(noTab, true), "an older Claude Code": in(old, true), "running in chats off": in(idle, false)} {
+		if k := mergeKey(x, p); k.Hold == nil || k.Hold.Kind != "gate" || k.Face.HoldWord != "" || strings.Join(k.Face.Lines, " ") != "HOLD 1 SECOND TO MERGE" {
+			t.Errorf("%s: the deck should merge it itself: %+v hold %+v", name, k.Face, k.Hold)
+		}
+	}
+	alone := runOn(t, snapOf(ready(chat("dd04", "other", "decide", "RUN", time.Minute))))
+	alone.Snap.PRs[p.Key] = p
+	if k := mergeKey(alone, p); k.Hold == nil || k.Hold.Kind != "gate" {
+		t.Errorf("a PR no chat asks to merge: hold %+v", k.Hold)
+	}
+}
+
+// An apply a chat asked for goes into that chat the same way, and waits while the chat is busy.
+func TestAnApplyAChatAskedForRunsInThatChat(t *testing.T) {
+	p := pr("acme/infra#7", func(p *github.PR) {
+		p.Atlantis = &github.Atlantis{Projects: []github.AtlantisProject{{Dir: "prod", Workspace: "default", Plan: "planned", Changes: true}}}
+	})
+	cmd := `gh pr comment 7 -R acme/infra --body "atlantis apply -d prod"`
+	s := ready(withGate(chat("bb02", "infra", "decide", "APPLY", time.Minute), cmd, &p))
+	x := inp(t, snapOf(s), NewMemory())
+	x.Snap.PRs[p.Key] = p
+	x.Cfg = testCfg(t, config.Config{Gates: []string{"merge", "apply", "run"}})
+	g := x.Snap.Sessions[0].Gates[0]
+	g.Check = gates.Preflight(g.Gate, &p, p.ReadAt)
+	k := applyKey(x, g, s)
+	if k.Hold == nil || k.Hold.Kind != "gateInChat" || k.Hold.Session != "bb02" || k.Hold.Text != cmd || k.Face.HoldWord != "APPLY IN CHAT" {
+		t.Fatalf("idle chat: %+v hold %+v", k.Face, k.Hold)
+	}
+	if _, over := render.Draw(k.Face); len(over) > 0 {
+		t.Errorf("the apply key draws with words left out: %+v", over)
+	}
+	if got, want := gateLine(*k.Hold.Gate, &p), `gh pr comment 7 --repo acme/infra --body 'atlantis apply -d prod'`; got != want {
+		t.Errorf("typed line: %q, want %q", got, want)
+	}
+	s.Status = "busy"
+	if k := applyKey(x, g, s); k.Hold != nil || k.Face.State != "CHAT IS BUSY" {
+		t.Errorf("busy chat: %+v hold %+v", k.Face, k.Hold)
+	}
+}
+
+// The line typed into a chat reads back, in a real shell, as the very words the deck checked: quotes, spaces, a
+// dollar sign, a semicolon and the like stay words, never shell syntax.
+func TestShellLineReadsBackAsTheSameWords(t *testing.T) {
+	words := []string{"pr", "merge", "11", "--repo", "acme/widgets", "--subject", "fix: it's done; $HOME `id` *", "--body", "",
+		"=x", "~", "a\\b", "100%", "x,y@z+1"}
+	line := ShellLine(append([]string{"printf", "[%s]\\n"}, words...))
+	for _, sh := range []string{"/bin/sh", "/bin/zsh", "/bin/bash"} {
+		if _, err := os.Stat(sh); err != nil {
+			continue
+		}
+		out, err := exec.Command(sh, "-c", line).Output() // #nosec G204 -- a test of the deck's own quoting
+		if err != nil {
+			t.Fatalf("%s: %v", sh, err)
+		}
+		want := ""
+		for _, w := range words {
+			want += "[" + w + "]\n"
+		}
+		if string(out) != want {
+			t.Errorf("%s read %q back as\n%s\nwant\n%s", sh, line, out, want)
+		}
+	}
+	if got := ShellLine([]string{"gh", "pr", "merge", "11", "--repo", "acme/widgets", "--squash"}); got != "gh pr merge 11 --repo acme/widgets --squash" {
+		t.Errorf("plain words are left bare: %q", got)
 	}
 }
 

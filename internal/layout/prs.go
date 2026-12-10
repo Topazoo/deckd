@@ -370,8 +370,19 @@ func mergeState(g gates.Gate, p github.PR) string {
 
 // mergeKey is the PR page's one key that changes something: HOLD TO MERGE while every check passes, or why not yet.
 func mergeKey(in Input, p github.PR) Key {
+	s, o, ok := chatOffer(in, func(g live.GateSnap) bool { return g.Gate.Kind == gates.Merge && g.Gate.Key() == p.Key })
+	return mergeKeyFrom(in, p, s, o, ok)
+}
+
+// mergeKeyFrom is mergeKey for the merge chat s asked for (its offer o) when asked, the PR page's chat or a COMMANDS
+// key's. With running in chats on, the hold types the merge into that chat after the deck's checks, so the chat sees it
+// done; while the chat is busy the key says so and waits (inChat).
+func mergeKeyFrom(in Input, p github.PR, s live.SessionSnap, o live.GateSnap, asked bool) Key {
 	id := "pr:merge:" + p.Key
 	g := mergeGate(in, p)
+	if asked {
+		g = o.Gate
+	}
 	if !GateOn(in.Cfg, g) {
 		return flatKey("git-merge", "MERGING IS OFF", "TURN ON IN SETTINGS", face.Quiet, id)
 	}
@@ -384,7 +395,7 @@ func mergeKey(in Input, p github.PR) Key {
 	if r := gates.Preflight(g, &p, p.ReadAt).Refusal; r != "" {
 		return Key{Face: face.Key{Kind: face.Flat, Name: "CAN'T MERGE YET", Lines: nil, State: reason(r, p), Lane: face.Quiet, Icon: "git-merge"}, Ident: id}
 	}
-	return Key{
+	k := Key{
 		Face: face.Key{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD 1 SECOND", "TO MERGE"}, State: mergeState(g, p),
 			Lane: face.Decide, Subject: prName(p)},
 		Tap:    &Action{Kind: "say", Lines: []string{"HOLD FOR", "1 SECOND", "TO MERGE"}},
@@ -392,6 +403,30 @@ func mergeKey(in Input, p github.PR) Key {
 		HoldMs: int(GateHold.Milliseconds()),
 		Ident:  id + ":" + p.HeadOid,
 	}
+	if asked {
+		hold, wait := inChat(in, s, o, g, &p, k.Hold.Heads, "merge "+p.Key)
+		switch {
+		case wait != "":
+			return Key{Face: face.Key{Kind: face.Flat, Name: "CAN'T MERGE YET", State: wait, Lane: face.Quiet, Icon: "git-merge"}, Ident: id}
+		case hold != nil:
+			k.Hold, k.Face.HoldWord = hold, "MERGE IN CHAT"
+			k.Face.Lines = []string{"HOLD 1 SECOND", "TO MERGE IN CHAT"}
+			k.Ident += ":chat:" + s.ID
+		}
+	}
+	return k
+}
+
+// chatOffer is the first chat whose last reply still asks for an offer match accepts, and that offer.
+func chatOffer(in Input, match func(live.GateSnap) bool) (live.SessionSnap, live.GateSnap, bool) {
+	for _, s := range in.Snap.Sessions {
+		for _, g := range s.Gates {
+			if !moot(g) && match(g) {
+				return s, g, true
+			}
+		}
+	}
+	return live.SessionSnap{}, live.GateSnap{}, false
 }
 
 // plansPage lists the Atlantis applies chats offered whose PRs are still open, newest first.
@@ -448,7 +483,7 @@ func planPage(in Input) [N]Key {
 	k[4] = itsChatKey(in, g.Key(), "PLAN")
 	k[5] = planKey(p, g)
 	k[6] = reviewKey(p)
-	k[12] = applyKey(in, pl.g)
+	k[12] = applyKey(in, pl.g, pl.s)
 	return k
 }
 
@@ -526,7 +561,7 @@ func planProjectOf(p github.PR, g gates.Gate) (github.AtlantisProject, bool) {
 }
 
 // applyKey is the plan page's one key that changes something: HOLD TO APPLY, or why not yet.
-func applyKey(in Input, g live.GateSnap) Key {
+func applyKey(in Input, g live.GateSnap, s live.SessionSnap) Key {
 	id := "plan:apply:" + g.Gate.Cmd
 	if !GateOn(in.Cfg, g.Gate) {
 		return flatKey("stack", "APPLYING IS OFF", "TURN ON IN SETTINGS", face.Quiet, id)
@@ -538,7 +573,7 @@ func applyKey(in Input, g live.GateSnap) Key {
 		return flatKey("stack", "CAN'T APPLY YET", reason(c.Refusal, prOf(g)), face.Quiet, id)
 	}
 	gate := g.Gate
-	return Key{
+	k := Key{
 		Face: face.Key{Kind: face.Tile, Icon: "stack", Lines: []string{"HOLD 1 SECOND", "TO APPLY"}, State: fitWords(19, planProject(gate), planWhere(gate)), Lane: face.Decide,
 			Subject: fitWords(19, planWhere(gate), planProject(gate))},
 		Tap:    &Action{Kind: "say", Lines: []string{"HOLD FOR", "1 SECOND", "TO APPLY"}},
@@ -546,6 +581,18 @@ func applyKey(in Input, g live.GateSnap) Key {
 		HoldMs: int(GateHold.Milliseconds()),
 		Ident:  id,
 	}
+	// Every apply is one a chat asked for (plansOf): with running in chats on, it is typed into that chat, as a merge is.
+	p := prOf(g)
+	hold, wait := inChat(in, s, g, gate, &p, g.Heads, "apply "+planWhere(gate))
+	switch {
+	case wait != "":
+		return flatKey("stack", "CAN'T APPLY YET", wait, face.Quiet, id)
+	case hold != nil:
+		k.Hold, k.Face.HoldWord = hold, "APPLY IN CHAT"
+		k.Face.Lines = []string{"HOLD 1 SECOND", "TO APPLY IN CHAT"}
+		k.Ident += ":chat:" + s.ID
+	}
+	return k
 }
 
 // commandsPage lists the commands chats left for you to run, newest first; opened from a chat's key, only that chat's,

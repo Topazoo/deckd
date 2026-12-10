@@ -227,6 +227,43 @@ func TestOneShot(t *testing.T) {
 	}
 }
 
+// A merge typed into the chat that asked for it shows as a merge, as the deck's own does: MERGING while it runs,
+// MERGED after, and a PR page goes back to its list once MERGED has shown (note 88).
+func TestAMergeInItsChatShowsAsAMerge(t *testing.T) {
+	g := newRig(t)
+	block := make(chan struct{})
+	g.r.cfg.Perform = func(ctx context.Context, a layout.Action, hold bool) Outcome {
+		g.done <- a.Kind
+		<-block // still reading GitHub back
+		return Outcome{OK: true, Word: "MERGED"}
+	}
+	k := gateKey()
+	k.Hold = &layout.Action{Kind: "gateInChat"}
+	g.r.view = layout.View{Name: "pr", ID: "acme/widgets#11"}
+	g.set(6, k)
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(1300 * time.Millisecond)
+	g.expect("gateInChat")
+	g.up(6)
+	if f := g.face(6); f.Flash != "MERGING" || !f.FlashBusy {
+		t.Fatalf("key says %q busy=%v while running, want MERGING", f.Flash, f.FlashBusy)
+	}
+	close(block)
+	time.Sleep(10 * time.Millisecond)
+	g.r.Drain()
+	g.wait(Frame)
+	if f := g.face(6); f.Flash != "MERGED" || !f.FlashOK {
+		t.Fatalf("key says %q ok=%v after, want MERGED", f.Flash, f.FlashOK)
+	}
+	g.r.mu.Lock()
+	pop := g.r.popAt
+	g.r.mu.Unlock()
+	if pop.IsZero() {
+		t.Fatal("the PR page does not go back to its list after MERGED")
+	}
+}
+
 func TestFirstPressAfterAwayOnlyWakes(t *testing.T) {
 	g := newRig(t)
 	g.set(0, layout.Key{Face: face.Key{Kind: face.Chat}, Tap: &layout.Action{Kind: "raise"}, Ident: "s:1"})

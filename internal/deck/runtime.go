@@ -111,14 +111,20 @@ type flash struct {
 	until time.Time
 }
 
+// isGate says whether a is a merge or an apply: the deck's own (gate) or typed into the chat that asked for it
+// (gateInChat). Both say MERGING or APPLYING while they run and show their result the same way.
+func isGate(a *layout.Action) bool {
+	return a != nil && (a.Kind == "gate" || a.Kind == "gateInChat")
+}
+
 // busyWord is what a key says while its hold's action runs.
 func busyWord(a *layout.Action) string {
 	switch {
 	case a == nil:
 		return "WORKING"
-	case a.Kind == "gate" && a.Gate != nil && a.Gate.Kind == "apply":
+	case isGate(a) && a.Gate != nil && a.Gate.Kind == "apply":
 		return "APPLYING"
-	case a.Kind == "gate":
+	case isGate(a):
 		return "MERGING"
 	case a.Kind == "awake":
 		return "STARTING"
@@ -1101,14 +1107,14 @@ func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome) {
 	if len(out.Lines) > 0 {
 		r.says[i] = sayFace{f: sayOf(out.Lines), until: now.Add(SayFor)}
 	}
-	if a.Kind == "gate" && out.OK && out.Word == "MERGED" && (r.view.Name == "pr" || r.view.Name == "plan") {
+	if isGate(&a) && out.OK && out.Word == "MERGED" && (r.view.Name == "pr" || r.view.Name == "plan") {
 		r.popAt, r.popFrom = now.Add(FlashFor), r.view // show MERGED, then back to the list
 	}
 	word, why := out.Word, ""
 	if word == "" && !out.OK {
 		word = "FAILED"
 	}
-	if a.Kind == "gate" && !out.OK {
+	if isGate(&a) && !out.OK {
 		if head, w, ok := layout.NotDone(a.Gate, word); ok {
 			word, why = head, w
 		}
