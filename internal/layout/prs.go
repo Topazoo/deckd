@@ -404,10 +404,9 @@ func mergeKeyFrom(in Input, p github.PR, s live.SessionSnap, o live.GateSnap, as
 		Ident:  id + ":" + p.HeadOid,
 	}
 	if asked {
-		hold, wait := inChat(in, s, o, g, &p, k.Hold.Heads, "merge "+p.Key)
-		switch {
-		case wait != "":
-			return Key{Face: face.Key{Kind: face.Flat, Name: "CAN'T MERGE YET", State: wait, Lane: face.Quiet, Icon: "git-merge"}, Ident: id}
+		switch hold, why := inChat(in, s, o, g, gateLine(g, &p), k.Hold.Heads, "merge "+p.Key); {
+		case why == "CHAT IS BUSY":
+			return Key{Face: face.Key{Kind: face.Flat, Name: "CAN'T MERGE YET", State: why, Lane: face.Quiet, Icon: "git-merge"}, Ident: id}
 		case hold != nil:
 			k.Hold, k.Face.HoldWord = hold, "MERGE IN CHAT"
 			k.Face.Lines = []string{"HOLD 1 SECOND", "TO MERGE IN CHAT"}
@@ -583,10 +582,9 @@ func applyKey(in Input, g live.GateSnap, s live.SessionSnap) Key {
 	}
 	// Every apply is one a chat asked for (plansOf): with running in chats on, it is typed into that chat, as a merge is.
 	p := prOf(g)
-	hold, wait := inChat(in, s, g, gate, &p, g.Heads, "apply "+planWhere(gate))
-	switch {
-	case wait != "":
-		return flatKey("stack", "CAN'T APPLY YET", wait, face.Quiet, id)
+	switch hold, why := inChat(in, s, g, gate, gateLine(gate, &p), g.Heads, "apply "+planWhere(gate)); {
+	case why == "CHAT IS BUSY":
+		return flatKey("stack", "CAN'T APPLY YET", why, face.Quiet, id)
 	case hold != nil:
 		k.Hold, k.Face.HoldWord = hold, "APPLY IN CHAT"
 		k.Face.Lines = []string{"HOLD 1 SECOND", "TO APPLY IN CHAT"}
@@ -598,7 +596,8 @@ func applyKey(in Input, g live.GateSnap, s live.SessionSnap) Key {
 // commandsPage lists the commands chats left for you to run, newest first; opened from a chat's key, only that chat's,
 // with a key to the chat. A tap copies the command with "! " in front and brings its chat forward, to paste it
 // yourself. A hold runs it: any command but a merge or an apply is typed into its chat, which runs it in its own shell
-// and sees the result; a merge or an apply holds as its PR or plan page does, with the same checks.
+// and sees the result; a merge or an apply holds as its PR or plan page does, with the same checks, and a chain of them
+// is checked step by step before it goes into its chat (chainKeyHold).
 func commandsPage(in Input) [N]Key {
 	cs := commandsOf(in)
 	if in.View.ID != "" {
@@ -660,12 +659,15 @@ func commandsPage(in Input) [N]Key {
 	return listPage(in, "COMMANDS", state, items, fixed)
 }
 
-// commandObject is what a command acts on, in a word or two: the PR it merges or approves, the plan it applies, the
-// workflow it runs, the release it creates, the script it runs, or for any other command its first words.
+// commandObject is what a command acts on, in a word or two: the PR it merges or approves (every PR of a chain), the
+// plan it applies, the workflow it runs, the release it creates, the script it runs, or for any other command its
+// first words.
 func commandObject(g live.GateSnap) string {
 	o := g.Offer
 	ref := strings.TrimSpace(o.Ref)
 	switch {
+	case g.Gate.Kind == gates.Batch: // the offer names its first PR only, and the hold runs them all
+		return chainObject(g)
 	case o.Kind == "merge" && ref != "": // named as on MY PRS: "PHP SDK #10"
 		return strings.TrimSpace(ShortRepo(firstNonEmpty(g.Gate.Repo, o.Repo)) + " #" + ref)
 	case o.Kind == "apply":
@@ -688,6 +690,33 @@ func commandObject(g live.GateSnap) string {
 		return f[0] + " " + f[1]
 	}
 	return firstNonEmpty(g.Gate.Cmd, "command")
+}
+
+// chainObject names every PR of a chain as one phrase, WIDGETS #11 AND #12, with the repo while they share one and the
+// key's name has room for it, and a count past three or when the numbers alone do not fit (4 PRS).
+func chainObject(g live.GateSnap) string {
+	verb := firstNonEmpty(g.Offer.Verb, "RUN")
+	repo, nums := "", make([]string, 0, len(g.Gate.Steps))
+	for i, s := range g.Gate.Steps {
+		if i == 0 {
+			repo = s.Repo
+		} else if s.Repo != repo {
+			repo = ""
+		}
+		nums = append(nums, "#"+strconv.Itoa(s.Number))
+	}
+	count := strconv.Itoa(len(nums)) + " PRS"
+	if len(nums) < 2 || len(nums) > 3 {
+		return count
+	}
+	obj := strings.Join(nums[:len(nums)-1], ", ") + " AND " + nums[len(nums)-1]
+	if r := ShortRepo(repo); r != "" && render.TileNameFits(verb+" "+r+" "+obj) {
+		return r + " " + obj
+	}
+	if render.TileNameFits(verb + " " + obj) {
+		return obj
+	}
+	return count
 }
 
 // leadingWords is as many of s's first words as fit one line at px, or "" when not even the first does.

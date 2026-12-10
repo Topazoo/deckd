@@ -222,6 +222,96 @@ func TestAMergeIsTypedIntoTheChatThatAskedForIt(t *testing.T) {
 	}
 }
 
+const chainOffered = "gh pr merge 11 -R acme/widgets --squash && gh pr merge 12 -R acme/widgets --squash"
+
+// chainEnv is gateEnv for a chat offering chainOffered. GitHub answers with prs until the chain is typed into the
+// chat, then with after: what merging did.
+func chainEnv(t *testing.T, s live.SessionSnap, prs, after map[string]github.PR) (*Env, *[]call) {
+	t.Helper()
+	env, calls, _ := gateEnv(t, s, widgetsPR("OPEN"))
+	env.Fetch = func(ctx context.Context, keys []string) (map[string]github.PR, error) {
+		from := prs
+		for _, c := range *calls {
+			if c.name == osascript {
+				from = after
+			}
+		}
+		out := map[string]github.PR{}
+		for _, k := range keys {
+			if p, ok := from[k]; ok {
+				out[k] = p
+			}
+		}
+		return out, nil
+	}
+	return env, calls
+}
+
+func chainChat() live.SessionSnap {
+	g := gates.Parse(chainOffered)
+	return live.SessionSnap{ID: "s1", Pid: 4242, Tty: "ttys004", Status: "idle", Version: "2.1.339",
+		Gates: []live.GateSnap{{Gate: g, Offer: model.Offer{Kind: g.Kind, Cmd: chainOffered, Verb: "MERGE"}}}}
+}
+
+// gadgetsPR is acme/widgets#12, the chain's second PR, in state.
+func gadgetsPR(state string) github.PR {
+	p := widgetsPR(state)
+	p.Key, p.Number = "acme/widgets#12", 12
+	return p
+}
+
+// A chain of merges a chat asked for is typed into that chat only after every step passes the deck's checks, as the
+// lines the deck checked, each pinned to its head; a step that fails names its PR and nothing is typed. Each merge is
+// read back.
+func TestAChainIsCheckedThenTypedIntoItsChat(t *testing.T) {
+	ctx := context.Background()
+	o11, o12, m11, m12 := widgetsPR("OPEN"), gadgetsPR("OPEN"), widgetsPR("MERGED"), gadgetsPR("MERGED")
+	g := gates.Parse(chainOffered)
+	act := layout.Action{Kind: "gateInChat", Gate: &g, Heads: map[string]string{o11.Key: o11.HeadOid, o12.Key: o12.HeadOid},
+		Session: "s1", Tty: "ttys004", Text: chainOffered, Label: "merge acme/widgets#11 and acme/widgets#12 in its chat"}
+	open := map[string]github.PR{o11.Key: o11, o12.Key: o12}
+
+	env, calls := chainEnv(t, chainChat(), open, map[string]github.PR{o11.Key: m11, o12.Key: m12})
+	out := env.Perform(ctx, act, true)
+	if !out.OK || out.Word != "MERGED" || strings.Join(out.Lines, " ") != "ALL 2 MERGED IN THE CHAT" {
+		t.Fatalf("hold: %+v, calls %+v", out, *calls)
+	}
+	pin := " --match-head-commit " + o11.HeadOid
+	line := "gh pr merge 11 --repo acme/widgets --squash" + pin + " && gh pr merge 12 --repo acme/widgets --squash" + pin
+	if len(*calls) != 2 || (*calls)[1].name != osascript || (*calls)[1].args[3] != chatKeys(line) {
+		t.Fatalf("typed: %+v", *calls)
+	}
+
+	review := o12
+	review.Review, review.MergeState = "REVIEW_REQUIRED", "BLOCKED"
+	pushed := o12
+	pushed.HeadOid = strings.Repeat("d", 40)
+	for name, c := range map[string]struct {
+		prs  map[string]github.PR
+		want string
+	}{
+		"the second needs a review":  {map[string]github.PR{o11.Key: o11, o12.Key: review}, "#12 NEEDS A REVIEW"},
+		"a push to the second":       {map[string]github.PR{o11.Key: o11, o12.Key: pushed}, "#12 NEW COMMITS"},
+		"the first merged before it": {map[string]github.PR{o11.Key: m11, o12.Key: o12}, "#11 ALREADY MERGED"},
+	} {
+		env, calls := chainEnv(t, chainChat(), c.prs, c.prs)
+		if out := env.Perform(ctx, act, true); out.OK || out.Word != c.want {
+			t.Errorf("%s: %+v, want %s", name, out, c.want)
+		}
+		for _, cl := range *calls {
+			if cl.name == osascript {
+				t.Errorf("%s: typed %q", name, cl.args)
+			}
+		}
+	}
+
+	// typed, and GitHub merged the first only (the second failed in the chat): the chat has what gh printed
+	env, _ = chainEnv(t, chainChat(), open, map[string]github.PR{o11.Key: m11, o12.Key: o12})
+	if out := env.Perform(ctx, act, true); out.OK || out.Word != "SEE THE CHAT" {
+		t.Errorf("half merged: %+v", out)
+	}
+}
+
 // Before it types, the deck checks the PR as its own merge would and reads the chat again; any refusal types nothing.
 func TestAMergeInItsChatChecksFirst(t *testing.T) {
 	ctx := context.Background()

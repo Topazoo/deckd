@@ -11,6 +11,8 @@ import (
 	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
+	"github.com/topazoo/deckd/internal/engine/model"
+	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/render"
 )
 
@@ -241,6 +243,133 @@ func TestAMergeAChatAskedForRunsInThatChat(t *testing.T) {
 	alone.Snap.PRs[p.Key] = p
 	if k := mergeKey(alone, p); k.Hold == nil || k.Hold.Kind != "gate" {
 		t.Errorf("a PR no chat asks to merge: hold %+v", k.Hold)
+	}
+}
+
+// withChain is s offering cmd, a chain of merges or applies, on the PRs ps, as the engine reads one.
+func withChain(s live.SessionSnap, cmd string, ps ...*github.PR) live.SessionSnap {
+	s = withGate(s, cmd, nil)
+	g := &s.Gates[len(s.Gates)-1]
+	g.PRs = nil
+	for _, p := range ps {
+		g.PRs = append(g.PRs, p)
+		g.Heads[p.Key] = p.HeadOid
+		s.PRs = append(s.PRs, p.Key)
+	}
+	return s
+}
+
+// A chain of merges a chat left (one line, two PRs) goes into that chat only after the deck checks every step, as the
+// lines the deck checked, each pinned to the head it read; it used to go in as the chat wrote it. A step that cannot
+// merge names its PR when held. The deck does not run a chain itself, and a chat's key on home opens that chat's
+// commands, where the chain holds, in place of typing it from home.
+func TestAChainAChatAskedForIsCheckedThenTyped(t *testing.T) {
+	p11, p12 := pr("acme/widgets#11"), pr("acme/widgets#12")
+	cmd := "gh pr merge 11 -R acme/widgets --squash && gh pr merge 12 -R acme/widgets --squash"
+	idle := ready(withChain(chat("cc03", "release", "decide", "MERGE", time.Minute), cmd, &p11, &p12))
+	if g := idle.Gates[0]; g.Gate.Kind != gates.Batch || g.Offer.Verb != "MERGE" {
+		t.Fatalf("the chain reads as %s, offer %+v", g.Gate.Kind, g.Offer)
+	}
+	in := func(s live.SessionSnap, view string, ps ...github.PR) Input {
+		snap := snapOf(s)
+		for _, p := range ps {
+			snap.PRs[p.Key] = p
+		}
+		x := runOn(t, snap)
+		x.View = View{Name: view}
+		return x
+	}
+	held := func(k Key) face.Key { // as the deck draws a held key that says why it cannot hold (noHoldFace)
+		f := k.Face
+		f.Flash, f.Subject = k.NoHold.Word, k.NoHold.Why
+		return f
+	}
+
+	k, _ := keyOf(Layout(in(idle, "commands", p11, p12)), "cmd:cc03")
+	if k.Hold == nil || k.Hold.Kind != "gateInChat" || k.Hold.Session != "cc03" || k.Hold.Text != cmd || k.Hold.Gate == nil ||
+		k.Hold.Gate.Kind != gates.Batch || k.Hold.Heads[p11.Key] != p11.HeadOid || k.Hold.Heads[p12.Key] != p12.HeadOid ||
+		k.HoldMs != int(GateHold.Milliseconds()) || k.Face.HoldWord != "MERGE IN CHAT" || k.NoHold != nil {
+		t.Fatalf("idle chat: hold %+v %d ms word %q no hold %+v", k.Hold, k.HoldMs, k.Face.HoldWord, k.NoHold)
+	}
+	pin := " --match-head-commit " + p11.HeadOid
+	want := "gh pr merge 11 --repo acme/widgets --squash" + pin + " && gh pr merge 12 --repo acme/widgets --squash" + pin
+	if got := chainLine(*k.Hold.Gate, map[string]github.PR{p11.Key: p11, p12.Key: p12}); got != want {
+		t.Errorf("typed line: %q, want %q", got, want)
+	}
+
+	review := p12
+	review.Review, review.MergeState = "REVIEW_REQUIRED", "BLOCKED"
+	busy, noTab, old := idle, idle, idle
+	busy.Status = "busy"
+	noTab.Tty = ""
+	old.Version = "2.1.300"
+	cases := []struct {
+		name string
+		x    Input
+		want Refusal
+	}{
+		{"a step needs a review", in(idle, "commands", p11, review), Refusal{Word: "CAN'T MERGE", Why: "#12 NEEDS A REVIEW"}},
+		{"a step's PR not read yet", in(idle, "commands", p11), Refusal{Word: "CAN'T MERGE", Why: "PR NOT READ YET"}},
+		{"the chat is busy", in(busy, "commands", p11, p12), Refusal{Word: "CAN'T MERGE", Why: "CHAT IS BUSY"}},
+		{"no tab", in(noTab, "commands", p11, p12), Refusal{Word: "CAN'T MERGE", Why: "NO TAB"}},
+		{"an older Claude Code", in(old, "commands", p11, p12), Refusal{Word: "CAN'T MERGE", Why: "UPDATE CLAUDE"}},
+	}
+	for _, c := range cases {
+		k, _ := keyOf(Layout(c.x), "cmd:cc03")
+		if k.Hold != nil || k.NoHold == nil || *k.NoHold != c.want {
+			t.Errorf("%s: hold %+v no hold %+v, want %+v", c.name, k.Hold, k.NoHold, c.want)
+			continue
+		}
+		if _, over := render.Draw(held(k)); len(over) > 0 {
+			t.Errorf("%s: the held key draws with words left out: %+v", c.name, over)
+		}
+	}
+
+	off := in(idle, "commands", p11, p12)
+	off.Cfg = merges(t)
+	if k, _ := keyOf(Layout(off), "cmd:cc03"); k.Hold != nil || k.NoHold != nil || k.Tap == nil {
+		t.Errorf("running in chats off: hold %+v no hold %+v tap %+v (a long press copies)", k.Hold, k.NoHold, k.Tap)
+	}
+
+	home := Layout(in(idle, "home", p11, p12))
+	k, ok := keyOf(home, "s:cc03")
+	if !ok {
+		for _, h := range home {
+			if h.Tap != nil && h.Tap.Session == "cc03" || strings.Contains(h.Ident, "cc03") {
+				k, ok = h, true
+			}
+		}
+	}
+	if !ok || k.Tap == nil || k.Tap.Kind != "view" || k.Tap.View != "commands" || k.Tap.ID != "cc03" ||
+		(k.Hold != nil && k.Hold.Kind == "runInChat") {
+		t.Errorf("home: the chat's key should open its commands and never type the chain: ok %v tap %+v hold %+v", ok, k.Tap, k.Hold)
+	}
+}
+
+// A chain's key names every PR it merges as one phrase, since the hold merges them all (the offer names only its
+// first): with the repo while the key has room, by number when it does not, and by count past three.
+func TestAChainKeyNamesEveryPR(t *testing.T) {
+	cases := map[string]string{
+		"gh pr merge 11 -R acme/widgets --squash && gh pr merge 12 -R acme/widgets --squash": "WIDGETS #11 AND #12",
+		"gh pr merge 11 -R acme/widgets --squash && gh pr merge 3 -R acme/gadgets --squash":  "#11 AND #3",
+		"gh pr merge 1157 -R acme/quarterly-ledger-reconciliation-service --squash && " +
+			"gh pr merge 1158 -R acme/quarterly-ledger-reconciliation-service --squash": "#1157 AND #1158",
+		"gh pr merge 1 -R acme/a --squash && gh pr merge 2 -R acme/a --squash && gh pr merge 3 -R acme/a --squash && " +
+			"gh pr merge 4 -R acme/a --squash": "4 PRS",
+	}
+	for cmd, want := range cases {
+		g := gates.Parse(cmd)
+		if g.Kind != gates.Batch {
+			t.Fatalf("%q reads as %s", cmd, g.Kind)
+		}
+		gs := live.GateSnap{Gate: g, Offer: model.Offer{Kind: "merge", Verb: "MERGE", Cmd: cmd}}
+		if got := strings.ToUpper(commandObject(gs)); got != want { // the commands page draws it in capitals
+			t.Errorf("%q: %q, want %q", cmd, got, want)
+		}
+		f := face.Key{Kind: face.Tile, Icon: "copy", Name: "MERGE " + commandObject(gs), State: "RELEASE NOTES", Lane: face.Decide, Mark: face.MarkOut}
+		if _, over := render.Draw(f); len(over) > 0 {
+			t.Errorf("%q: the key draws with words left out: %+v", cmd, over)
+		}
 	}
 }
 

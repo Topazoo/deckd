@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode"
@@ -102,10 +103,14 @@ func openOffers(s live.SessionSnap) []live.GateSnap {
 	return out
 }
 
-// runsInChat says whether a hold types an offer into its chat as the chat wrote it: any command but a merge or an
-// apply, which go in as the deck checked them (inChat).
+// runsInChat says whether a hold types an offer into its chat as the chat wrote it: any command but a merge, an apply
+// or a chain of them, which go in as the deck checked them (inChat).
 func runsInChat(g live.GateSnap) bool {
-	return g.Gate.Kind != gates.Merge && g.Gate.Kind != gates.Apply
+	switch g.Gate.Kind {
+	case gates.Merge, gates.Apply, gates.Batch:
+		return false
+	}
+	return true
 }
 
 // runAction is the hold that runs an offered command in its chat. The handler reads the chat again before it types.
@@ -199,6 +204,8 @@ func commandKeyHold(in Input, c command, name string) (hold *Action, ms int, wor
 			return nil, 0, "", &Refusal{Word: "CAN'T APPLY", Why: firstNonEmpty(ak.Face.State, ak.Face.Name)}
 		}
 		return ak.Hold, ak.HoldMs, firstNonEmpty(ak.Face.HoldWord, "APPLY"), nil
+	case gates.Batch:
+		return chainKeyHold(in, c)
 	}
 	if !in.Cfg.GateOn("run") {
 		return nil, 0, "", nil // no hold to try: the page says TAP: COPY
@@ -209,22 +216,89 @@ func commandKeyHold(in Input, c command, name string) (hold *Action, ms int, wor
 	return runAction(c.s, c.g, name), int(DoHold.Milliseconds()), "RUN IN CHAT", nil
 }
 
-// inChat says where a merge or an apply chat s asked for (its offer o) runs, once the deck's checks pass: hold types
-// it into that chat (actions' gateInChat), so the chat runs it in its own shell and sees it done; wait is why it must
-// wait now (CHAT IS BUSY). Both are empty, and the deck runs it itself as before, while running in chats is off and
-// for a chat the deck cannot type into at all: no Terminal tab, a Claude Code older than the keys were tried on, or a
-// command that does not go as one typed line.
-func inChat(in Input, s live.SessionSnap, o live.GateSnap, g gates.Gate, p *github.PR, heads map[string]string, label string) (hold *Action, wait string) {
+// inChat says where a merge, an apply or a chain of them chat s asked for (its offer o) runs, once the deck's checks
+// pass: hold types line, the command the deck checked, into that chat (actions' gateInChat), so the chat runs it in
+// its own shell and sees it done. why is the reason it cannot go in now: CHAT IS BUSY, for which a merge or an apply
+// waits, or a chat the deck cannot type into at all (no Terminal tab, a Claude Code older than the keys were tried
+// on, a line that does not go in as one), whose merge or apply the deck runs itself as before. Both are empty while
+// running in chats is off.
+func inChat(in Input, s live.SessionSnap, o live.GateSnap, g gates.Gate, line string, heads map[string]string, label string) (hold *Action, why string) {
 	if !in.Cfg.GateOn("run") || s.ID == "" {
 		return nil, ""
 	}
-	switch why := RunRefusal(s, gateLine(g, p)); why {
-	case "":
-		return &Action{Kind: "gateInChat", Gate: &g, Heads: heads, Session: s.ID, Tty: s.Tty, Text: o.Gate.Cmd, Label: label + " in its chat"}, ""
-	case "CHAT IS BUSY":
+	if why := RunRefusal(s, line); why != "" {
 		return nil, why
 	}
-	return nil, ""
+	return &Action{Kind: "gateInChat", Gate: &g, Heads: heads, Session: s.ID, Tty: s.Tty, Text: o.Gate.Cmd, Label: label + " in its chat"}, ""
+}
+
+// chainKeyHold is the hold of a chain of merges and applies a chat left (gh pr merge 11 ... && gh pr merge 12 ...).
+// Each step is checked as its own PR or plan page checks it, and the chain goes into its chat as the lines the deck
+// checked, each pinned to the head it read, joined with && (chainLine, inChat). The deck does not run a chain itself:
+// with running in chats off a long press copies, as a tap does, and a chat it cannot type into says why.
+func chainKeyHold(in Input, c command) (hold *Action, ms int, word string, no *Refusal) {
+	g := c.g.Gate
+	cant, verb := "CAN'T RUN", "RUN"
+	if onlyMerges(g) {
+		cant, verb = "CAN'T MERGE", "MERGE"
+	}
+	if !GateOn(in.Cfg, g) || !in.Cfg.GateOn("run") {
+		return nil, 0, "", nil
+	}
+	if stale, mins := githubStale(in); stale {
+		return nil, 0, "", &Refusal{Word: cant, Why: fmt.Sprintf("GITHUB %dM OLD", mins)}
+	}
+	prs, heads := map[string]github.PR{}, map[string]string{}
+	for _, s := range g.Steps {
+		p, ok := in.Snap.PRs[s.Key()]
+		if !ok {
+			return nil, 0, "", &Refusal{Word: cant, Why: "PR NOT READ YET"}
+		}
+		prs[s.Key()], heads[s.Key()] = p, p.HeadOid
+	}
+	for _, s := range g.Steps {
+		p := prs[s.Key()]
+		if r := gates.Preflight(s, &p, p.ReadAt).Refusal; r != "" {
+			return nil, 0, "", &Refusal{Word: cant, Why: StepWord(s, reason(r, p))}
+		}
+	}
+	hold, why := inChat(in, c.s, c.g, g, chainLine(g, prs), heads, strings.ToLower(verb)+" "+strings.Join(g.Keys(), " and "))
+	if hold == nil {
+		return nil, 0, "", &Refusal{Word: cant, Why: firstNonEmpty(why, "CAN'T TYPE IT")}
+	}
+	return hold, int(GateHold.Milliseconds()), verb + " IN CHAT", nil
+}
+
+// StepWord is why one step of a chain cannot run, naming its PR: #12 NEEDS A REVIEW.
+func StepWord(s gates.Gate, why string) string {
+	return "#" + strconv.Itoa(s.Number) + " " + why
+}
+
+func onlyMerges(g gates.Gate) bool {
+	for _, s := range g.Steps {
+		if s.Kind != gates.Merge {
+			return false
+		}
+	}
+	return len(g.Steps) > 0
+}
+
+// chainLine is the line a hold types for a chain: each step's own line (gateLine), joined with && so a step runs only
+// once the one before it worked. "" when a step's line cannot be built.
+func chainLine(g gates.Gate, prs map[string]github.PR) string {
+	lines := make([]string, 0, len(g.Steps))
+	for _, s := range g.Steps {
+		p, ok := prs[s.Key()]
+		if !ok {
+			return ""
+		}
+		l := gateLine(s, &p)
+		if l == "" {
+			return ""
+		}
+		lines = append(lines, l)
+	}
+	return strings.Join(lines, " && ")
 }
 
 // gateLine is the line a hold types into the chat that asked for a merge or an apply: gh with the arguments the deck's

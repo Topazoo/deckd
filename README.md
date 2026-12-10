@@ -126,6 +126,14 @@ and TO APPLY IN CHAT. While the chat is busy, the key says CHAT IS BUSY and wait
 whose chat the deck cannot type into (no Terminal tab, an older Claude Code), is run by the deck itself, as it is with
 `run` off.
 
+A chain of them in one line (`gh pr merge 11 ... && gh pr merge 12 ...`) holds on COMMANDS the same way, on a key that
+names every PR it merges (MERGE WIDGETS #11 AND #12): the deck checks every step, then types the steps it checked,
+each pinned to its commit, joined with `&&`, and says MERGED once GitHub says each is. A step that cannot go names its
+PR when you hold the key (CAN'T MERGE, #12 NEEDS A REVIEW), and nothing is typed. The deck does not run a chain
+itself: with `run` off a hold copies it, as a tap does, and a chat it cannot type into says why (NO TAB, UPDATE
+CLAUDE). A chat's key on the home screen opens that chat's commands for a chain, as it opens a PR's page for one
+merge.
+
 A key whose command cannot run or merge right now says why when you hold it, and does nothing else: CAN'T RUN, CHAT
 IS BUSY; CAN'T MERGE, NOT YOUR PR. A quick tap still copies it.
 

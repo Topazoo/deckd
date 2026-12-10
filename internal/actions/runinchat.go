@@ -67,14 +67,14 @@ func runInChat(ctx context.Context, e *Env, a layout.Action) Result {
 	return typeIntoChat(ctx, e, s, a.Text)
 }
 
-// gateInChat does a merge or an apply a chat asked for in that chat, so the chat runs it in its own shell and sees it
-// done: a merge the deck ran itself left the chat that asked for it unaware (note 88). The deck checks first, as its
-// own merge or apply would (gates.Checked: the head the key showed, CI, the review, Atlantis), then types gh with the
-// arguments it checked, pinned to the head it read, in place of the chat's own line. Nothing is typed unless the
-// chat still asks for this merge or apply and can take the keys now (askingChat, typeIntoChat). A merge is read back
-// from GitHub until it says merged; an apply is read back from Atlantis's answer, as the deck's own apply is.
+// gateInChat does a merge, an apply or a chain of them a chat asked for in that chat, so the chat runs it in its own
+// shell and sees it done: a merge the deck ran itself left the chat that asked for it unaware (note 88). The deck checks
+// first, as its own merge or apply would (gates.Checked: the head the key showed, CI, the review, Atlantis), then
+// types gh with the arguments it checked, pinned to the head it read, in place of the chat's own line (checkedLine).
+// Nothing is typed unless the chat still asks for it and can take the keys now (askingChat, typeIntoChat). Merges are
+// read back from GitHub until each says merged; one apply is read back from Atlantis's answer, as the deck's own is.
 func gateInChat(ctx context.Context, e *Env, a layout.Action) Result {
-	if a.Gate == nil || (a.Gate.Kind != gates.Merge && a.Gate.Kind != gates.Apply) {
+	if a.Gate == nil || (a.Gate.Kind != gates.Merge && a.Gate.Kind != gates.Apply && a.Gate.Kind != gates.Batch) {
 		return Result{Word: "NO GATE"}
 	}
 	if !layout.GateOn(e.Cfg, *a.Gate) {
@@ -85,11 +85,11 @@ func gateInChat(ctx context.Context, e *Env, a layout.Action) Result {
 		return Result{Word: word}
 	}
 	checks := map[string]any{"heads": a.Heads}
-	args, word := gates.Checked(ctx, *a.Gate, gates.Seen(a.Heads), e.Fetch)
+	line, word := checkedLine(ctx, *a.Gate, gates.Seen(a.Heads), e.Fetch)
 	if word != "" {
-		return Result{Word: layout.Plain(word), Checks: checks}
+		return Result{Word: word, Checks: checks}
 	}
-	r := typeIntoChat(ctx, e, s, layout.ShellLine(append([]string{"gh"}, args...)))
+	r := typeIntoChat(ctx, e, s, line)
 	r.Checks = checks
 	if !r.OK || e.DryRun {
 		return r
@@ -99,27 +99,84 @@ func gateInChat(ctx context.Context, e *Env, a layout.Action) Result {
 			e.Hub.Refresh("github")
 		}
 	}
-	if a.Gate.Kind == gates.Apply {
-		r.Word, r.Pending, r.Lines = "APPLY SENT", true, []string{"APPLYING IT", "IN THE CHAT"}
+	merges := mergesIn(*a.Gate)
+	if len(merges) == 0 { // applies: Atlantis answers on the PR
+		r.Word, r.Lines = "APPLY SENT", []string{"APPLYING IT", "IN THE CHAT"}
+		r.Pending = a.Gate.Kind == gates.Apply // the deck reads one apply back, as it does its own
 		refresh()
 		return r
 	}
-	key := a.Gate.Key()
 	for i := 0; i < MergeReads && ctx.Err() == nil; i++ {
 		select {
 		case <-ctx.Done():
 		case <-time.After(MergeReadWait):
-			if prs, err := e.Fetch(ctx, []string{key}); err == nil && prs[key].State == "MERGED" {
+			if allMerged(ctx, e, merges) {
 				r.Word, r.Lines = "MERGED", []string{"MERGED", "IN THE CHAT"}
+				if len(merges) > 1 {
+					r.Lines = []string{"ALL " + strconv.Itoa(len(merges)) + " MERGED", "IN THE CHAT"}
+				}
 				refresh()
 				return r
 			}
 		}
 	}
-	// Typed, but GitHub has not said merged: the chat shows what gh printed.
+	// Typed, but GitHub has not said merged (a chain stops at its first step that fails): the chat shows what gh
+	// printed.
 	r.OK, r.Word, r.Lines = false, "SEE THE CHAT", nil
 	refresh()
 	return r
+}
+
+// checkedLine is the line typed for a merge, an apply or a chain of them: each checked as the deck's own run checks
+// it (gates.Checked) and pinned to the head it read, a chain's steps joined with && so a step runs only once the one
+// before it worked. word is why not, in plain words, naming the step's PR in a chain (#12 NEEDS A REVIEW); nothing of
+// a chain is typed unless every step passes.
+func checkedLine(ctx context.Context, g gates.Gate, seen gates.Seen, fetch gates.Fetcher) (line, word string) {
+	steps := []gates.Gate{g}
+	if g.Kind == gates.Batch {
+		steps = g.Steps
+	}
+	lines := make([]string, 0, len(steps))
+	for _, s := range steps {
+		args, w := gates.Checked(ctx, s, seen, fetch)
+		if w != "" {
+			if g.Kind == gates.Batch {
+				return "", layout.StepWord(s, layout.Plain(w))
+			}
+			return "", layout.Plain(w)
+		}
+		lines = append(lines, layout.ShellLine(append([]string{"gh"}, args...)))
+	}
+	return strings.Join(lines, " && "), ""
+}
+
+// mergesIn is the PRs g merges: its own, or its merge steps'.
+func mergesIn(g gates.Gate) []string {
+	steps := []gates.Gate{g}
+	if g.Kind == gates.Batch {
+		steps = g.Steps
+	}
+	var keys []string
+	for _, s := range steps {
+		if s.Kind == gates.Merge {
+			keys = append(keys, s.Key())
+		}
+	}
+	return keys
+}
+
+// allMerged reads keys from GitHub and says whether each is merged.
+func allMerged(ctx context.Context, e *Env, keys []string) bool {
+	prs, err := e.Fetch(ctx, keys)
+	if err != nil {
+		return false
+	}
+	for _, k := range keys {
+		if prs[k].State != "MERGED" {
+			return false
+		}
+	}
+	return true
 }
 
 // askingChat is the chat a hold types into, read again: running in chats is on, the chat is open, and its last reply
