@@ -59,9 +59,10 @@ type Poller struct {
 	st    State
 	next  map[string]time.Time // when each read runs next
 	want  chan string
-	seenF map[string]time.Time // tab id -> when it was last the tab in front
-	// openedF: tab id and address -> when the deck first saw that tab there
+	seenF map[string]time.Time // browser and tab id -> when it was last the tab in front
+	// openedF: browser, tab id and address -> when the deck first saw that tab there
 	openedF map[string]time.Time
+	tabsOf  map[string]browserTabs // each browser's last read, by app name (under mu)
 	calls   CallSource
 
 	awsCLI   func() string   // the AWS CLI's path; "" when it is not installed
@@ -98,7 +99,8 @@ func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poll
 		run = SystemRun
 	}
 	p := &Poller{cfg: cfg, run: run, front: front, kick: kick, now: time.Now, next: map[string]time.Time{},
-		want: make(chan string, 8), seenF: map[string]time.Time{}, openedF: map[string]time.Time{}, awsCLI: awsCLI, awsRoles: cfg.AWSRoleProfiles,
+		want: make(chan string, 8), seenF: map[string]time.Time{}, openedF: map[string]time.Time{}, tabsOf: map[string]browserTabs{},
+		awsCLI: awsCLI, awsRoles: cfg.AWSRoleProfiles,
 		busy: map[string]bool{}, again: map[string]bool{}}
 	return p
 }
@@ -157,6 +159,7 @@ func (p *Poller) State() State {
 	defer p.mu.Unlock()
 	st := p.st
 	st.Browser.Tabs = append([]Tab(nil), p.st.Browser.Tabs...)
+	st.Browser.Browsers = append([]BrowserRead(nil), p.st.Browser.Browsers...)
 	st.AWS.Roles = append([]Role(nil), p.st.AWS.Roles...)
 	return st
 }
@@ -203,22 +206,34 @@ func (p *Poller) Run(ctx context.Context) {
 // read is one app source. Each runs on its own goroutine, so a slow one never holds up another: Dia's tab list hung
 // for its full 8 seconds every 10 while macOS's "control Dia?" question waited unanswered, and 11 AWS roles take 5.7
 // seconds to check (both measured 2026-12-08), while a call's keys are read every 3 seconds. run returns whether the
-// state changed and when the source is next due.
+// state changed and when the source is next due. kind is what Only, Refresh and the tools name it by ("browser" for
+// each browser's read); "" means the name.
 type read struct {
 	name string
 	run  func(ctx context.Context, now time.Time) (changed bool, next time.Duration)
+	kind string
+}
+
+// kindOf is the name a read goes by in Only, Refresh and the tool switches.
+func (r read) kindOf() string {
+	if r.kind != "" {
+		return r.kind
+	}
+	return r.name
 }
 
 func (p *Poller) reads() []read {
-	return []read{
-		{"slack", func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readSlack(ctx), slackEvery }},
-		{"browser", func(ctx context.Context, now time.Time) (bool, time.Duration) {
+	out := []read{
+		{name: "slack", run: func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readSlack(ctx), slackEvery }},
+	}
+	for _, app := range TabBrowsers(p.cfg.TabBrowsers()) { // one read per browser, so each keeps its own pace
+		out = append(out, read{name: "browser " + app, kind: "browser", run: func(ctx context.Context, now time.Time) (bool, time.Duration) {
 			inFront := false
 			if p.front != nil {
 				f := p.front()
-				inFront = f != "" && f == p.cfg.Browser
+				inFront = f != "" && f == app
 			}
-			changed, refused := p.readTabs(ctx, inFront, now)
+			changed, refused := p.readTabs(ctx, app, inFront, now)
 			switch {
 			case refused:
 				return changed, refusedEvery
@@ -226,33 +241,40 @@ func (p *Poller) reads() []read {
 				return changed, tabsFrontEvery
 			}
 			return changed, tabsEvery
-		}},
-		{"call", func(ctx context.Context, now time.Time) (bool, time.Duration) {
+		}})
+	}
+	return append(out, []read{
+		{name: "call", run: func(ctx context.Context, now time.Time) (bool, time.Duration) {
 			changed, refused := p.readCall(ctx, now)
 			if refused {
 				return changed, refusedEvery
 			}
 			return changed, callEvery
 		}},
-		{"aws", func(ctx context.Context, now time.Time) (bool, time.Duration) {
+		{name: "aws", run: func(ctx context.Context, now time.Time) (bool, time.Duration) {
 			changed := p.readAWS(ctx, now)
 			return changed, p.awsNext()
 		}},
-		{"mic", func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readMic(ctx), micEvery }},
-	}
+		{name: "mic", run: func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readMic(ctx), micEvery }},
+	}...)
 }
 
-// ask is Refresh's work, done on Run's goroutine: a read running now runs once more when it ends, so it cannot report
-// the state from before the press; any other read is due at once. The check and the mark share one lock, so a read
-// ending in between cannot swallow the ask.
-func (p *Poller) ask(name string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.busy[name] {
-		p.again[name] = true
-		return
+// ask is Refresh's work, done on Run's goroutine, for every read of that kind ("browser" is each browser's): a read
+// running now runs once more when it ends, so it cannot report the state from before the press; any other read is
+// due at once. The check and the mark share one lock, so a read ending in between cannot swallow the ask.
+func (p *Poller) ask(kind string) {
+	for _, r := range p.reads() {
+		if r.kindOf() != kind {
+			continue
+		}
+		p.mu.Lock()
+		if p.busy[r.name] {
+			p.again[r.name] = true
+		} else {
+			p.next[r.name] = time.Time{}
+		}
+		p.mu.Unlock()
 	}
-	p.next[name] = time.Time{}
 }
 
 // Poll starts every read that is due and not already running, each on its own goroutine, and returns at once. A
@@ -265,9 +287,9 @@ func (p *Poller) Poll(ctx context.Context) {
 	for _, r := range p.reads() {
 		p.mu.Lock()
 		switch {
-		case p.only != nil && !p.only[r.name]:
-		case quiet && scripted[r.name]: // waits for the deck to be seen; a Refresh then runs it at once
-		case !p.cfg.ToolOn(readTool[r.name]) && readTool[r.name] != "": // a tool that is off is never read
+		case p.only != nil && !p.only[r.kindOf()]:
+		case quiet && scripted[r.kindOf()]: // waits for the deck to be seen; a Refresh then runs it at once
+		case !p.cfg.ToolOn(readTool[r.kindOf()]) && readTool[r.kindOf()] != "": // a tool that is off is never read
 		case p.busy[r.name]:
 		case !now.Add(tickSlack).Before(p.next[r.name]):
 			p.busy[r.name] = true

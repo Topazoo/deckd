@@ -16,10 +16,10 @@ import (
 func TestAMeetTabWithoutTheExtensionShowsGoToMeet(t *testing.T) {
 	x := inp(t, snapOf(), NewMemory())
 	x.Now = time.Date(2026, 12, 8, 10, 0, 0, 0, time.Local)
-	tab := apps.Tab{Window: "w1", ID: "t9", Title: "Meet - abc-defg-hij", URL: "https://meet.google.com/abc-defg-hij?authuser=0", Opened: x.Now.Add(-2 * time.Minute)}
-	x.Apps.Browser.Tabs = []apps.Tab{{Window: "w1", ID: "t1", URL: "https://example.com/", Opened: x.Now}, tab}
+	tab := apps.Tab{App: "Dia", Window: "w1", ID: "t9", Title: "Meet - abc-defg-hij", URL: "https://meet.google.com/abc-defg-hij?authuser=0", Opened: x.Now.Add(-2 * time.Minute)}
+	x.Apps.Browser.Tabs = []apps.Tab{{App: "Dia", Window: "w1", ID: "t1", URL: "https://example.com/", Opened: x.Now}, tab}
 	k := Layout(x)[14]
-	if k.Ident != "call:meettab" || k.Face.Name != "GO TO MEET" || k.Face.State != "NO DECK EXTENSION" || k.Tap == nil || k.Tap.Kind != "tab" || k.Tap.ID != "w1/t9" {
+	if k.Ident != "call:meettab" || k.Face.Name != "GO TO MEET" || k.Face.State != "NO DECK EXTENSION" || k.Tap == nil || k.Tap.Kind != "tab" || k.Tap.ID != "Dia/w1/t9" {
 		t.Fatalf("two minutes in: %s %+v %+v", k.Ident, k.Face, k.Tap)
 	}
 	x.Apps.Extension = true // connected, and not reporting this tab

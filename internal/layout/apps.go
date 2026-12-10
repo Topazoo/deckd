@@ -22,27 +22,41 @@ func init() {
 	RegisterPage("aws", awsPage)
 }
 
-func browserName(in Input) string {
-	if b := strings.TrimSpace(in.Cfg.Browser); b != "" {
-		return strings.ToUpper(b)
+// browserName names the browsers the deck lists tabs from, for the browser key and page: DIA, or DIA + CHROME when
+// it lists two; BROWSERS when their names do not fit (fits is the key's own test); BROWSER when none is set up.
+func browserName(in Input, fits func(string) bool) string {
+	var names []string
+	for _, b := range in.Cfg.TabBrowsers() {
+		names = append(names, apps.ShortName(firstNonEmpty(apps.BrowserNamed(b), b)))
 	}
-	return "BROWSER"
+	switch s := strings.Join(names, " + "); {
+	case len(names) == 0:
+		return "BROWSER"
+	case len(names) == 1 || fits(s):
+		return s
+	}
+	return "BROWSERS"
 }
 
-// browserKey opens the browser page: the docs, sites and artifacts pages, then the tabs open in the browser.
+// manyBrowsers reports whether the deck lists tabs from more than one browser, so each tab names its browser.
+func manyBrowsers(in Input) bool { return len(apps.TabBrowsers(in.Cfg.TabBrowsers())) > 1 }
+
+// browserKey opens the browser page: the docs, sites and artifacts pages, then the tabs open in the browsers.
 func browserKey(in Input) Key {
 	d := in.Apps.Browser
-	f := face.Key{Kind: face.Tile, Icon: "browsers", Name: browserName(in), Mark: face.MarkPage, Lane: face.Quiet}
+	f := face.Key{Kind: face.Tile, Icon: "browsers", Name: browserName(in, render.TileNameFits), Mark: face.MarkPage, Lane: face.Quiet}
 	switch {
-	case d.Err == "ALLOW":
+	case len(d.Refused()) > 0: // home says so until macOS lets the deck read every browser; the page has the key
 		f.State = "ALLOW ACCESS"
-	case d.Running:
+	case d.Running():
 		f.State = itoa(len(d.Tabs)) + " " + plural(len(d.Tabs), "TAB", "TABS")
 	}
 	return Key{Face: f, Tap: &Action{Kind: "view", View: "browser", Label: "browser"}, Ident: "browser"}
 }
 
-// browserPage: where to go (docs, sites, artifacts), then the browser's tabs, the ones you were on lately first.
+// browserPage: where to go (docs, sites, artifacts), then a key for each browser macOS has not let the deck read, then
+// the tabs of all the browsers in one list, the ones you were on lately first: you move between browsers, so the tab
+// you just left comes first whichever browser it is in.
 func browserPage(in Input) (string, string, []Key) {
 	var items []Key
 	for _, k := range []Key{docsKey(in), sitesKey(in), artifactsKey(in)} {
@@ -51,9 +65,9 @@ func browserPage(in Input) (string, string, []Key) {
 		}
 	}
 	d := in.Apps.Browser
-	if d.Err == "ALLOW" {
-		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK SEE " + browserName(in), State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
-			Tap: &Action{Kind: "settings", Text: "automation", Label: "automation settings"}, Ident: "browser:allow"})
+	for _, app := range d.Refused() {
+		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK SEE " + apps.ShortName(app), State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
+			Tap: &Action{Kind: "settings", Text: "automation", Label: "automation settings"}, Ident: "browser:allow:" + app})
 	}
 	tabs := append([]apps.Tab(nil), d.Tabs...)
 	sort.SliceStable(tabs, func(i, j int) bool {
@@ -63,54 +77,69 @@ func browserPage(in Input) (string, string, []Key) {
 		}
 		return a.Seen.After(b.Seen)
 	})
+	many := manyBrowsers(in)
 	for _, t := range tabs {
-		items = append(items, browserTabKey(t))
+		items = append(items, browserTabKey(t, many))
 	}
 	state := ""
 	switch {
-	case d.Running:
+	case d.Running():
 		state = itoa(len(d.Tabs)) + " " + plural(len(d.Tabs), "TAB", "TABS") + " · RECENT FIRST"
 		if !fitsHeading(state) {
 			state = itoa(len(d.Tabs)) + " " + plural(len(d.Tabs), "TAB", "TABS")
 		}
-	case d.Err == "":
+	case len(d.Refused()) == 0:
 		state = "NOT OPEN"
 	}
-	return browserName(in), state, items
+	return browserName(in, render.FlatFits), state, items
 }
 
 func fitsHeading(s string) bool { return len([]rune(s)) <= 20 }
 
-// browserTabKey brings one browser tab forward.
-func browserTabKey(t apps.Tab) Key {
+// browserTabKey brings one browser tab forward, in its own browser. When the deck lists several browsers, the key's
+// last line names the tab's browser first: DIA · GITHUB, CHROME · IN FRONT.
+func browserTabKey(t apps.Tab, many bool) Key {
 	name := tabName(t)
-	f := face.Key{Kind: face.Tile, Name: name, State: siteLine(t.URL), Mark: face.MarkOut, Lane: face.Quiet}
-	if t.Front {
-		f.State = "IN FRONT"
+	prefix := ""
+	if many {
+		prefix = apps.ShortName(t.App) + " · "
 	}
-	return Key{Face: f, Tap: &Action{Kind: "tab", ID: t.Window + "/" + t.ID, Label: "tab " + name}, Ident: "tab:" + t.ID}
+	f := face.Key{Kind: face.Tile, Name: name, State: siteLine(prefix, t.URL), Mark: face.MarkOut, Lane: face.Quiet}
+	if t.Front {
+		f.State = prefix + "IN FRONT"
+	}
+	return Key{Face: f, Tap: &Action{Kind: "tab", ID: t.Ref(), Label: "tab " + name}, Ident: "tab:" + t.App + "/" + t.ID}
 }
 
-// siteLine is a tab's site for its key's last line: the site's own name, else its host, with leading parts dropped
-// while it does not fit (SEC.ACME.CO for broker.sec.acme.co), never past the name the host was registered under
-// (ACME.CO, ACME.CO.UK), then that name without its ending (ACME), cut with "…" when even that is too long.
-func siteLine(u string) string {
+// siteLine is a tab's site for its key's last line, after prefix (its browser's name, when the deck lists several):
+// the site's own name, else its host, with leading parts dropped while it does not fit (SEC.ACME.CO for
+// broker.sec.acme.co), never past the name the host was registered under (ACME.CO, ACME.CO.UK), then that name
+// without its ending (ACME). Last, after a browser's name, the name alone; with none, the site cut with "…".
+func siteLine(prefix, u string) string {
+	fits := func(t string) bool { return render.Fits(prefix+t, 19) }
+	alone := strings.TrimSuffix(prefix, " · ")
 	s := apps.Site(u)
-	if s == "" || render.Fits(s, 19) {
-		return s
+	switch {
+	case s == "":
+		return alone
+	case fits(s):
+		return prefix + s
 	}
 	parts := strings.Split(s, ".")
 	least := registered(parts)
 	for len(parts) > least {
 		parts = parts[1:]
-		if t := strings.Join(parts, "."); render.Fits(t, 19) {
-			return t
+		if t := strings.Join(parts, "."); fits(t) {
+			return prefix + t
 		}
 	}
-	if len(parts) > 1 && render.Fits(parts[0], 19) {
-		return parts[0]
+	if len(parts) > 1 && fits(parts[0]) {
+		return prefix + parts[0]
 	}
-	return cutToFit(parts[0], func(t string) bool { return render.Fits(t, 19) })
+	if prefix != "" {
+		return alone
+	}
+	return cutToFit(parts[0], fits)
 }
 
 // registered is how many of a host's last parts make the name it was registered under: 2 (ACME.CO), or 3 where the
@@ -368,7 +397,7 @@ func meetTabKey(in Input) (Key, bool) {
 		state = "OLD DECK EXTENSION" // a copy without the pairing key: load the one deckd install wrote (doctor)
 	}
 	return Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "GO TO MEET", State: state, Lane: face.Stall, Mark: face.MarkOut},
-		Tap: &Action{Kind: "tab", ID: best.Window + "/" + best.ID, Label: "go to the Meet tab"}, Ident: "call:meettab"}, true
+		Tap: &Action{Kind: "tab", ID: best.Ref(), Label: "go to the Meet tab"}, Ident: "call:meettab"}, true
 }
 
 // callRow is the home row the call takes over, or -1.

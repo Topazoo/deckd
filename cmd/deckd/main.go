@@ -94,6 +94,18 @@ func stateDir() string {
 	return d
 }
 
+// browserProblems names the browsers "browsers" lists that the deck cannot read: their tabs stay off the deck. The
+// config package cannot say so itself, as the browsers are package apps's.
+func browserProblems(cfg *config.Config) []string {
+	var out []string
+	for _, b := range cfg.Browsers {
+		if apps.BrowserNamed(b) == "" {
+			out = append(out, fmt.Sprintf("browsers: the deck cannot read %q's tabs (it reads %s)", b, strings.Join(apps.Browsers(), ", ")))
+		}
+	}
+	return out
+}
+
 // setup loads the config and applies it to the packages that read it.
 func setup(logf func(string, ...any)) *config.Config {
 	cfg, err := config.Load(config.Path())
@@ -101,7 +113,7 @@ func setup(logf func(string, ...any)) *config.Config {
 		logf("config: %v (using defaults)", err)
 		layout.SetSettingsProblem(err.Error()) // MORE and SETTINGS say so on the deck
 	}
-	for _, p := range cfg.Check() {
+	for _, p := range append(cfg.Check(), browserProblems(cfg)...) {
 		logf("config: %s", p)
 	}
 	gates.SetMe(cfg.Login(github.GH))
@@ -664,7 +676,7 @@ func doctor() int {
 	}
 	cfg, err := config.Load(config.Path())
 	say(err == nil, "config", config.Path()+errText(err))
-	for _, p := range cfg.Check() {
+	for _, p := range append(cfg.Check(), browserProblems(cfg)...) {
 		say(false, "config", p)
 	}
 	for _, p := range layout.CheckGrid(cfg.Grid) {

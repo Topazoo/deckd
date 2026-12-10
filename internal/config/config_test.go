@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -63,5 +64,26 @@ func TestNamesThatCouldBeOptionsAreRefused(t *testing.T) {
 	var none *Config
 	if none.GateOn("merge") {
 		t.Fatal("no settings turned a gate on")
+	}
+}
+
+// browsers lists the browsers whose tabs the deck shows, each once; a name that could be an option is left out and
+// said. Without it, the one browser is read; links open in browser either way.
+func TestBrowsersSetting(t *testing.T) {
+	dir := t.TempDir()
+	c, _ := Load(write(t, dir, `{"browser":"Dia","browsers":["Dia","Google Chrome","Dia","-n"]}`, 0o600))
+	if !slices.Equal(c.TabBrowsers(), []string{"Dia", "Google Chrome"}) || c.Browser != "Dia" || !c.ToolOn("browser") {
+		t.Fatalf("browsers %v browser %q", c.TabBrowsers(), c.Browser)
+	}
+	if p := strings.Join(c.Check(), "\n"); !strings.Contains(p, `browsers: "-n"`) {
+		t.Fatalf("problems: %s", p)
+	}
+	c, _ = Load(write(t, dir, `{"browser":"Safari"}`, 0o600))
+	if !slices.Equal(c.TabBrowsers(), []string{"Safari"}) {
+		t.Fatalf("one browser: %v", c.TabBrowsers())
+	}
+	c, _ = Load(write(t, dir, `{"browsers":["Google Chrome"]}`, 0o600))
+	if !c.ToolOn("browser") || c.OpensInBrowser("https://example.com/") {
+		t.Fatal("browsers alone: tabs on, links in the system default")
 	}
 }
