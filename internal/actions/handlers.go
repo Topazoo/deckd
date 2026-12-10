@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -299,7 +300,10 @@ func runGate(ctx context.Context, e *Env, a layout.Action) Result {
 	return r
 }
 
-func awsCLI() string {
+// awsCLI is the AWS CLI's path, or "" when it is not installed. Tests replace it.
+var awsCLI = findAWSCLI
+
+func findAWSCLI() string {
 	for _, p := range []string{"/opt/homebrew/bin/aws", "/usr/local/bin/aws"} {
 		if _, err := os.Stat(p); err == nil {
 			return p
@@ -309,16 +313,18 @@ func awsCLI() string {
 }
 
 // CheckSSO asks AWS whether the sign-in still works, with read-only calls (sts get-caller-identity) through the
-// profiles on the deck's SSO session. A working sign-in renews the cached access token as it answers, so the deck's
+// deck's own roles (ssoCheckProfiles). A working sign-in renews the cached access token as it answers, so the deck's
 // watcher sees the new expiry. signedIn false with a nil error: AWS said the session ended. An error: it could not
-// tell (no network, no CLI, no profile on the session).
+// tell (AWS off, no network, no CLI, no role on the session).
 func CheckSSO(ctx context.Context, cfg *config.Config) (signedIn bool, err error) {
-	aws, profiles := awsCLI(), cfg.SSOProfiles()
+	aws, profiles := awsCLI(), ssoCheckProfiles(cfg)
 	switch {
+	case !cfg.ToolOn("aws"):
+		return false, errors.New("aws is off")
 	case aws == "":
 		return false, errors.New("no aws cli")
 	case len(profiles) == 0:
-		return false, errors.New("no profile in ~/.aws/config uses the sso session")
+		return false, errors.New("no role of the deck's is on the sso session")
 	}
 	home, _ := os.UserHomeDir()
 	run := func(profile string) (string, error) {
@@ -330,6 +336,17 @@ func CheckSSO(ctx context.Context, cfg *config.Config) (signedIn bool, err error
 		return t
 	}
 	return askProfiles(ctx, profiles, run, ends)
+}
+
+// ssoCheckProfiles are the profiles the sign-in check may ask through: the roles the AWS page lists, never another
+// profile on the session. A profile without cached keys fetches new ones when asked, which starts a role session in
+// AWS; through every profile on the session that reached an administrator role the deck never shows (audit
+// 2026-12-08). None while AWS is off.
+func ssoCheckProfiles(cfg *config.Config) []string {
+	if !cfg.ToolOn("aws") {
+		return nil
+	}
+	return cfg.AWSRoleProfiles()
 }
 
 // askProfiles is CheckSSO's reasoning. A profile whose role keys are still cached answers without the sign-in, so
@@ -381,7 +398,15 @@ func ssoEnded(out string) bool {
 		strings.Contains(o, "session associated with this profile has expired") || strings.Contains(o, "refresh failed")
 }
 
-// ssoLogin starts the AWS SSO sign-in; the approval in the browser stays the person's.
+// signIn is the sign-in the deck started last, so a second tap while it waits in the browser starts no second one.
+type signIn struct {
+	mu  sync.Mutex
+	pid int
+}
+
+// ssoLogin starts the AWS SSO sign-in; the approval in the browser stays the person's. The key waits (Pending) until
+// the deck reads the new sign-in. While the sign-in it started still runs, a tap on any sign-in key starts no other:
+// a second page with a second code left one of them waiting until it timed out (audit 2026-12-08).
 func ssoLogin(ctx context.Context, e *Env, a layout.Action) Result {
 	aws, session := awsCLI(), e.Cfg.SSO()
 	switch {
@@ -394,13 +419,20 @@ func ssoLogin(ctx context.Context, e *Env, a layout.Action) Result {
 	if e.DryRun {
 		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
 	}
-	if _, err := e.Run.Start(cmd[0], cmd[1:]...); err != nil {
+	e.sso.mu.Lock()
+	defer e.sso.mu.Unlock()
+	if e.sso.pid != 0 && e.Run.Signal != nil && e.Run.Signal(e.sso.pid, 0) == nil {
+		return Result{OK: true, Word: "IN BROWSER", Pending: true} // the first still waits for your approval
+	}
+	pid, err := e.Run.Start(cmd[0], cmd[1:]...)
+	if err != nil {
 		return Result{Word: "FAILED", Cmd: cmd, Out: err.Error()}
 	}
+	e.sso.pid = pid
 	if e.Hub != nil {
 		e.Hub.Refresh("sso")
 	}
-	return Result{OK: true, Word: "BROWSER", Cmd: cmd}
+	return Result{OK: true, Word: "IN BROWSER", Pending: true, Cmd: cmd}
 }
 
 // shellQuote quotes s for a POSIX shell.

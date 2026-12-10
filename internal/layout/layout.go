@@ -38,6 +38,7 @@ const (
 	ViewTimeout = 60 * time.Second        // a page returns home after this without a press
 	HoldGuard   = 1500 * time.Millisecond // a key whose content changed this recently ignores holds
 	TapGuard    = 400 * time.Millisecond  // ...and taps: a quick extra press after BACK lands on home's top chat
+	HomeGuard   = 2 * time.Second         // after a page went home on its own, a press meant for the page lands on home
 	SpotGuard   = 10 * time.Second        // a chat key never changes chat this soon after a press on it
 	SeenFront   = 2 * time.Second         // a chat whose tab is in front this long counts as seen
 	SeenIdle    = 30 * time.Second        // ...but only while there was input this recently (and nobody is away)
@@ -65,6 +66,7 @@ type Action struct {
 	Heads   map[string]string `json:"heads,omitempty"`
 	Hours   int               `json:"hours,omitempty"`
 	Text    string            `json:"text,omitempty"`
+	Want    string            `json:"want,omitempty"`  // for call: the state the press is for (mic off, hand up...)
 	Lines   []string          `json:"lines,omitempty"` // for say: words shown on the key for a moment
 	Label   string            `json:"label,omitempty"` // for the receipt
 }
@@ -72,7 +74,7 @@ type Action struct {
 // Outcome is what an action reports back to its key.
 type Outcome struct {
 	OK      bool
-	Word    string // DONE, NO TAB, COPIED...; empty for a quiet success
+	Word    string // DONE, NO TAB, COPIED...; empty: the deck says IN FRONT, OPENED or DONE for a second
 	Pending bool   // SENT: the result is read back later (gates)
 	Lines   []string
 }

@@ -12,6 +12,16 @@ import (
 // Fresh is how recent the PR data must be for a gate to run without reading it again.
 const Fresh = 30 * time.Second
 
+// CIStartWait is how long a head with no checks waits for CI to start before the deck takes it that none will: CI
+// reports within seconds to a minute of a push, so this leaves room for a slow queue.
+const CIStartWait = 10 * time.Minute
+
+// NoCI reports whether pr has no checks and has waited CIStartWait for them: a repo without CI, or a PR stacked on a
+// branch CI does not run for. It merges then as far as GitHub's own rules allow, and its keys say NO CI.
+func NoCI(pr *github.PR, now time.Time) bool {
+	return pr.Checks == "none" && !pr.HeadSince.IsZero() && now.Sub(pr.HeadSince) >= CIStartWait
+}
+
 // CheckWait is how long a hold waits before reading a PR again while GitHub still says CHECKING; it reads at most
 // CheckReads more times, then shows CHECKING and runs nothing.
 var (
@@ -75,6 +85,8 @@ func Preflight(g Gate, pr *github.PR, now time.Time) Check {
 		word = "MERGED"
 	case pr.State == "CLOSED":
 		word = "CLOSED"
+	case !Mine(pr.Author) && Login() == "":
+		word = "NO LOGIN" // gh has not said who you are (yet)
 	case !Mine(pr.Author):
 		word = "NOT YOURS"
 	case g.MatchHead != "" && !strings.HasPrefix(pr.HeadOid, g.MatchHead):
@@ -87,9 +99,11 @@ func Preflight(g Gate, pr *github.PR, now time.Time) Check {
 		word = atl // before CI: a failed plan also fails CI, and PLAN FAILED says more
 	case pr.Checks == "fail":
 		word = "CI FAILS"
-	case pr.Checks == "none":
+	case pr.Checks == "none" && !NoCI(pr, now):
+		// CI may not have started yet. A PR no CI runs on read NO CHECKS for good and was merged by hand (4 of 242
+		// merges in a week, audit 2026-12-08); past CIStartWait it goes on to GitHub's own rules below.
 		word = "NO CHECKS"
-	case pr.Checks != "pass":
+	case pr.Checks != "pass" && pr.Checks != "none": // "none" here is NoCI
 		word = "CI RUNNING"
 	case pr.Review == "REVIEW_REQUIRED" || pr.Review == "CHANGES_REQUESTED":
 		// A review blocks only when GitHub says this repo needs one or a reviewer asked for changes. A repo with no
@@ -302,12 +316,13 @@ func runOne(ctx context.Context, g Gate, seen Seen, fetch Fetcher, exec Exec, dr
 }
 
 // ApplyResult reads an apply back from what Atlantis says about the PR's head: "applied" once every project the apply
-// names reports applied, "failed" when one reports its apply failed, "" while nothing has settled.
+// names reports applied, "failed" when one reports its apply failed, "applying" while Atlantis says one is in
+// progress, "" while nothing has been said.
 func ApplyResult(g Gate, pr *github.PR) string {
 	if g.Kind != Apply || pr == nil || pr.Atlantis == nil {
 		return ""
 	}
-	hit, applied := 0, 0
+	hit, applied, applying := 0, 0, false
 	for _, p := range pr.Atlantis.Projects {
 		if (g.Project != "" && p.Dir != g.Project) || (g.Dir != "" && p.Dir != g.Dir) || (g.Workspace != "" && p.Workspace != g.Workspace) {
 			continue
@@ -318,10 +333,15 @@ func ApplyResult(g Gate, pr *github.PR) string {
 			return "failed"
 		case "applied":
 			applied++
+		case "applying":
+			applying = true
 		}
 	}
-	if hit > 0 && applied == hit {
+	switch {
+	case hit > 0 && applied == hit:
 		return "applied"
+	case applying: // Atlantis says the apply is in progress: not settled, but not silent either
+		return "applying"
 	}
 	return ""
 }
@@ -339,7 +359,7 @@ func atlantisMergeRefusal(pr *github.PR) string {
 	for _, p := range pr.Atlantis.Projects {
 		switch {
 		case p.Plan == "failed":
-			return "PLAN FAILED"
+			return planFailed(pr.Atlantis)
 		case p.Plan == "planning":
 			return "PLANNING"
 		case p.Applied == "applying":
@@ -351,6 +371,14 @@ func atlantisMergeRefusal(pr *github.PR) string {
 		}
 	}
 	return word
+}
+
+// planFailed is a failed plan in words: whose lock stopped it (LOCKED BY #1157), or PLAN FAILED.
+func planFailed(a *github.Atlantis) string {
+	if w := a.LockWord(); w != "" {
+		return w
+	}
+	return "PLAN FAILED"
 }
 
 func atlantisRefusal(g Gate, pr *github.PR) string {
@@ -377,7 +405,7 @@ func atlantisRefusal(g Gate, pr *github.PR) string {
 	for _, p := range hit {
 		switch {
 		case p.Plan == "failed":
-			return "PLAN FAILED"
+			return planFailed(a)
 		case p.Plan == "planning":
 			return "PLANNING"
 		case p.Applied == "applying":

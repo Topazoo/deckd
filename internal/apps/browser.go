@@ -21,6 +21,7 @@ type Tab struct {
 	Front   bool      `json:"front"`   // the tab you are looking at: the active tab of the front window while the browser is in front
 	Seen    time.Time `json:"seen"`    // when the deck last saw it in front; zero: not since the deck started
 	Window1 bool      `json:"window1"` // in the browser's front window
+	Opened  time.Time `json:"opened"`  // when the deck first saw it at this address (the query left out)
 }
 
 // Tabs is the browser's tabs, front window first, in each window's order.
@@ -265,14 +266,24 @@ func (p *Poller) readTabs(ctx context.Context, inFront bool, now time.Time) (cha
 				p.seenF[t.ID] = now
 			}
 		}
-		live := map[string]bool{}
+		live, here := map[string]bool{}, map[string]bool{}
 		for i := range d.Tabs {
 			live[d.Tabs[i].ID] = true
 			d.Tabs[i].Seen = p.seenF[d.Tabs[i].ID]
+			at := d.Tabs[i].ID + " " + pagePath(d.Tabs[i].URL)
+			if _, ok := p.openedF[at]; !ok {
+				p.openedF[at] = now
+			}
+			d.Tabs[i].Opened, here[at] = p.openedF[at], true
 		}
 		for id := range p.seenF {
 			if !live[id] {
 				delete(p.seenF, id)
+			}
+		}
+		for at := range p.openedF {
+			if !here[at] {
+				delete(p.openedF, at)
 			}
 		}
 	}

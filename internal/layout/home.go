@@ -97,7 +97,7 @@ func gridOf(in Input) [][]string {
 			}
 		}
 	}
-	return DefaultGrid
+	return defaultGrid(in.Cfg)
 }
 
 // CheckGrid reports what is wrong with a configured grid: its shape and unknown tiles.
@@ -152,6 +152,12 @@ func home(in Input) [N]Key {
 			}
 			continue
 		}
+		if !tileOn(name, in.Cfg) { // only your own grid names a tool that is off
+			for _, i := range idx {
+				k[i] = toolOffKey(toolOf[name])
+			}
+			continue
+		}
 		keys := safeKeys(t, in, len(idx), name)
 		for j, i := range idx {
 			if j < len(keys) {
@@ -160,7 +166,9 @@ func home(in Input) [N]Key {
 		}
 	}
 	// In a call, one row is the call's controls: muting has to be one press from home, not behind a page. Just before
-	// a meeting with a video link, that row's last key (GO TO MEET in the call) is its JOIN key.
+	// a meeting with a video link, that row's last key (GO TO MEET in the call) is its JOIN key. A Meet meeting open
+	// in the browser that the extension does not report puts GO TO MEET there instead (meetTabKey): its tab is open,
+	// so JOIN would open the meeting twice.
 	if r := callRow(in); r >= 0 && callOn(in) {
 		var keys []Key
 		safe.Do("call row", func() { keys = callKeys(in) })
@@ -169,7 +177,9 @@ func home(in Input) [N]Key {
 		}
 	} else if r >= 0 {
 		safe.Do("join key", func() {
-			if j, ok := joinKey(in); ok {
+			if m, ok := meetTabKey(in); ok {
+				k[r*Cols+Cols-1] = m
+			} else if j, ok := joinKey(in); ok {
 				k[r*Cols+Cols-1] = j
 			}
 		})
@@ -333,6 +343,14 @@ func plansKey(in Input) Key {
 // own words (HAS CONFLICTS, CHECKS FAIL), so every PR the red count names sits right after the ready ones there; a
 // draft is shown as DRAFT, so a draft's failing checks are not counted.
 func prsKey(in Input) Key {
+	// No GitHub read has worked since the deck started: a 0 would read as nothing to merge (audit 2026-12-08).
+	if src := in.Snap.Sources["github"]; src.At.IsZero() && src.Error != "" {
+		return Key{Ident: "prs", Face: face.Key{Kind: face.Tile, Icon: "git-pull-request", Name: "PRS", State: "NO GITHUB DATA", Lane: face.Quiet}}
+	}
+	// gh has not said who you are, so no PR counts as yours; the deck asks again each minute (audit 2026-12-08).
+	if gates.Login() == "" {
+		return Key{Ident: "prs", Face: face.Key{Kind: face.Tile, Icon: "git-pull-request", Name: "PRS", State: "NO GITHUB LOGIN", Lane: face.Quiet}}
+	}
 	prs := myPRs(in)
 	ready, failing := 0, 0
 	for _, p := range prs {
@@ -384,17 +402,27 @@ func usageKey(in Input) Key {
 		k.Face = face.Key{Kind: face.Tile, Icon: "sparkle", Name: "CLAUDE USE", State: "NOT READ YET", Mark: mark, Lane: face.Quiet}
 		return k
 	}
+	// A limit whose reset time has passed is left out until new figures come: the last ones can still say 100%, and
+	// the key said 5H BACK 9AM at 10 AM (audit 2026-12-08).
+	reset := func(at time.Time) bool { return !at.IsZero() && !in.Now.Before(at) }
+	fiveOn, weekOn := u.Five != nil && !reset(u.FiveResetsAt), !reset(u.ResetsAt)
+	if !fiveOn && !weekOn {
+		k.Face = face.Key{Kind: face.Tile, Icon: "sparkle", Name: "CLAUDE USE", State: "LIMITS RESET", Mark: mark, Lane: face.Quiet}
+		return k
+	}
 	// Both limits, each in its own row and place, under CLAUDE USED: readers asked whether 36% was used or left,
 	// and read the switch from the weekly number to the 5-hour one as a jump. Near a limit its row turns amber
 	// (no fill: nothing to press; red stays for what a press fixes).
 	var bars []face.Bar
-	if u.Five != nil {
+	if fiveOn {
 		bars = append(bars, face.Bar{Label: "5H LIMIT", Pct: *u.Five, Warn: *u.Five >= UsageWarn})
 	}
-	bars = append(bars, face.Bar{Label: "WEEK LIMIT", Pct: u.Pct, Warn: u.Pct >= UsageWarn})
+	if weekOn {
+		bars = append(bars, face.Bar{Label: "WEEK LIMIT", Pct: u.Pct, Warn: u.Pct >= UsageWarn})
+	}
 	// The bottom line is about the limit nearer its end: when it resets, or when Claude is back.
 	pct, resets, which := u.Pct, u.ResetsAt, "WEEK"
-	if u.Five != nil && *u.Five > u.Pct {
+	if fiveOn && (!weekOn || *u.Five > u.Pct) {
 		pct, resets, which = *u.Five, u.FiveResetsAt, "5H"
 	}
 	line := ""
@@ -465,8 +493,13 @@ func moreKey(in Input) Key {
 	k := Key{Face: face.Key{Kind: face.Tile, Icon: "dots-three-outline", Name: "MORE", Mark: face.MarkPage, Lane: face.Quiet},
 		Tap: &Action{Kind: "view", View: "more", Label: "more"}, Ident: "more"}
 	switch awake, approving := awakeNow(in), in.Auto.On; {
-	case macMuted(in): // nobody hears you in any call: the most important thing behind this key
-		k.Face.State, k.Face.StateLane = "MAC MIC MUTED", face.Turn
+	case macMuted(in):
+		// Nobody hears you in any call. The key says so and what to do about it: a hold unmutes the Mac, a tap still
+		// opens MORE. It used to say only MAC MIC MUTED, so a press meant to unmute opened MORE (note 58).
+		k.Face.State, k.Face.StateLane = "HOLD TO UNMUTE MIC", face.Turn
+		k.Hold, k.HoldMs = &Action{Kind: "macMic", Text: "on", Label: "unmute the Mac's microphone"}, int(DoHold.Milliseconds())
+	case settingsProblem() != "": // the SETTINGS key behind MORE opens the file
+		k.Face.State, k.Face.Lane = "SETTINGS ERROR", face.Stall
 	case awake && approving:
 		k.Face.State, k.Face.StateLane = "AWAKE, APPROVING", face.Work
 	case awake: // a Mac that will not sleep is worth seeing from home: the way to stop it is behind this key
@@ -498,15 +531,19 @@ type command struct {
 	g live.GateSnap
 }
 
-var commandKinds = map[string]bool{"approve": true, "deploy": true, "release": true, "script": true}
-
+// commandsOf is every command a chat's last reply left you, of every kind: a merge or an apply counts here as well as
+// on its PR or plan, since the chat asked you to run it. One whose PR is merged or closed asks nothing and is left
+// out, as on the chat's key.
 func commandsOf(in Input) []command {
 	var out []command
 	for _, s := range in.Snap.Sessions {
+		seen := map[string]bool{}
 		for _, g := range s.Gates {
-			if g.Gate.Kind == gates.Raw && commandKinds[g.Offer.Kind] {
-				out = append(out, command{s, g})
+			if moot(g) || seen[g.Gate.Cmd] {
+				continue
 			}
+			seen[g.Gate.Cmd] = true
+			out = append(out, command{s, g})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].s.Since.After(out[j].s.Since) })
@@ -520,11 +557,15 @@ type plan struct {
 }
 
 func plansOf(in Input) []plan {
+	if !atlantisOn(in) {
+		return nil
+	}
 	seen := map[string]bool{}
 	var out []plan
 	for _, s := range in.Snap.Sessions {
 		for _, g := range s.Gates {
-			if g.Gate.Kind != gates.Apply || moot(g) || seen[g.Gate.Cmd] {
+			// An applied plan is not one to apply, though its PR is open (the chat's key drops it too: live.moot).
+			if g.Gate.Kind != gates.Apply || moot(g) || g.Check.Refusal == "APPLIED" || seen[g.Gate.Cmd] {
 				continue
 			}
 			seen[g.Gate.Cmd] = true

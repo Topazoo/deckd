@@ -16,10 +16,13 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/topazoo/deckd/internal/engine/ask"
 )
 
 // Origin is who started a turn: the latest prompt's sender. Every prompt sets it, isMeta ones included.
@@ -31,6 +34,7 @@ const (
 	Scheduled               // a /loop or cron fire
 	Notify                  // a task report: background work Claude started has finished
 	Auto                    // Claude Code continuing by itself after a usage limit reset
+	Unknown                 // no prompt read: a deck start read only part of a turn longer than it reads
 )
 
 // String names an origin for the snapshot: person, agent, scheduled, notify or auto.
@@ -44,6 +48,8 @@ func (o Origin) String() string {
 		return "notify"
 	case Auto:
 		return "auto"
+	case Unknown:
+		return "unknown"
 	}
 	return "person"
 }
@@ -95,6 +101,7 @@ type Limit struct {
 type APIError struct {
 	At   time.Time
 	Text string
+	Kind string // Claude Code's error field: "server_error", "authentication_failed", "invalid_request"...
 }
 
 // Offer is a "! " command line Claude left for you at the end of a turn.
@@ -104,7 +111,8 @@ type Offer struct {
 	Ref   string // PR number, workflow, tag or profile, as the line gave it
 	Repo  string
 	Extra string
-	Cmd   string // the line without "! "
+	Cmd   string    // the line without "! "
+	At    time.Time // when a reply first offered it
 }
 
 type PRRef struct {
@@ -163,9 +171,13 @@ type Session struct {
 	LastPersonPromptAt time.Time
 	FirstPrompt        string
 
-	Question   *Question
-	Limit      *Limit
-	Error      *APIError
+	Question *Question
+	Limit    *Limit
+	Error    *APIError
+	// Asked is what a finished turn's reply asked of you while you have not answered it (AskAtEnd). It holds through
+	// turns you did not start (a task report, a peer, a /loop fire) until your prompt, a bang or a local slash command.
+	Asked      *ask.Result
+	AskedAt    time.Time
 	LastText   string
 	LastTextAt time.Time
 	Offers     []Offer
@@ -190,6 +202,13 @@ type Session struct {
 	BadLines int // lines that were not JSON
 
 	pending map[string]pendingCall
+	// bg is background work Claude started (a shell run in the background, an async agent) whose report has not come:
+	// task id -> when it started.
+	bg map[string]time.Time
+	// awaitFrom is the start of your last turn while it ended with background work it started still running.
+	awaitFrom time.Time
+	// reports: the last turn was Claude's answer to the report that finished that work, the real end of your turn.
+	reports bool
 }
 
 // New returns an empty session.
@@ -204,6 +223,63 @@ func (s *Session) init() {
 	*s = Session{ID: id, LastOrigin: Person}
 	s.PRs, s.Threads, s.Jira, s.Links = map[string]PRRef{}, map[string]Thread{}, map[string]time.Time{}, map[string]Link{}
 	s.Titles, s.Files, s.pending = map[string]string{}, map[string]time.Time{}, map[string]pendingCall{}
+	s.bg = map[string]time.Time{}
+}
+
+// Merge takes what an earlier part of the same transcript mentioned: its PRs, links and their titles, Slack threads,
+// Jira keys and files. A deck start reads only the end of a transcript, so a restart forgot 58 of 68 PRs and most
+// links (audit 2026-12-08); the rest is read in the background into another session and merged here. Both reads went
+// through the same parser, so nothing is checked again. What this session holds stays unless the earlier read saw it
+// later, each map keeps its newest maxPerMap, and the turn's state is not touched.
+func (s *Session) Merge(o *Session) {
+	for k, v := range o.PRs {
+		if old, ok := s.PRs[k]; !ok || old.At.Before(v.At) {
+			s.PRs[k] = v
+		}
+	}
+	for k, v := range o.Links {
+		if old, ok := s.Links[k]; !ok || old.At.Before(v.At) {
+			s.Links[k] = v
+		}
+	}
+	for k, v := range o.Threads {
+		if old, ok := s.Threads[k]; !ok {
+			s.Threads[k] = v
+		} else if old.At.Before(v.At) {
+			v.Sent = v.Sent || old.Sent
+			s.Threads[k] = v
+		}
+	}
+	for k, v := range o.Jira {
+		if old, ok := s.Jira[k]; !ok || old.Before(v) {
+			s.Jira[k] = v
+		}
+	}
+	for k, v := range o.Files {
+		if old, ok := s.Files[k]; !ok || old.Before(v) {
+			s.Files[k] = v
+		}
+	}
+	for len(s.PRs) > maxPerMap {
+		oldestPR(s.PRs)
+	}
+	for len(s.Links) > maxPerMap {
+		oldestLink(s.Links)
+	}
+	for len(s.Threads) > maxPerMap {
+		oldestThread(s.Threads)
+	}
+	for len(s.Jira) > maxPerMap {
+		oldestTime(s.Jira)
+	}
+	for len(s.Files) > maxPerMap {
+		oldestTime(s.Files)
+	}
+	for u, t := range o.Titles {
+		if _, ok := s.Links[u]; ok && s.Titles[u] == "" {
+			s.Titles[u] = t
+		}
+	}
 }
 
 // ResetPending starts the session again: its transcript was truncated or replaced.
@@ -298,7 +374,37 @@ func linkKind(url string) string {
 	return "link"
 }
 
-func (s *Session) harvest(text string, at time.Time) {
+// from is where a text harvest reads came from.
+type from int
+
+const (
+	fromChat   from = iota // the chat's own words, and the inputs of its tool calls
+	fromOutput             // a command's output: a site link cut short by the script is left out (siteStub)
+	fromFile               // a file's contents being written: no links, as test code makes them up
+)
+
+// fileTools write a file's contents from their input.
+var fileTools = map[string]bool{"Write": true, "Edit": true, "MultiEdit": true, "NotebookEdit": true}
+
+// opensArtifact reports whether an artifacts tool's result names an artifact the chat made or opened. A listing names
+// every artifact there is: one added 62 keys to ARTIFACTS (audit 2026-12-08).
+func opensArtifact(tool string) bool {
+	switch strings.TrimPrefix(tool, "mcp__claude-artifacts__") {
+	case "publish_version", "publish_files", "edit_version", "create_from_type", "read_artifact", "get_artifact", "read_shared_artifact":
+		return true
+	}
+	return false
+}
+
+// siteStub reports whether a site link in a command's output looks cut short by a script's clipped text or fixed-width
+// columns: its last part has no file extension and no closing slash. Such stubs open a missing page; on a week of
+// chats the rule left out 11 of 14 dead links and none of 49 live ones (audit 2026-12-08). A folder a script prints
+// without its slash is left out too; the chat's own words still list it.
+func siteStub(u string) bool {
+	return !strings.HasSuffix(u, "/") && !strings.Contains(u[strings.LastIndex(u, "/")+1:], ".")
+}
+
+func (s *Session) harvest(text string, at time.Time, src from) {
 	if text == "" {
 		return
 	}
@@ -315,7 +421,13 @@ func (s *Session) harvest(text string, at time.Time) {
 	}
 	add := func(m string) {
 		u := urlTail.ReplaceAllString(m, "")
+		if src == fromOutput && linkKind(u) == "site" && siteStub(u) {
+			return
+		}
 		s.Links[u] = Link{URL: u, Kind: linkKind(u), At: at}
+	}
+	if src == fromFile {
+		add = func(string) {}
 	}
 	for _, m := range urlRx.FindAllString(text, -1) {
 		add(m)
@@ -396,6 +508,12 @@ func (s *Session) apply(e *record) {
 		}
 		return
 	}
+	if e.Type == "attachment" {
+		if main && e.Attachment != nil {
+			s.attach(e.Attachment)
+		}
+		return
+	}
 	m := e.Message
 	if m == nil || !main {
 		return
@@ -448,7 +566,11 @@ func (s *Session) assistant(e *record, m *message, at time.Time) {
 			}
 		}
 		inputText := string(b.Input)
-		s.harvest(inputText, at)
+		if fileTools[b.Name] {
+			s.harvest(inputText, at, fromFile)
+		} else {
+			s.harvest(inputText, at, fromChat)
+		}
 		if mm := invRx.FindStringSubmatch(inputText); mm != nil {
 			s.CaseSlug = mm[1]
 		}
@@ -472,7 +594,9 @@ func (s *Session) assistant(e *record, m *message, at time.Time) {
 			s.Limit = l
 			s.endTurn(at, "limit")
 		} else {
-			s.Error = &APIError{At: at, Text: clip(t, 160)}
+			var kind string
+			_ = json.Unmarshal(e.Error, &kind) // a string in every error record read (2026-11-24 to 12-08); else ""
+			s.Error = &APIError{At: at, Text: clip(t, 160), Kind: kind}
 		}
 		return
 	}
@@ -484,7 +608,7 @@ func (s *Session) assistant(e *record, m *message, at time.Time) {
 			t = t[len(t)-maxLastText:]
 		}
 		s.LastText, s.LastTextAt, s.Error = t, at, nil
-		s.harvest(t, at)
+		s.harvest(t, at, fromChat)
 	}
 	if m.StopReason == "end_turn" {
 		s.endTurn(at, "done")
@@ -516,11 +640,14 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 			if rt == "" {
 				rt = textOf(b.Content)
 			}
-			if ok && (p.name == "Bash" || strings.HasPrefix(p.name, "mcp__claude-artifacts")) {
-				s.harvest(rt, at)
+			switch {
+			case ok && p.name == "Bash":
+				s.harvest(rt, at, fromOutput)
+			case ok && opensArtifact(p.name):
+				s.harvest(rt, at, fromChat)
 			}
 			// An artifact's title: from the publish call's own input, else from the result next to its URL.
-			if ok && strings.HasPrefix(p.name, "mcp__claude-artifacts") && rt != "" {
+			if ok && opensArtifact(p.name) && rt != "" {
 				url := artURL.FindString(rt)
 				title := firstOf(str(p.input, "title"), str(p.input, "artifact_title"))
 				if title == "" {
@@ -532,6 +659,14 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 					s.Titles[url] = title
 				}
 			}
+		}
+		if id := bgTaskOf(e.ToolUseResult); id != "" {
+			for old, a := range s.bg {
+				if at.Sub(a) > bgKeep {
+					delete(s.bg, old) // a server run in the background never reports
+				}
+			}
+			s.bg[id] = at
 		}
 		return
 	}
@@ -573,6 +708,7 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 		return
 	}
 	if (known && origin == Notify) || (!known && strings.HasPrefix(t, "<task-notification>")) {
+		s.reported(t)
 		s.LastOrigin = Notify
 		if s.Turn == nil {
 			s.Turn = &Turn{Origin: Notify, StartedAt: at}
@@ -593,12 +729,14 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 	s.LastPromptAt = at
 	if origin == Person {
 		s.LastPersonPromptAt = at
-		s.Error, s.Offers, s.Recap = nil, nil, nil
+		s.Error, s.Recap, s.Asked = nil, nil, nil
+		s.awaitFrom, s.reports = time.Time{}, false // a report on work from before this prompt is news, not your turn
 		// The output of a bang comes next to the bang, tagged as your prompt: Claude Code hands it to Claude, which
 		// replies in a turn of yours (2026-10-20 to 12-07: 1,278 of 1,293 such lines were followed by Claude's output, a
-		// median 3.5 s later). It is not a request to go on, so a usage limit waits for Claude's next real output.
+		// median 3.5 s later). It is not a request to go on, so a usage limit waits for Claude's next real output, and
+		// the commands the chat offered still wait too. A prompt you type moves the chat on: they are done with.
 		if !strings.HasPrefix(t, "<bash-stdout>") && !strings.HasPrefix(t, "<bash-stderr>") {
-			s.Limit = nil
+			s.Limit, s.Offers = nil, nil
 		}
 	}
 }
@@ -606,8 +744,19 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 // answer records the person's own action in the session (a bang or a local slash command). After a finished turn it answers
 // that turn: the offered commands and Claude Code's recap of what it needed are done with, and the key stops asking.
 func (s *Session) answer(at time.Time) {
+	if s.Error != nil && at.After(s.Error.At) {
+		s.Error = nil // you have seen it: a /login, or anything you ran after it
+	}
 	if s.Turn == nil && !s.EndedAt.IsZero() && at.After(s.EndedAt) {
-		s.AnsweredAt, s.Offers, s.Recap = at, nil, nil
+		s.AnsweredAt, s.Recap, s.Asked = at, nil, nil // a bang drops only the command it ran (above); the others still wait
+	}
+}
+
+// noteAsk records what the reply that ended a turn asks you, if anything; a reply that asks nothing leaves an earlier
+// question open.
+func (s *Session) noteAsk(at time.Time) {
+	if r := ask.AskAtEnd(s.LastText); r != nil {
+		s.Asked, s.AskedAt = r, at
 	}
 }
 
@@ -617,15 +766,148 @@ func (s *Session) Answered() bool { return !s.AnsweredAt.IsZero() && s.AnsweredA
 
 func (s *Session) endTurn(at time.Time, reason string) {
 	if reason == "done" && s.EndReason == "done" && s.Turn == nil {
+		// Claude Code writes a final reply as two records, the thinking and then the text, and both end the turn:
+		// the commands are in the second (86 of 296 offered commands in 7 days were lost reading only the first).
+		if !s.Answered() {
+			s.addOffers(OffersIn(s.LastText), at)
+			s.noteAsk(at)
+		}
 		s.EndedAt = at
 		return
 	}
+	// Text from before this turn began is the last reply's: its commands are not this reply's to offer.
+	fresh := s.Turn == nil || !s.LastTextAt.Before(s.Turn.StartedAt)
+	t := s.Turn
 	s.Turn = nil
 	s.EndedAt = at
 	s.EndReason = reason
-	if reason == "done" {
-		s.Offers = OffersIn(s.LastText)
+	if reason == "done" && fresh {
+		s.addOffers(OffersIn(s.LastText), at)
+		s.noteAsk(at)
 	}
+	s.noteWait(t, reason)
+}
+
+// bgKeep is how long background work is kept waiting for its report.
+const bgKeep = 24 * time.Hour
+
+// noteWait follows background work your turn started. Your turn still ends YOUR TURN: he acted before the work's
+// report on 175 of 336 such turn ends in 7 days. When the last of that work reports and Claude's answer to it ends,
+// that answer is the real end of your turn and lights YOUR TURN too (reports); he acted next on 58 of 90 of them,
+// and the deck showed every one grey UPDATED (audit 2026-12-08).
+func (s *Session) noteWait(t *Turn, reason string) {
+	s.reports = false
+	if t == nil || reason != "done" {
+		return
+	}
+	switch {
+	case t.Origin == Person:
+		s.awaitFrom = time.Time{}
+		if s.openSince(t.StartedAt) {
+			s.awaitFrom = t.StartedAt
+		}
+	case t.Origin == Notify && !s.awaitFrom.IsZero() && !s.openSince(s.awaitFrom):
+		s.awaitFrom, s.reports = time.Time{}, true
+	}
+}
+
+// openSince reports whether background work started at or after from has not reported.
+func (s *Session) openSince(from time.Time) bool {
+	for _, a := range s.bg {
+		if !a.Before(from) {
+			return true
+		}
+	}
+	return false
+}
+
+// reported ends the background work a task report finished. Each <task-notification> names its task and, once the
+// work is over, a final status; a monitor's events carry none and leave it running.
+func (s *Session) reported(text string) {
+	for _, n := range strings.Split(text, "<task-notification>")[1:] {
+		id, status := tagIn(n, "task-id"), tagIn(n, "status")
+		if id != "" && status != "" && status != "running" && status != "pending" {
+			delete(s.bg, id)
+		}
+	}
+}
+
+// tagIn is the text of the first <tag>...</tag> in s, trimmed, or "".
+func tagIn(s, tag string) string {
+	i := strings.Index(s, "<"+tag+">")
+	if i < 0 {
+		return ""
+	}
+	s = s[i+len(tag)+2:]
+	j := strings.Index(s, "</"+tag+">")
+	if j < 0 {
+		return ""
+	}
+	return strings.TrimSpace(s[:j])
+}
+
+// attach reads what Claude Code adds into a running turn: a background task's state, or a task report queued for it.
+func (s *Session) attach(a *attachment) {
+	switch a.Type {
+	case "task_status":
+		if a.TaskID != "" && a.Status != "running" && a.Status != "pending" {
+			delete(s.bg, a.TaskID)
+		}
+	case "queued_command":
+		if p := strings.TrimSpace(textOf(a.Prompt)); strings.HasPrefix(p, "<task-notification>") {
+			s.reported(p)
+		}
+	}
+}
+
+// bgTaskOf is the task id of background work a tool call started, from Claude Code's note on its result: a shell's
+// backgroundTaskId, or an async agent's agentId. Most results are not that, and are not decoded twice.
+func bgTaskOf(raw json.RawMessage) string {
+	if !bytes.Contains(raw, []byte(`"backgroundTaskId"`)) && !bytes.Contains(raw, []byte(`"async_launched"`)) {
+		return ""
+	}
+	var r struct {
+		BackgroundTaskID string `json:"backgroundTaskId"`
+		IsAsync          bool   `json:"isAsync"`
+		Status           string `json:"status"`
+		AgentID          string `json:"agentId"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return ""
+	}
+	if r.BackgroundTaskID != "" {
+		return r.BackgroundTaskID
+	}
+	if r.IsAsync && r.Status == "async_launched" {
+		return r.AgentID
+	}
+	return ""
+}
+
+// offerKeep is how long an offered command waits when nothing else ends it: your prompt, its PR merging or closing,
+// or a bang that runs it.
+const offerKeep = 24 * time.Hour
+
+// addOffers adds a reply's commands to those still waiting. A turn you did not start (a Stop hook's follow-up, a
+// task report, a /loop fire, a peer) often does not repeat what an earlier reply offered, and that command still
+// waits for you: 20 of 137 turns in 7 days lost theirs when each reply replaced the last (audit 2026-12-08).
+func (s *Session) addOffers(more []Offer, at time.Time) {
+	kept := s.Offers[:0:0]
+	seen := map[string]bool{}
+	for _, o := range s.Offers {
+		if at.Sub(o.At) < offerKeep {
+			kept = append(kept, o)
+			seen[normSpace(o.Cmd)] = true
+		}
+	}
+	for _, o := range more {
+		if !seen[normSpace(o.Cmd)] {
+			seen[normSpace(o.Cmd)] = true
+			o.At = at
+			kept = append(kept, o)
+		}
+	}
+	s.Offers = kept
 }
 
 // offerKinds are the "! " lines the deck offers on a key. Only merge and apply run from the deck (gates package);
@@ -643,30 +925,106 @@ var offerKinds = []struct {
 	{"script", "RUN", regexp.MustCompile(`\bbash\s+(\S+\.sh)\b.*--(apply|merge|release|publish|run)\b`)},
 }
 
-// OffersIn finds the "! " command lines in a reply.
+// OffersIn finds the commands a reply leaves you to run: lines that start with "! " (in a code block or not), and
+// "`! command`" anywhere in a line, in a bullet or a sentence. A command none of offerKinds matches is kept as a
+// plain "command": the deck never runs it, only copies it into its chat. Each command is listed once.
 func OffersIn(text string) []Offer {
 	var out []Offer
-	for _, raw := range strings.Split(text, "\n") {
-		l := strings.Trim(strings.TrimSpace(raw), "`")
-		if !strings.HasPrefix(l, "! ") {
+	seen := map[string]bool{}
+	add := func(cmd string) {
+		cmd = strings.TrimSpace(cmd)
+		key := strings.Join(strings.Fields(cmd), " ")
+		if !isCommand(cmd) || seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, offerOf(cmd))
+	}
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		l := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(l, "! ") {
+			// A whole line: a command split with backslashes goes on to the next lines.
+			cmd := l[2:]
+			for strings.HasSuffix(cmd, `\`) && i+1 < len(lines) {
+				i++
+				cmd = strings.TrimSpace(strings.TrimSuffix(cmd, `\`)) + " " + strings.TrimSpace(lines[i])
+			}
+			add(cmd)
 			continue
 		}
-		cmd := strings.TrimSpace(l[2:])
-		for _, k := range offerKinds {
-			if m := k.rx.FindStringSubmatch(cmd); m != nil {
-				o := Offer{Kind: k.kind, Verb: k.verb, Cmd: cmd}
-				if len(m) > 1 {
-					o.Ref = m[1]
-				}
-				if len(m) > 2 {
-					o.Repo = m[2]
-				}
-				if len(m) > 3 {
-					o.Extra = m[3]
-				}
-				out = append(out, o)
+		for _, span := range codeSpans(l) {
+			if strings.HasPrefix(span, "! ") {
+				add(span[2:])
+			}
+		}
+	}
+	return out
+}
+
+// isCommand says whether the words after "! " start like a command (a program, a path, a variable or a subshell),
+// not a warning in bold or a bare "!".
+func isCommand(cmd string) bool {
+	if cmd == "" {
+		return false
+	}
+	c := cmd[0]
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || strings.IndexByte("~/.(", c) >= 0
+}
+
+// offerOf names a command by the first of offerKinds it matches, or as a plain command.
+func offerOf(cmd string) Offer {
+	for _, k := range offerKinds {
+		if m := k.rx.FindStringSubmatch(cmd); m != nil {
+			o := Offer{Kind: k.kind, Verb: k.verb, Cmd: cmd}
+			if len(m) > 1 {
+				o.Ref = m[1]
+			}
+			if len(m) > 2 {
+				o.Repo = m[2]
+			}
+			if len(m) > 3 {
+				o.Extra = m[3]
+			}
+			return o
+		}
+	}
+	return Offer{Kind: "command", Verb: "RUN", Cmd: cmd}
+}
+
+// codeSpans gives the text inside each code span of a line, by Markdown's rule: a run of backticks opens a span that
+// the next run of the same length closes; a run with no match is plain text.
+func codeSpans(line string) []string {
+	var out []string
+	run := func(i int) int { // the end of the run of backticks that starts at i
+		j := i
+		for j < len(line) && line[j] == '`' {
+			j++
+		}
+		return j
+	}
+	for i := 0; i < len(line); {
+		if line[i] != '`' {
+			i++
+			continue
+		}
+		open := run(i)
+		n, closed := open-i, false
+		for k := open; k < len(line); {
+			if line[k] != '`' {
+				k++
+				continue
+			}
+			end := run(k)
+			if end-k == n {
+				out = append(out, strings.TrimSpace(line[open:k]))
+				i, closed = end, true
 				break
 			}
+			k = end
+		}
+		if !closed {
+			i = open
 		}
 	}
 	return out
@@ -696,6 +1054,17 @@ func oldestPR(m map[string]PRRef) {
 }
 
 func oldestLink(m map[string]Link) {
+	var k string
+	var t time.Time
+	for kk, v := range m {
+		if k == "" || v.At.Before(t) {
+			k, t = kk, v.At
+		}
+	}
+	delete(m, k)
+}
+
+func oldestThread(m map[string]Thread) {
 	var k string
 	var t time.Time
 	for kk, v := range m {

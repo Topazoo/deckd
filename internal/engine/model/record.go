@@ -31,6 +31,18 @@ type record struct {
 		Kind string `json:"kind"`
 	} `json:"origin"`
 	Message *message `json:"message"`
+	// ToolUseResult is Claude Code's own note on a tool call's result: a background shell's task id, an async agent's.
+	ToolUseResult json.RawMessage `json:"toolUseResult"`
+	Attachment    *attachment     `json:"attachment"`
+}
+
+// attachment is what Claude Code adds into a running turn: a background task's state, or a queued prompt such as a
+// task report.
+type attachment struct {
+	Type   string          `json:"type"`
+	TaskID string          `json:"taskId"`
+	Status string          `json:"status"`
+	Prompt json.RawMessage `json:"prompt"` // a string or a list of blocks
 }
 
 type message struct {

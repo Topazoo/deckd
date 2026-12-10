@@ -116,8 +116,24 @@ func ignorable(r rune) bool {
 	return false
 }
 
-// resolve maps a glyph run to glyphs: Avenir first, then Hiragino Sans; anything else is left out, noted for Missing
-// and, when miss is not nil, added to it.
+// fallbackGlyph is the first fallback face (fallbackFiles) with a glyph for r.
+func fallbackGlyph(r rune, weight int) (*fontFace, font.GID, bool) {
+	for i := 0; ; i++ {
+		fb, more := fallbackFor(weight, i)
+		if !more {
+			return nil, 0, false
+		}
+		if fb == nil {
+			continue
+		}
+		if gid, ok := fb.glyph(r); ok {
+			return fb, gid, true
+		}
+	}
+}
+
+// resolve maps a glyph run to glyphs: Avenir first, then the fallbacks in turn; anything else is left out, noted for
+// Missing and, when miss is not nil, added to it.
 func resolve(text []rune, weight int, miss *[]rune) []placed {
 	f := faceFor(weight)
 	if f == nil {
@@ -135,11 +151,9 @@ func resolve(text []rune, weight int, miss *[]rune) []placed {
 		if ignorable(r) {
 			continue
 		}
-		if fb := fallbackFor(weight); fb != nil {
-			if gid, ok := fb.glyph(r); ok {
-				out = append(out, placed{fb, gid})
-				continue
-			}
+		if fb, gid, ok := fallbackGlyph(r, weight); ok {
+			out = append(out, placed{fb, gid})
+			continue
 		}
 		noteMissing(r)
 		if miss != nil {

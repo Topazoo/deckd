@@ -40,7 +40,18 @@ func snapOf(ss ...live.SessionSnap) live.Snapshot {
 	return live.Snapshot{At: t0, Sources: fresh(), Sessions: ss, PRs: map[string]github.PR{}, SSO: t0.Add(8 * time.Hour)}
 }
 
+// testCfg is the settings as given, with every tool turned on unless they name their own: most tests check the full
+// home. bareCfg is a deck with no tools.
 func testCfg(t *testing.T, c config.Config) *config.Config {
+	t.Helper()
+	if c.Tools == nil {
+		c.Tools = config.KnownTools
+	}
+	return bareCfg(t, c)
+}
+
+// bareCfg is the settings exactly as given: a tool is on only if they turn it on.
+func bareCfg(t *testing.T, c config.Config) *config.Config {
 	t.Helper()
 	b, _ := json.Marshal(c)
 	p := filepath.Join(t.TempDir(), "config.json")
@@ -62,7 +73,7 @@ func pr(key string, mut ...func(*github.PR)) github.PR {
 	repo, n, _ := strings.Cut(key, "#")
 	num := 42
 	fmt.Sscan(n, &num)
-	p := github.PR{Key: key, Repo: repo, Number: num, Title: "feat(api): add the ledger export", State: "OPEN", Author: gates.Me,
+	p := github.PR{Key: key, Repo: repo, Number: num, Title: "feat(api): add the ledger export", State: "OPEN", Author: gates.Login(),
 		Mergeable: "MERGEABLE", Checks: "pass", Review: "APPROVED", Bot: "approved", MergeState: "CLEAN", HeadOid: strings.Repeat("c", 40),
 		ReadAt: t0, URL: "https://github.com/" + repo + "/pull/" + n}
 	for _, f := range mut {
@@ -515,7 +526,13 @@ func TestLayoutHoldsUpOnRandomSnapshots(t *testing.T) {
 		Folders: []config.Folder{{Name: "All repos", Dir: "/tmp"}}, Apps: []string{"1Password", "Granola"},
 		Launchers: []config.Launcher{{Name: "Support ticket", Match: `https://cases\.example\.com/c/\d+`, Dir: "/tmp", Prompt: "/investigate {link}"}}})
 	m := NewMemory()
-	for i := 0; i < 2000; i++ {
+	frames := 2000
+	if raceDetector {
+		// Layout runs on one goroutine, so the race detector finds nothing here, and it made this test pass Go's
+		// 10-minute limit on CI's Mac. CI runs all 2000 frames in a step without it.
+		frames = 200
+	}
+	for i := 0; i < frames; i++ {
 		var ss []live.SessionSnap
 		for j := 0; j < r.Intn(14); j++ {
 			lane := lanes[r.Intn(len(lanes))]
@@ -836,6 +853,9 @@ func TestAWaitingChatKeyHoldsToSetItAside(t *testing.T) {
 		case "chat:aa01":
 			if k.Hold == nil || k.Hold.Kind != "later" || k.Hold.Session != "aa01" || k.HoldMs != int(DoHold.Milliseconds()) {
 				t.Fatalf("waiting chat: hold %+v %d", k.Hold, k.HoldMs)
+			}
+			if k.Face.HoldWord != "SET ASIDE" { // its face does not say what the hold does: the hold face must
+				t.Fatalf("waiting chat: hold word %q, want SET ASIDE", k.Face.HoldWord)
 			}
 		case "chat:aa02":
 			if k.Hold != nil {

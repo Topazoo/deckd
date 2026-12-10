@@ -79,7 +79,7 @@ func (s *slowSource) count() (held, calls int) {
 func TestTheAWSCheckDoesNotHoldUpTheCall(t *testing.T) {
 	src := &slowSource{hold: "sts get-caller-identity", release: make(chan struct{})}
 	var kicks atomic.Int32
-	p := New(&config.Config{Browser: "Dia"}, src.run, nil, func() { kicks.Add(1) })
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, src.run, nil, func() { kicks.Add(1) })
 	p.awsCLI = func() string { return "/opt/aws" }
 	p.awsRoles = func() []string { return []string{"dev", "prod"} }
 	var clock atomic.Int64
@@ -117,7 +117,7 @@ func TestTheAWSCheckDoesNotHoldUpTheCall(t *testing.T) {
 // twice (22 role checks for 11 roles), because a read that had never finished looked the same as one asked for.
 func TestATickDuringASlowReadDoesNotRunItTwice(t *testing.T) {
 	src := &slowSource{hold: "sts get-caller-identity", release: make(chan struct{})}
-	p := New(&config.Config{Browser: "Dia"}, src.run, nil, nil).Only("aws")
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, src.run, nil, nil).Only("aws")
 	p.awsCLI = func() string { return "/opt/aws" }
 	p.awsRoles = func() []string { return []string{"dev", "prod"} }
 	var clock atomic.Int64
@@ -150,7 +150,7 @@ func TestASignInReadsTheRolesAgain(t *testing.T) {
 		}
 		return []byte("111111111111"), nil
 	}
-	p := New(&config.Config{Browser: "Dia"}, run, nil, nil).Only("aws")
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, run, nil, nil).Only("aws")
 	p.awsCLI = func() string { return "/opt/aws" }
 	p.awsRoles = func() []string { return []string{"dev", "prod"} }
 	var until atomic.Int64
@@ -195,7 +195,7 @@ func TestASignInReadsTheRolesAgain(t *testing.T) {
 // The browser's tab read can wait on macOS's "control Dia?" question for its whole 8 seconds; the call is read on.
 func TestASlowBrowserDoesNotHoldUpTheCall(t *testing.T) {
 	src := &slowSource{hold: "osascript", release: make(chan struct{})}
-	p := New(&config.Config{Browser: "Dia"}, src.run, nil, nil).Only("browser", "call")
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, src.run, nil, nil).Only("browser", "call")
 	var clock atomic.Int64
 	clock.Store(t0.UnixNano())
 	p.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
@@ -226,5 +226,59 @@ func TestOnlyRunsTheNamedReads(t *testing.T) {
 	}
 	if s := p.State().Slack; !s.Running || s.Mentions() != 3 {
 		t.Fatalf("the read it kept: %+v", s)
+	}
+}
+
+// A role read that gets no answer (CAN'T CHECK: often no network yet just after the Mac wakes, when the deck reads the
+// roles again) is asked again 1, 2, 4 and 8 minutes later, not after 10: one read before the Wi-Fi came back showed
+// CAN'T CHECK for 10 minutes. Once the roles answer, they are read every 10 minutes again.
+func TestARoleThatCouldNotAnswerIsAskedAgainSoon(t *testing.T) {
+	var online atomic.Bool
+	var reads atomic.Int32
+	run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		reads.Add(1)
+		if !online.Load() {
+			return []byte(`Could not connect to the endpoint URL: "https://sts.us-east-1.amazonaws.com/"`), errors.New("exit status 255")
+		}
+		return []byte("111111111111"), nil
+	}
+	p := New(&config.Config{Browser: "Dia", Tools: config.KnownTools}, run, nil, nil).Only("aws")
+	p.awsCLI = func() string { return "/opt/aws" }
+	p.awsRoles = func() []string { return []string{"dev"} }
+	var clock atomic.Int64
+	clock.Store(t0.UnixNano())
+	p.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// readsBy polls every 30 seconds up to and including minute m and returns how many role reads ran in all.
+	readsBy := func(m int) int32 {
+		for !time.Unix(0, clock.Load()).After(t0.Add(time.Duration(m) * time.Minute)) {
+			p.Poll(ctx)
+			idle(t, p, "aws")
+			clock.Add(int64(30 * time.Second))
+		}
+		return reads.Load()
+	}
+	if n := readsBy(15); n != 5 { // minutes 0, 1, 3, 7 and 15
+		t.Fatalf("%d reads in 15 minutes offline, want 5", n)
+	}
+	if r := p.State().AWS.Roles; len(r) != 1 || r[0].Err != "CAN'T CHECK" {
+		t.Fatalf("offline: %+v", r)
+	}
+	online.Store(true)
+	if n := readsBy(24); n != 5 { // 10 minutes after the fifth miss
+		t.Fatalf("%d reads by minute 24, want 5", n)
+	}
+	if n := readsBy(25); n != 6 {
+		t.Fatalf("%d reads by minute 25, want 6", n)
+	}
+	if r := p.State().AWS.Roles; len(r) != 1 || !r[0].OK {
+		t.Fatalf("online: %+v", r)
+	}
+	if n := readsBy(34); n != 6 { // answered: every 10 minutes again
+		t.Fatalf("%d reads by minute 34, want 6", n)
+	}
+	if n := readsBy(35); n != 7 {
+		t.Fatalf("%d reads by minute 35, want 7", n)
 	}
 }

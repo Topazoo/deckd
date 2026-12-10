@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/topazoo/deckd/internal/config"
@@ -30,6 +31,8 @@ func prStatus(p github.PR) (word string, lane face.Lane, rank int) {
 		return "CHECKS FAIL", face.Stall, 1
 	case unapplied(p) != "":
 		return unapplied(p), face.Quiet, 2
+	case p.Ready && p.Checks == "none":
+		return "READY, NO CI", face.Decide, 0
 	case p.Ready:
 		return "READY", face.Decide, 0
 	case p.Review == "CHANGES_REQUESTED":
@@ -38,8 +41,8 @@ func prStatus(p github.PR) (word string, lane face.Lane, rank int) {
 		return "BEHIND MAIN", face.Quiet, 3
 	case p.Checks == "pending":
 		return "CHECKS RUNNING", face.Work, 4
-	case p.Checks == "none":
-		return "NO CHECKS RAN", face.Quiet, 5
+	case p.Checks == "none" && !gates.NoCI(&p, p.ReadAt):
+		return "NO CHECKS YET", face.Quiet, 5
 	case p.Review == "REVIEW_REQUIRED":
 		return "AWAITING REVIEW", face.Quiet, 6
 	}
@@ -56,8 +59,9 @@ func unapplied(p github.PR) string {
 
 // plainWords are the gate check's refusals in plain words, as keys and passing words show them.
 var plainWords = map[string]string{
-	"MERGED": "ALREADY MERGED", "CLOSED": "PR IS CLOSED", "NOT YOURS": "NOT YOUR PR", "NEW PUSH": "NEW COMMITS",
-	"DRAFT": "STILL A DRAFT", "CONFLICT": "HAS CONFLICTS", "CI FAILS": "CHECKS FAIL", "NO CHECKS": "NO CHECKS RAN",
+	"MERGED": "ALREADY MERGED", "CLOSED": "PR IS CLOSED", "NOT YOURS": "NOT YOUR PR", "NO LOGIN": "NO GITHUB LOGIN",
+	"NEW PUSH": "NEW COMMITS",
+	"DRAFT":    "STILL A DRAFT", "CONFLICT": "HAS CONFLICTS", "CI FAILS": "CHECKS FAIL", "NO CHECKS": "NO CHECKS YET",
 	"CI RUNNING": "CHECKS RUNNING", "BOT: FIX": "BOT WANTS CHANGES", "BOT: READ": "BOT LEFT COMMENTS",
 	"BOT: OLD": "BOT NOT RE-RUN", "BEHIND": "BEHIND MAIN", "CHECKING": "GITHUB CHECKING", "STALE": "READING GITHUB",
 	"NO PR DATA": "PR NOT READ YET", "NO PLAN": "NO PLAN YET", "PLAN FAILED": "PLAN FAILED", "PLANNING": "STILL PLANNING",
@@ -80,6 +84,8 @@ func reason(refusal string, p github.PR) string {
 		return ""
 	case refusal == "UNAPPROVED" && p.Review == "CHANGES_REQUESTED":
 		return "CHANGES ASKED"
+	case strings.HasPrefix(refusal, "LOCKED BY "): // Atlantis's, already in words: LOCKED BY #1157
+		return refusal
 	}
 	if w, ok := plainWords[refusal]; ok {
 		return w
@@ -350,6 +356,18 @@ func branchKey(p github.PR) Key {
 	return flatKey("git-branch", "BRANCH", "UP TO DATE", face.OK, id)
 }
 
+// mergeState is the merge key's last line: how it merges, and NO CI when no checks ran, said on the key that merges.
+func mergeState(g gates.Gate, p github.PR) string {
+	m := strings.ToUpper(g.Method)
+	switch {
+	case !gates.NoCI(&p, p.ReadAt):
+		return m
+	case m == "":
+		return "NO CI"
+	}
+	return m + ", NO CI"
+}
+
 // mergeKey is the PR page's one key that changes something: HOLD TO MERGE while every check passes, or why not yet.
 func mergeKey(in Input, p github.PR) Key {
 	id := "pr:merge:" + p.Key
@@ -367,7 +385,7 @@ func mergeKey(in Input, p github.PR) Key {
 		return Key{Face: face.Key{Kind: face.Flat, Name: "CAN'T MERGE YET", Lines: nil, State: reason(r, p), Lane: face.Quiet, Icon: "git-merge"}, Ident: id}
 	}
 	return Key{
-		Face: face.Key{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD 1 SECOND", "TO MERGE"}, State: strings.ToUpper(g.Method),
+		Face: face.Key{Kind: face.Tile, Icon: "git-merge", Lines: []string{"HOLD 1 SECOND", "TO MERGE"}, State: mergeState(g, p),
 			Lane: face.Decide, Subject: prName(p)},
 		Tap:    &Action{Kind: "say", Lines: []string{"HOLD FOR", "1 SECOND", "TO MERGE"}},
 		Hold:   &Action{Kind: "gate", Gate: &g, Heads: map[string]string{p.Key: p.HeadOid}, Label: "merge " + p.Key},
@@ -385,7 +403,7 @@ func plansPage(in Input) [N]Key {
 		state, lane := "READY", face.Decide
 		if c.Refusal != "" {
 			state, lane = reason(c.Refusal, prOf(pl.g)), face.Quiet
-			if c.Refusal == "PLAN FAILED" {
+			if c.Refusal == "PLAN FAILED" || strings.HasPrefix(c.Refusal, "LOCKED BY") {
 				lane = face.Stall
 			}
 		}
@@ -445,6 +463,8 @@ func planKey(p github.PR, g gates.Gate) Key {
 		f = face.Key{Kind: face.Flat, Icon: "stack", Name: "PLAN", State: "NOT READ YET", Lane: face.Quiet}
 	case !ok:
 		f = face.Key{Kind: face.Flat, Icon: "stack", Name: "PLAN", State: "NO PLAN YET", Lane: face.Quiet}
+	case ap.Plan == "failed" && p.Atlantis.LockWord() != "":
+		f = face.Key{Kind: face.Flat, Icon: "lock-key", Name: "PLAN", State: p.Atlantis.LockWord(), Lane: face.Stall}
 	case ap.Plan == "failed":
 		f = face.Key{Kind: face.Flat, Icon: "x-circle", Name: "PLAN", State: "FAILED", Lane: face.Stall}
 	case ap.Plan == "planning":
@@ -468,7 +488,27 @@ func planKey(p github.PR, g gates.Gate) Key {
 		}
 		k.Tap = &Action{Kind: "url", URL: p.Atlantis.PlanURL, Label: "the plan for " + prName(p)}
 	}
+	if u := lockerURL(p); u != "" { // the PR holding the lock, where it can be applied or let go
+		k.Face.Kind, k.Face.Mark = face.Tile, face.MarkOut
+		k.Tap = &Action{Kind: "url", URL: u, Label: "the PR holding the lock"}
+	}
 	return k
+}
+
+// lockerURL is the page of the one PR whose lock stopped p's plan; "" when none did, or several.
+func lockerURL(p github.PR) string {
+	if p.Atlantis == nil || len(p.Atlantis.LockedBy) != 1 {
+		return ""
+	}
+	i := strings.LastIndex(p.URL, "/pull/")
+	if i < 0 {
+		return ""
+	}
+	u := p.URL[:i] + "/pull/" + strconv.Itoa(p.Atlantis.LockedBy[0])
+	if !config.WebURL(u) {
+		return ""
+	}
+	return u
 }
 
 // planProjectOf is the project of the PR's Atlantis plan that the apply names.
@@ -525,10 +565,10 @@ func commandsPage(in Input) [N]Key {
 	}
 	items := make([]Key, 0, len(cs))
 	for _, c := range cs {
-		verb := map[string]string{"approve": "APPROVE", "deploy": "RUN", "release": "RELEASE", "script": "RUN"}[c.g.Offer.Kind]
+		verb := firstNonEmpty(c.g.Offer.Verb, "RUN") // MERGE, APPLY, APPROVE, RUN, RELEASE, SIGN IN
 		f := face.Key{Kind: face.Tile, Icon: "copy", Name: verb + " " + strings.ToUpper(commandObject(c.g)), State: strings.ToUpper(names[c.s.ID]), Lane: face.Decide, Mark: face.MarkOut}
-		if !render.Fits(f.State, 19) {
-			f.State = "FROM A CHAT"
+		if !render.Fits(f.State, 19) { // its first words, so three chats' commands still say whose they are
+			f.State = firstNonEmpty(leadingWords(f.State, 19), "FROM A CHAT")
 		}
 		k := Key{Face: f, Ident: "cmd:" + c.s.ID + ":" + c.g.Gate.Cmd}
 		if c.s.Tty != "" {
@@ -545,12 +585,20 @@ func commandsPage(in Input) [N]Key {
 	return listPage(in, "COMMANDS", "TAP: COPY, GO TO CHAT", items, nil)
 }
 
-// commandObject is what a command acts on, in a word or two: the PR it approves, the workflow it runs, the release
-// it creates, the script it runs.
+// commandObject is what a command acts on, in a word or two: the PR it merges or approves, the plan it applies, the
+// workflow it runs, the release it creates, the script it runs, or for any other command its first words.
 func commandObject(g live.GateSnap) string {
 	o := g.Offer
 	ref := strings.TrimSpace(o.Ref)
 	switch {
+	case o.Kind == "merge" && ref != "": // named as on MY PRS: "PHP SDK #10"
+		return strings.TrimSpace(ShortRepo(firstNonEmpty(g.Gate.Repo, o.Repo)) + " #" + ref)
+	case o.Kind == "apply":
+		return firstNonEmpty(planWhere(g.Gate), "PLAN")
+	case o.Kind == "sso": // the profile names an account and a role, too long for a key; the chat has the rest
+		return "AWS"
+	case o.Kind == "command":
+		return commandWords(g.Gate.Cmd)
 	case o.Kind == "approve" && ref != "": // only gh pr review reads as an approval: say it is a PR ("#77 of what?")
 		return strings.TrimSpace(ShortRepo(o.Repo) + " PR #" + ref)
 	case ref != "":
@@ -565,6 +613,114 @@ func commandObject(g live.GateSnap) string {
 		return f[0] + " " + f[1]
 	}
 	return firstNonEmpty(g.Gate.Cmd, "command")
+}
+
+// leadingWords is as many of s's first words as fit one line at px, or "" when not even the first does.
+func leadingWords(s string, px float64) string {
+	words := strings.Fields(s)
+	for n := len(words); n > 0; n-- {
+		if t := strings.Join(words[:n], " "); render.Fits(t, px) {
+			return t
+		}
+	}
+	return ""
+}
+
+// runsAFile are the programs whose first argument is the thing they run: a key names the script, not "BASH".
+var runsAFile = map[string]bool{"bash": true, "sh": true, "zsh": true, "fish": true, "python": true, "python3": true,
+	"node": true, "ruby": true, "perl": true, "deno": true, "bun": true, "tsx": true}
+
+// shellWords start a shell construct, not a program: a loop or a test has no name short enough for a key.
+var shellWords = map[string]bool{"for": true, "while": true, "until": true, "if": true, "case": true, "{": true, "[": true, "[[": true}
+
+// commandWords names a command a chat left, in a few words for its key: the script a shell or language runs
+// ("PUBLISH PR GUIDES"), the file that open opens ("OPEN GALLERY"), or the program and its first plain words, up to
+// 16 letters ("NPM LOGIN", "GH RUN RERUN"). COMMAND when nothing short says it (a shell loop). The key's tap copies
+// the whole command, so the name only has to tell one command from another.
+func commandWords(cmd string) string {
+	f := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(cmd), "("), ")"))
+	if len(f) >= 3 && f[0] == "cd" && (f[2] == "&&" || f[2] == ";") { // cd somewhere && the command
+		f = f[3:]
+	}
+	for len(f) > 0 && isAssignment(f[0]) { // NAME=value before the program
+		f = f[1:]
+	}
+	if len(f) == 0 || shellWords[f[0]] {
+		return "COMMAND"
+	}
+	prog := f[0]
+	if isFileArg(prog) {
+		return fileWords(prog)
+	}
+	name := lastSeg(prog)
+	if runsAFile[name] || name == "open" {
+		for _, a := range f[1:] {
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			if isFileArg(a) {
+				if name == "open" {
+					return "OPEN " + fileWords(a)
+				}
+				return fileWords(a)
+			}
+			break
+		}
+	}
+	out := strings.ToUpper(name)
+	for i, a := range f[1:] {
+		w := strings.ToUpper(strings.ReplaceAll(a, "-", " "))
+		if i == 2 || !plainWord(a) || len(out)+1+len(w) > 16 {
+			break
+		}
+		out += " " + w
+	}
+	return out
+}
+
+// isAssignment says whether a word sets a variable for the command: NAME=value.
+func isAssignment(w string) bool {
+	name, _, ok := strings.Cut(w, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for i, c := range name {
+		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || i > 0 && c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// isFileArg says whether a word names a file: a path, or a name with an extension (deploy.sh).
+func isFileArg(w string) bool {
+	if strings.ContainsRune(w, '/') || strings.HasPrefix(w, "~") || strings.HasPrefix(w, ".") {
+		return true
+	}
+	_, ext, ok := strings.Cut(w, ".")
+	return ok && ext != "" && plainWord(ext)
+}
+
+// fileWords is a file's name as words, without its folder or extension: "publish_pr_guides.sh" is PUBLISH PR GUIDES.
+func fileWords(p string) string {
+	b := lastSeg(p)
+	if i := strings.LastIndex(b, "."); i > 0 {
+		b = b[:i]
+	}
+	return strings.ToUpper(strings.Join(strings.Fields(strings.NewReplacer("-", " ", "_", " ", ".", " ").Replace(b)), " "))
+}
+
+// plainWord says whether a word is a plain subcommand: lower-case letters, digits and hyphens, starting with a letter.
+func plainWord(w string) bool {
+	if w == "" || w[0] < 'a' || w[0] > 'z' {
+		return false
+	}
+	for _, c := range w {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // NotDone words a hold whose merge or apply did not go ahead: NOT MERGED or NOT APPLIED, with the reason to go under

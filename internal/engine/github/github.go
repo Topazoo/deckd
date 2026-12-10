@@ -7,24 +7,37 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Bot is the review bot's login, from the config; empty means no bot verdict is read or required.
 var Bot = ""
 
-// MaxPerCall bounds one GraphQL call.
-const MaxPerCall = 60
+// AtlantisUser is the login Atlantis comments as when it runs with a user token rather than as a GitHub App (set
+// from the settings); empty: only a GitHub App whose login names Atlantis is read as Atlantis (isAtlantis).
+var AtlantisUser = ""
+
+// AtlantisOn is whether the deck reads Atlantis's comments: its plan links and the locks that stopped a plan (the
+// atlantis tool, config.ToolOn). Atlantis's statuses are read either way, so a plan that would change something keeps
+// its PR from merging before the apply. Not every developer uses Atlantis (note 63).
+var AtlantisOn = false
+
+// PerCall is the most PRs one GraphQL query asks for. GitHub ends a request that runs past 10 s: 53 or 60 real PRs in
+// one query got HTTP 502 in 5 of 11 tries, while the same PRs 15 at a time answered 8 of 8 (audit 2026-12-08).
+const PerCall = 15
 
 // PR is one pull request as the deck uses it.
 type PR struct {
@@ -48,9 +61,12 @@ type PR struct {
 	MergedAt       time.Time `json:"mergedAt"`
 	PushedAt       time.Time `json:"pushedAt"`
 	HeadOid        string    `json:"headOid"`
-	Atlantis       *Atlantis `json:"atlantis,omitempty"` // what Atlantis says about the head commit; nil when it said nothing
-	Base           string    `json:"base"`
-	ReadAt         time.Time `json:"readAt"`
+	// HeadSince is when this process first read HeadOid: GitHub keeps no push time, and a commit's date is when it was
+	// made. Zero when unknown.
+	HeadSince time.Time `json:"headSince"`
+	Atlantis  *Atlantis `json:"atlantis,omitempty"` // what Atlantis says about the head commit; nil when it said nothing
+	Base      string    `json:"base"`
+	ReadAt    time.Time `json:"readAt"`
 }
 
 // GH is the gh binary. The Stream Deck app starts plugins with a short PATH, so it is found by absolute path.
@@ -71,9 +87,23 @@ func Env() []string {
 const frag = `fragment P on PullRequest { number title url state isDraft mergeable mergeStateStatus reviewDecision
   author { login } headRefOid baseRefName updatedAt mergedAt
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state contexts(first: 50) { nodes {
-    ... on CheckRun { name conclusion status } ... on StatusContext { context state description } } } } } } }
-  reviews(last: 20) { nodes { author { login } state submittedAt } }
-  comments(last: 20) { nodes { author { login } createdAt body url } } }`
+    ... on CheckRun { name conclusion status startedAt } ... on StatusContext { context state description } } } } } } }
+  recent: commits(last: 10) { nodes { commit { committedDate messageHeadline parents { totalCount }
+    signature { isValid signer { login } } } } }
+  reviews(last: 20) { nodes { author { login } state submittedAt } }%s }`
+
+// comments is the part of frag that asks for comments, with their bodies: most of an answer's bytes (1.4 to 1.8 MB of
+// a 60-PR one, audit 2026-12-08), read only for the Review Bot's verdict and Atlantis's plans.
+const comments = `
+  comments(last: 20) { nodes { author { login __typename } createdAt body url } }`
+
+// fragment is frag with comments only when something reads them.
+func fragment() string {
+	if Bot != "" || AtlantisOn {
+		return fmt.Sprintf(frag, comments)
+	}
+	return fmt.Sprintf(frag, "")
+}
 
 var safeName = regexp.MustCompile(`^[\w.-]+$`)
 
@@ -94,13 +124,14 @@ func SplitKey(k string) (owner, name string, n int, ok bool) {
 	return owner, name, n, true
 }
 
-// Query builds the GraphQL query for keys (deduplicated, at most MaxPerCall) and returns the keys it covers in order.
+// Query builds the GraphQL query for keys (deduplicated, the first PerCall of them) and returns the keys it covers in
+// order.
 func Query(keys []string) (string, []string) {
 	seen := map[string]bool{}
 	var uniq []string
 	var parts []string
 	for _, k := range keys {
-		if seen[k] || len(uniq) >= MaxPerCall {
+		if seen[k] || len(uniq) >= PerCall {
 			continue
 		}
 		owner, name, n, ok := SplitKey(k)
@@ -114,7 +145,27 @@ func Query(keys []string) (string, []string) {
 	if len(uniq) == 0 {
 		return "", nil
 	}
-	return "query { " + strings.Join(parts, "\n") + " }\n" + frag, uniq
+	return "query { " + strings.Join(parts, "\n") + " }\n" + fragment(), uniq
+}
+
+// batches splits keys into the queries Fetch sends: valid keys, each once, PerCall to a query.
+func batches(keys []string) [][]string {
+	seen := map[string]bool{}
+	var out [][]string
+	var cur []string
+	for _, k := range keys {
+		if _, _, _, ok := SplitKey(k); !ok || seen[k] {
+			continue
+		}
+		seen[k] = true
+		if cur = append(cur, k); len(cur) == PerCall {
+			out, cur = append(out, cur), nil
+		}
+	}
+	if len(cur) > 0 {
+		out = append(out, cur)
+	}
+	return out
 }
 
 // Runner runs a command and returns its standard output; tests replace it.
@@ -137,8 +188,31 @@ func Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// Fetch reads the PRs named by keys. PRs GitHub does not return (deleted, no access) are absent from the map.
+// Fetch reads the PRs named by keys, PerCall to a query, one query after another. PRs GitHub does not return
+// (deleted, no access) are absent from the map. A query that fails loses only its own PRs: the others come back with
+// an error that says how many queries failed.
 func Fetch(ctx context.Context, run Runner, keys []string, now time.Time) (map[string]PR, error) {
+	res := map[string]PR{}
+	all := batches(keys)
+	failed := 0
+	var first error
+	for _, b := range all {
+		prs, err := fetch(ctx, run, b, now)
+		if err != nil {
+			failed++
+			first = cmp.Or(first, err)
+			continue
+		}
+		maps.Copy(res, prs)
+	}
+	if failed > 0 {
+		return res, fmt.Errorf("%d of %d GitHub reads failed: %w", failed, len(all), first)
+	}
+	return res, nil
+}
+
+// fetch reads one batch of at most PerCall PRs.
+func fetch(ctx context.Context, run Runner, keys []string, now time.Time) (map[string]PR, error) {
 	q, uniq := Query(keys)
 	if q == "" {
 		return map[string]PR{}, nil
@@ -162,7 +236,9 @@ func Fetch(ctx context.Context, run Runner, keys []string, now time.Time) (map[s
 	res := map[string]PR{}
 	for i, k := range uniq {
 		if d := resp.Data[fmt.Sprintf("p%d", i)]; d != nil && d.PullRequest != nil {
-			res[k] = Summarize(k, d.PullRequest, now)
+			pr := Summarize(k, d.PullRequest, now)
+			pr.HeadSince = headSince(k, pr.HeadOid, now)
+			res[k] = pr
 		}
 	}
 	if len(res) == 0 && len(resp.Errors) > 0 {
@@ -186,7 +262,13 @@ type rawPR struct {
 	HeadRefOid  string `json:"headRefOid"`
 	BaseRefName string `json:"baseRefName"`
 	MergedAt    string `json:"mergedAt"`
-	Commits     struct {
+	// Recent is the last commits, oldest first: what the bot's verdict is dated against (codeAt).
+	Recent struct {
+		Nodes []struct {
+			Commit recentCommit `json:"commit"`
+		} `json:"nodes"`
+	} `json:"recent"`
+	Commits struct {
 		Nodes []struct {
 			Commit struct {
 				CommittedDate     string `json:"committedDate"`
@@ -196,6 +278,7 @@ type rawPR struct {
 							Name        string `json:"name"`
 							Conclusion  string `json:"conclusion"`
 							Status      string `json:"status"`
+							StartedAt   string `json:"startedAt"`
 							Context     string `json:"context"`
 							State       string `json:"state"`
 							Description string `json:"description"`
@@ -217,7 +300,8 @@ type rawPR struct {
 	Comments struct {
 		Nodes []struct {
 			Author *struct {
-				Login string `json:"login"`
+				Login    string `json:"login"`
+				Typename string `json:"__typename"` // Bot for a GitHub App, which only a repository admin can add
 			} `json:"author"`
 			CreatedAt string `json:"createdAt"`
 			Body      string `json:"body"`
@@ -241,7 +325,77 @@ func failingConclusion(s string) bool {
 	return false
 }
 
+type recentCommit struct {
+	CommittedDate   string `json:"committedDate"`
+	MessageHeadline string `json:"messageHeadline"`
+	Parents         struct {
+		TotalCount int `json:"totalCount"`
+	} `json:"parents"`
+	Signature *struct {
+		IsValid bool `json:"isValid"`
+		Signer  *struct {
+			Login string `json:"login"`
+		} `json:"signer"`
+	} `json:"signature"`
+}
+
+// baseUpdate is a merge GitHub made to bring the branch up to date with its base (the Update branch button): two
+// parents, GitHub's own signature (web-flow), and GitHub's message. It adds no code for the bot to review. A merge
+// made anywhere else may carry hand-made conflict fixes, and a name alone can be typed on any laptop.
+func baseUpdate(c recentCommit, base string) bool {
+	return c.Parents.TotalCount == 2 && c.Signature != nil && c.Signature.IsValid && c.Signature.Signer != nil &&
+		c.Signature.Signer.Login == "web-flow" && strings.HasPrefix(c.MessageHeadline, "Merge branch '"+base+"' into ")
+}
+
+// codeAt is when the branch last got code to review: its newest commit that is not a base update, or the oldest in
+// view when every one is. An approval before only base updates stays fresh: in a repo that requires up-to-date
+// branches it read BOT: OLD after each update, 21 of 48 merges in a week (audit 2026-12-08).
+func codeAt(pr *rawPR, head time.Time) time.Time {
+	at := head
+	for i := len(pr.Recent.Nodes) - 1; i >= 0; i-- {
+		c := pr.Recent.Nodes[i].Commit
+		at = ts(c.CommittedDate)
+		if !baseUpdate(c, pr.BaseRefName) {
+			break
+		}
+	}
+	return at
+}
+
+// isAtlantis reports whether a comment's author is Atlantis itself: a GitHub App whose login names it, or the login
+// set as AtlantisUser. Any account can call itself atlantis-something and comment on a PR; its "Ran Plan" became the
+// plan key's link and its "plans discarded" stopped the apply (audit 2026-12-08, note 11).
+func isAtlantis(login, typename string) bool {
+	if AtlantisUser != "" && strings.EqualFold(login, AtlantisUser) {
+		return true
+	}
+	return typename == "Bot" && strings.Contains(strings.ToLower(login), "atlantis")
+}
+
 // Summarize turns GitHub's answer into the deck's PR.
+// headsSeen is, for each PR this process has read, its head and when it first read it: one entry per PR, a new head
+// replacing the old. The live reads and a hold's own read both go through Fetch, so they agree.
+var headsSeen = struct {
+	sync.Mutex
+	m map[string]headSeen
+}{m: map[string]headSeen{}}
+
+type headSeen struct {
+	oid string
+	at  time.Time
+}
+
+// headSince is when this process first read oid as key's head: now, unless an earlier read saw the same head.
+func headSince(key, oid string, now time.Time) time.Time {
+	headsSeen.Lock()
+	defer headsSeen.Unlock()
+	if h, ok := headsSeen.m[key]; ok && h.oid == oid {
+		return h.at
+	}
+	headsSeen.m[key] = headSeen{oid: oid, at: now}
+	return now
+}
+
 func Summarize(key string, pr *rawPR, now time.Time) PR {
 	out := PR{Key: key, Number: pr.Number, Title: pr.Title, URL: pr.URL, State: pr.State, Draft: pr.IsDraft,
 		Mergeable: pr.Mergeable, MergeState: pr.MergeStateStatus, Review: pr.ReviewDecision, HeadOid: pr.HeadRefOid,
@@ -256,11 +410,28 @@ func Summarize(key string, pr *rawPR, now time.Time) PR {
 		c := pr.Commits.Nodes[0].Commit
 		out.PushedAt = ts(c.CommittedDate)
 		if c.StatusCheckRollup != nil {
+			// Only the newest run of a check counts, as GitHub counts a required check: an older run cancelled by a
+			// newer one read CI FAILS after the newer one passed (14 of 242 merges in a week, audit 2026-12-08).
+			newest := map[string]time.Time{}
 			for _, x := range c.StatusCheckRollup.Contexts.Nodes {
-				nctx++
+				if t := ts(x.StartedAt); x.Name != "" && t.After(newest[x.Name]) {
+					newest[x.Name] = t
+				}
+			}
+			for _, x := range c.StatusCheckRollup.Contexts.Nodes {
 				if x.Context != "" {
 					astat = append(astat, atlantisStatus{Context: x.Context, State: x.State, Description: x.Description})
+					if strings.HasPrefix(x.Context, "atlantis/") {
+						// Atlantis's own statuses are not CI: the Atlantis rules read them (readAtlantis). Counted as CI,
+						// an apply done a project at a time kept the overall status pending, so every later apply and
+						// the merge read CI RUNNING; and a deck without Atlantis must not count them (note 63).
+						continue
+					}
 				}
+				if x.Name != "" && ts(x.StartedAt).Before(newest[x.Name]) {
+					continue
+				}
+				nctx++
 				name := x.Name
 				if name == "" {
 					name = x.Context
@@ -290,7 +461,7 @@ func Summarize(key string, pr *rawPR, now time.Time) PR {
 	}
 	var acom []atlantisComment
 	for _, c := range pr.Comments.Nodes {
-		if c.Author != nil && strings.Contains(strings.ToLower(c.Author.Login), "atlantis") {
+		if AtlantisOn && c.Author != nil && isAtlantis(c.Author.Login, c.Author.Typename) {
 			acom = append(acom, atlantisComment{At: ts(c.CreatedAt), Body: c.Body, URL: c.URL})
 		}
 	}
@@ -335,7 +506,7 @@ func Summarize(key string, pr *rawPR, now time.Time) PR {
 	switch {
 	case len(evs) == 0:
 		out.Bot = "none"
-	case evs[0].at.Before(out.PushedAt):
+	case evs[0].at.Before(codeAt(pr, out.PushedAt)):
 		out.Bot = "stale"
 	case evs[0].verdict == "APPROVE":
 		out.Bot = "approved"

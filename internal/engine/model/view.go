@@ -19,9 +19,6 @@ const (
 // QuietAfter is how long a finished turn counts as waiting before it goes quiet.
 const QuietAfter = 180 * time.Minute
 
-// errorShownFor is how long an API error keeps a session in the stall lane.
-const errorShownFor = 30 * time.Minute
-
 // View is the deck's reading of a session at one moment.
 type View struct {
 	Lane, State string
@@ -32,19 +29,22 @@ type View struct {
 // Busy reports whether a live status from Claude Code's session registry means the session is working.
 func Busy(status string) bool { return status == "busy" || status == "shell" }
 
-// FinalAsks reports whether the last reply asks you something, by the deck's ask rules (package ask) on its last
-// paragraph.
-func (s *Session) FinalAsks() bool { return ask.Ask(ask.Ending(s.LastText)) != nil }
+// FinalAsks reports whether the last reply asks you something, by the deck's ask rules (package ask): its last
+// paragraph, or a direct question in one of the two paragraphs above it (ask.AskAtEnd).
+func (s *Session) FinalAsks() bool { return ask.AskAtEnd(s.LastText) != nil }
 
 // View combines Claude Code's live status (busy, idle, shell, waiting; "" when unknown) with the transcript state.
 //
 // The light policy: a session asks for you (lanes decide, stall and turn) only for an exact wait (a permission
-// prompt, a question, a plan), an offered command, a usage limit, the end of a turn you started, or the end of a turn
-// someone else started (a peer, a task report, a /loop fire, auto-continue) whose last reply asks you something.
-// Any other finished turn shows UPDATED in the quiet lane. A bang or a local slash command you run after a turn
-// ends answers it. A usage limit holds through task reports and /loop fires that run into it again, and ends with
-// Claude's next real output or your prompt; past its reset time it shows RESUME until then. The deck holds the turn
-// lane back for a few seconds after a turn ends (live.Config.TurnDebounce); View does not.
+// prompt, a question, a plan), an offered command, a usage limit, an API error, the end of a turn you started, or the
+// end of a turn someone else started (a peer, a task report, a /loop fire, auto-continue) whose last reply asks you
+// something, or Claude's answer to the report that finishes background work your turn started. A question stays open through later turns you did not start, until your prompt, a bang or a local slash
+// command (Session.Asked). Any other finished turn shows UPDATED in the quiet lane. A bang or a local slash command
+// you run after a turn ends answers it. An API error shows for any turn, API ERROR or LOG IN for an expired sign-in,
+// until Claude's next real output, your prompt or anything you run after it. A usage limit holds through task reports
+// and /loop fires that run into it again, and ends with Claude's next real output or your prompt; past its reset time
+// it shows RESUME until then. The deck holds the turn lane back for a few seconds after a turn ends
+// (live.Config.TurnDebounce); View does not.
 func (s *Session) View(status string, now time.Time) View {
 	busy := Busy(status)
 	v := View{Since: s.EndedAt, Background: busy && s.Turn == nil}
@@ -67,20 +67,27 @@ func (s *Session) View(status string, now time.Time) View {
 		if s.Todo != nil && s.Todo.Total > 0 {
 			v.State = fmt.Sprintf("STEP %d/%d", min(s.Todo.Done+1, s.Todo.Total), s.Todo.Total)
 		}
+	case s.Error != nil && !busy:
+		// Whoever started the turn, and until Claude's next real output or something you do after it: a /loop turn
+		// that could not reach the API sat grey for 12 hours, and a 401 just after a bang showed IDLE (audit
+		// 2026-12-08). It comes before Answered, which a bang before the error would otherwise win.
+		v.Lane, v.State, v.Since = LaneStall, "API ERROR", s.Error.At
+		if s.Error.Kind == "authentication_failed" {
+			v.State = "LOG IN"
+		}
 	case s.Answered():
 		v.Lane, v.State, v.Since = LaneQuiet, "IDLE", s.AnsweredAt
-	case s.Error != nil && now.Sub(s.Error.At) < errorShownFor && !busy:
-		v.Lane, v.State, v.Since = LaneStall, "API ERROR", s.Error.At
-		if s.LastOrigin != Person {
-			v.Lane, v.State = LaneQuiet, "UPDATED"
-		}
 	case len(s.Offers) > 0 && s.EndReason == "done":
 		v.Lane, v.State = LaneDecide, s.Offers[0].Verb
 		if len(s.Offers) > 1 {
 			v.State += fmt.Sprintf(" +%d", len(s.Offers)-1)
 		}
-	case s.EndReason == "done" && (s.LastOrigin == Person || s.FinalAsks()):
+	case s.EndReason == "done" && (s.LastOrigin == Person || s.reports || s.FinalAsks() || s.Asked != nil):
 		end := s.EndedAt
+		if s.Asked != nil && s.LastOrigin != Person && !s.FinalAsks() {
+			// An earlier question still open after a turn you did not start: it has waited since it was asked.
+			end, v.Since = s.AskedAt, s.AskedAt
+		}
 		if end.IsZero() {
 			end = now
 		}

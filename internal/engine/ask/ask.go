@@ -153,6 +153,37 @@ func Ask(text string) *Result {
 	return nil
 }
 
+// AskAtEnd reads what a reply's end asks of you: its last paragraph by the rules (Ending), else a direct question, a
+// paragraph that ends with a question mark, in one of the two paragraphs above it. A question often sits above a
+// closing status or evidence line: 53 of 3,065 real reply endings of two or more paragraphs had one there and none in
+// the last, and the 12 read were all asks of the author (2026-12-08). Ending stays the last paragraph alone, as the
+// JavaScript extractor reads it (TestParityWithTheJavaScriptAsk).
+func AskAtEnd(text string) *Result {
+	if r := Ask(Ending(text)); r != nil {
+		return r
+	}
+	var ps []string
+	for _, b := range paraRx.Split(strings.TrimSpace(text), -1) {
+		if b = strings.TrimSpace(b); b != "" {
+			ps = append(ps, b)
+		}
+	}
+	for i := len(ps) - 2; i >= 0 && i >= len(ps)-3; i-- {
+		if !trailQ.MatchString(ps[i]) {
+			continue
+		}
+		p := ps[i]
+		if r := []rune(p); len(r) > 600 {
+			p = string(r[len(r)-600:])
+		}
+		if r := Ask(p); r != nil {
+			return r
+		}
+		return &Result{Verb: "ANSWER", Obj: "question"}
+	}
+	return nil
+}
+
 // Ending is the end of a long reply: its last paragraph, where Claude puts what it needs (at most 600 characters).
 func Ending(text string) string {
 	var last string

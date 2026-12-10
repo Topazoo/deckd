@@ -5,7 +5,9 @@
 //
 // Only that extension may connect. The server listens on the loopback address only and takes a connection only when
 // its Origin is the extension's: a browser sets the Origin of a connection itself, so no web page can claim to be
-// the extension. Every message is checked against fixed values and dropped if it is anything else. Each browser
+// the extension. A program that is not a browser can send any Origin, so each connection must also prove it holds
+// the pairing key, after deckd has proved it first (pair.go). Every message is checked against fixed values and
+// dropped if it is anything else. Each browser
 // with the extension holds its own connection; the call the deck shows is the one a browser reports as joined.
 // This is one of the three packages allowed to reach the network (cmd/deckd's boundary test).
 package bridge
@@ -24,6 +26,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/pairing"
 )
 
 const (
@@ -38,8 +41,12 @@ const (
 	maxPerSecond = 20               // messages a connection may send in a second; the extension sends a few
 )
 
-// teamsLink is Microsoft Teams on the web, work or personal.
-var teamsLink = regexp.MustCompile(`^https://teams\.(?:microsoft|live)\.com/[^\s]*$`)
+// retryEvery is how often Serve tries a port that is in use again.
+var retryEvery = 2 * time.Second
+
+// teamsLink is Microsoft Teams on the web: work and school accounts at teams.cloud.microsoft (and the older
+// teams.microsoft.com), personal ones at teams.live.com.
+var teamsLink = regexp.MustCompile(`^https://teams\.(?:cloud\.microsoft|microsoft\.com|live\.com)/[^\s]*$`)
 
 // report is what the extension says about the call tab it watches in one browser.
 type report struct {
@@ -64,24 +71,59 @@ type conn struct {
 
 // Bridge is deckd's end of the extension's connections.
 type Bridge struct {
-	origin string
-	now    func() time.Time
-	kick   func()
+	origin   string
+	now      func() time.Time
+	kick     func()
+	pairWait time.Duration
 
-	mu    sync.Mutex
-	conns map[*conn]bool
+	// Key is the pairing key (pairing.ReadKey). Without one, Serve listens for nothing: no extension could pair.
+	Key []byte
+
+	// Log, when set, gets one line when the first browser connects and one when the last goes: deckd doctor reads
+	// them from the deck's log to say whether the extension ever reached the deck.
+	Log func(format string, a ...any)
+
+	mu          sync.Mutex
+	conns       map[*conn]bool
+	open        int       // paired connections not yet closed
+	pairing     int       // connections still pairing
+	refusedAt   time.Time // the last connection that did not pair
+	refusedSaid bool      // the log said so since the last pairing
 }
 
 // New makes a bridge that accepts the extension with the given id; kick runs when the call the deck sees changes.
 func New(extensionID string, kick func()) *Bridge {
-	return &Bridge{origin: "chrome-extension://" + extensionID, now: time.Now, kick: kick, conns: map[*conn]bool{}}
+	return &Bridge{origin: "chrome-extension://" + extensionID, now: time.Now, kick: kick, pairWait: pairWait, conns: map[*conn]bool{}}
 }
 
-// Serve listens on 127.0.0.1:port until ctx ends.
+// Serve listens on 127.0.0.1:port until ctx ends. Without a pairing key it does not listen.
 func (b *Bridge) Serve(ctx context.Context, port int) error {
-	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if err != nil {
-		return err
+	if len(b.Key) != pairing.KeyLen {
+		if b.Log != nil {
+			b.Log("calls bridge: no pairing key (deckd install -yes writes it with the browser extension): Meet and " +
+				"Teams on the web stay off the deck")
+		}
+		return nil
+	}
+	// A port in use (the last run still stopping, or a preview) is tried again until it is free: the bridge gave up
+	// for the whole run, 1 of 18 starts in a day (audit 2026-12-08). The first failure is logged once.
+	var ln net.Listener
+	for tried := false; ; tried = true {
+		var err error
+		if ln, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err == nil {
+			if tried && b.Log != nil {
+				b.Log("calls bridge: listening on port %d", port)
+			}
+			break
+		}
+		if !tried && b.Log != nil {
+			b.Log("calls bridge: %v; trying again every %v", err, retryEvery)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(retryEvery):
+		}
 	}
 	srv := &http.Server{Handler: b, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -100,23 +142,45 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	cn := &conn{send: make(chan []byte, 4)}
 	b.mu.Lock()
-	if len(b.conns) >= maxConns {
+	if len(b.conns) >= maxConns || b.pairing >= maxConns {
 		b.mu.Unlock()
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
-	b.conns[cn] = true
+	b.pairing++
 	b.mu.Unlock()
-	defer b.drop(cn)
-
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{ExtensionIDOf(b.origin)}})
+	if err == nil {
+		defer c.CloseNow()
+		c.SetReadLimit(maxMessage)
+	}
+	paired := err == nil && b.pair(r.Context(), c)
+	b.mu.Lock()
+	b.pairing--
+	b.mu.Unlock()
 	if err != nil {
 		return
 	}
-	defer c.CloseNow()
-	c.SetReadLimit(maxMessage)
+	if !paired {
+		b.refused()
+		_ = c.Close(websocket.StatusPolicyViolation, "not paired")
+		return
+	}
+
+	cn := &conn{send: make(chan []byte, 4)}
+	b.mu.Lock()
+	if len(b.conns) >= maxConns {
+		b.mu.Unlock()
+		_ = c.Close(websocket.StatusTryAgainLater, "busy")
+		return
+	}
+	b.conns[cn] = true
+	b.refusedSaid = false
+	b.mu.Unlock()
+	defer b.drop(cn)
+	b.opened(1)
+	defer b.opened(-1)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	go func() {
@@ -142,6 +206,30 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		b.receive(cn, data)
 	}
+}
+
+// opened counts the open connections. When the first opens or the last closes it logs that and kicks the deck, so a
+// Meet tab's key can say whether the extension is there at all.
+func (b *Bridge) opened(d int) {
+	b.mu.Lock()
+	b.open += d
+	n := b.open
+	b.mu.Unlock()
+	if (d > 0 && n == 1) || (d < 0 && n == 0) {
+		if b.Log != nil {
+			b.Log("calls extension: %s", map[bool]string{true: "connected", false: "disconnected"}[n > 0])
+		}
+		if b.kick != nil {
+			b.kick()
+		}
+	}
+}
+
+// Connected says whether any browser's extension is connected, with or without a call (apps.CallSource).
+func (b *Bridge) Connected() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.open > 0
 }
 
 // ExtensionIDOf is the host part of a chrome-extension:// origin.

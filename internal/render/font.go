@@ -20,13 +20,20 @@ var avenirNames = map[int]string{
 	800: "Avenir Next Condensed Heavy",
 }
 
-// Hiragino Sans draws the characters Avenir lacks (CJK, kana, arrows, Cyrillic in the heavier weights). The JS
-// renderer has no fallback and draws a missing-glyph box instead.
-var fallbackFiles = map[int][2]string{
-	600: {"/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc", "Hiragino Sans W6"},
-	700: {"/System/Library/Fonts/ヒラギノ角ゴシック W7.ttc", "Hiragino Sans W7"},
-	800: {"/System/Library/Fonts/ヒラギノ角ゴシック W8.ttc", "Hiragino Sans W8"},
+// The fallbacks draw, in turn, the characters Avenir and DIN lack: Hiragino Sans (Japanese, arrows, Cyrillic in the
+// heavier weights), Hiragino Sans GB (the simplified Chinese characters Hiragino Sans lacks) and Apple SD Gothic Neo
+// (Korean). Only Hiragino Sans was tried before: "修复登录错误" drew as "修登" and Korean drew nothing (audit
+// 2026-12-08, lifecycle 8). The JS renderer has no fallback and draws a missing-glyph box instead.
+var fallbackFiles = map[int][][2]string{
+	600: {{"/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc", "Hiragino Sans W6"}, {gbFile, "Hiragino Sans GB W6"}, {sdFile, "Apple SD Gothic Neo SemiBold"}},
+	700: {{"/System/Library/Fonts/ヒラギノ角ゴシック W7.ttc", "Hiragino Sans W7"}, {gbFile, "Hiragino Sans GB W6"}, {sdFile, "Apple SD Gothic Neo Bold"}},
+	800: {{"/System/Library/Fonts/ヒラギノ角ゴシック W8.ttc", "Hiragino Sans W8"}, {gbFile, "Hiragino Sans GB W6"}, {sdFile, "Apple SD Gothic Neo ExtraBold"}},
 }
+
+const (
+	gbFile = "/System/Library/Fonts/Hiragino Sans GB.ttc"
+	sdFile = "/System/Library/Fonts/AppleSDGothicNeo.ttc"
+)
 
 // The key styles of 2026-12-08 set words in DIN Condensed Bold and numbers in DIN Alternate Bold, from the system's
 // Supplemental fonts (no font file is bundled). These family codes go where a weight is asked for; Hiragino Sans W7
@@ -84,8 +91,8 @@ var (
 	avenirErr  error
 
 	fallbackMu   sync.Mutex
-	fallback     = map[int]*fontFace{}
-	fallbackDone = map[int]bool{}
+	fallback     = map[[2]int]*fontFace{} // by weight and place in fallbackFiles
+	fallbackDone = map[[2]int]bool{}
 )
 
 // FontError reports why the Avenir faces could not be loaded, or nil. Without them text measures 0 and is not drawn,
@@ -132,20 +139,25 @@ func normWeight(weight int) int {
 	}
 }
 
-// fallbackFor loads Hiragino Sans for a weight the first time a character needs it. It returns nil when the font is
-// not installed.
-func fallbackFor(weight int) *fontFace {
+// fallbackFor loads the i-th fallback face for a weight the first time a character needs it, so a Korean font is
+// opened only for a character the ones before it lack. It returns nil when that font is not installed, and false
+// past the end of the list.
+func fallbackFor(weight, i int) (*fontFace, bool) {
 	w := normWeight(weight)
+	if i >= len(fallbackFiles[w]) {
+		return nil, false
+	}
+	k := [2]int{w, i}
 	fallbackMu.Lock()
 	defer fallbackMu.Unlock()
-	if !fallbackDone[w] {
-		fallbackDone[w] = true
-		spec := fallbackFiles[w]
+	if !fallbackDone[k] {
+		fallbackDone[k] = true
+		spec := fallbackFiles[w][i]
 		if faces, err := loadFaces(spec[0], map[int]string{w: spec[1]}); err == nil {
-			fallback[w] = faces[w]
+			fallback[k] = faces[w]
 		}
 	}
-	return fallback[w]
+	return fallback[k], true
 }
 
 // loadFaces opens a font file (single face or collection) and returns the faces whose full name matches.

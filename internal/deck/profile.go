@@ -84,6 +84,43 @@ func DeviceProfiles(devices []byte, profilesDir, plugin string) ([]DeviceProfile
 	return out, nil
 }
 
+// EveryAppProfiles names the profiles in the app's profiles folder that are linked to every app (AppIdentifier "*").
+// The app switches a device to a profile linked to the app in front, so such a profile can take the device from
+// deckd's (seen 2026-12-08: "Switchboard", from another plugin). A profile whose manifest does not read is skipped.
+func EveryAppProfiles(profilesDir string) ([]string, error) {
+	root, err := os.OpenRoot(profilesDir)
+	if err != nil {
+		return nil, fmt.Errorf("the app's profiles: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("the app's profiles: %w", err)
+	}
+	entries, err := f.ReadDir(-1)
+	_ = f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("the app's profiles: %w", err)
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasSuffix(e.Name(), ".sdProfile") {
+			continue
+		}
+		var m struct{ Name, AppIdentifier string }
+		b, err := root.ReadFile(filepath.Join(e.Name(), "manifest.json"))
+		if err != nil || json.Unmarshal(b, &m) != nil || m.AppIdentifier != "*" {
+			continue
+		}
+		if m.Name == "" {
+			m.Name = strings.TrimSuffix(e.Name(), ".sdProfile")
+		}
+		names = append(names, m.Name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
 // findDir finds the folder in parent with this name, whatever its case: the app writes ids in lower case and names
 // folders in upper case (a profile is <ID>.sdProfile, a page inside its Profiles folder is <ID>). "" when there is
 // none. Only a name the folder lists can come back, so an id from the app's files cannot point anywhere else.
