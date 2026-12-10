@@ -6,32 +6,37 @@ import (
 	"testing"
 )
 
-// A profile linked to every app ("*", seen 2026-12-08 on "Switchboard", from another plugin) can take the device from
-// deckd's profile when apps change, so doctor names it. Only a profile's own manifest is read, inside the folder.
-func TestProfilesLinkedToEveryAppAreNamed(t *testing.T) {
+// The app writes AppIdentifier "*" for the profile you make the default, and switches the device to it whenever the
+// app in front has no profile of its own. Doctor names each such profile with deckd's keys on it: deckd's own is
+// right, and another ("Switchboard", from another plugin, seen 2026-12-08 and 12-09) takes the device from deckd's keys
+// at each change of app. Only files inside the profiles folder are read.
+func TestDefaultProfilesAreNamedWithDeckdsKeys(t *testing.T) {
 	dir := t.TempDir()
-	for id, m := range map[string]string{
-		"AAAA": `{"Name":"Switchboard","AppIdentifier":"*"}`,
-		"BBBB": `{"Name":"deckd"}`,
-		"CCCC": `{"Name":"Photos","AppIdentifier":"com.apple.Photos"}`,
-		"DDDD": `not json`,
-	} {
-		d := filepath.Join(dir, id+".sdProfile")
-		if err := os.MkdirAll(d, 0o700); err != nil {
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(d, "manifest.json"), []byte(m), 0o600); err != nil {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "EEEE.sdProfile"), []byte("a file"), 0o600); err != nil {
-		t.Fatal(err)
+	write("AAAA.sdProfile/manifest.json", `{"Name":"Switchboard","AppIdentifier":"*","Pages":{"Current":"p1"}}`)
+	write("AAAA.sdProfile/Profiles/P1/manifest.json", `{"Controllers":[{"Actions":{"0,0":{"UUID":"com.elgato.streamdeck.system.open"}}}]}`)
+	write("BBBB.sdProfile/manifest.json", `{"Name":"deckd","AppIdentifier":"*","Pages":{"Current":"p2"}}`)
+	write("BBBB.sdProfile/Profiles/P2/manifest.json", `{"Controllers":[{"Actions":{"0,0":{"UUID":"com.topazoo.deckd.tile"},`+
+		`"1,0":{"UUID":"com.topazoo.deckd.tile"},"2,0":{"UUID":"com.topazoo.deckdx.other"}}}]}`)
+	write("CCCC.sdProfile/manifest.json", `{"Name":"Photos","AppIdentifier":"com.apple.Photos"}`)
+	write("DDDD.sdProfile/manifest.json", `not json`)
+	write("EEEE.sdProfile/manifest.json", `{"Name":"Broken","AppIdentifier":"*"}`)
+	write("FFFF.sdProfile", "a file")
+	got, err := DefaultProfiles(dir, "com.topazoo.deckd")
+	want := []DefaultProfile{{Name: "Broken"}, {Name: "Switchboard"}, {Name: "deckd", Keys: 2}}
+	if err != nil || len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("got %+v, %v; want %+v", got, err, want)
 	}
-	names, err := EveryAppProfiles(dir)
-	if err != nil || len(names) != 1 || names[0] != "Switchboard" {
-		t.Fatalf("%q %v", names, err)
-	}
-	if _, err := EveryAppProfiles(filepath.Join(dir, "none")); err == nil {
+	if _, err := DefaultProfiles(filepath.Join(dir, "none"), "com.topazoo.deckd"); err == nil {
 		t.Error("a missing folder read as none")
 	}
 }

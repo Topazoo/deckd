@@ -789,13 +789,18 @@ func deviceProfiles(say func(ok bool, what, detail string)) {
 		say(v.ok, "device profile", v.detail)
 	}
 	home, _ := os.UserHomeDir()
-	names, err := deck.EveryAppProfiles(filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3"))
+	defaults, err := deck.DefaultProfiles(filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3"), bundle.PluginUUID)
 	if err != nil {
 		return
 	}
-	for _, n := range names {
-		say(false, "device profile", fmt.Sprintf("%q is linked to every app: when apps change, the Stream Deck app may "+
-			"show it in place of deckd's keys (unlink it from apps in its settings, or remove it)", clipWord(n)))
+	for _, p := range defaults {
+		if p.Keys > 0 {
+			say(true, "default profile", fmt.Sprintf("%q, with %d deckd keys: the app keeps deckd's keys when apps change",
+				clipWord(p.Name), p.Keys))
+			continue
+		}
+		say(false, "default profile", fmt.Sprintf("%q holds no deckd keys, and the app shows it in place of deckd's whenever "+
+			"the app in front changes: make deckd's profile the default in the Stream Deck app", clipWord(p.Name)))
 	}
 }
 

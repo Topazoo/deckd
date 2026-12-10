@@ -76,13 +76,22 @@ func TestTapsOnlyOpenWindows(t *testing.T) {
 		if strings.Join(out.Lines, " ") != "COPIED. PASTE IT IN THE CHAT AND PRESS RETURN" {
 			t.Fatalf("lines: %q", out.Lines)
 		}
-		for _, text := range []string{"gh workflow run x", "! a\nb", "! a\rb", ""} {
+		for _, text := range []string{"gh workflow run x", "! a\nb", "! a\rb", "", "! cat <<'EOF'\nhi\nEOF\nrm -rf x",
+			"! cat <<'EOF'\nhi", "! cat <<'EOF'\r\nhi\r\nEOF"} {
 			if out := env.Perform(ctx, layout.Action{Kind: "handoff", Text: text, Tty: "ttys004"}, false); out.OK {
 				t.Errorf("handoff took %q", text)
 			}
 		}
 		if len(*calls) != 2 {
 			t.Fatalf("calls: %+v", *calls)
+		}
+		// A command with its heredoc is one command: the whole of it is copied, so it runs as the chat wrote it.
+		put := "! gh api -X PUT repos/acme/widgets/branches/main/protection --input - <<'JSON'\n{\n  \"enforce_admins\": true\n}\nJSON"
+		if out := env.Perform(ctx, layout.Action{Kind: "handoff", Text: put, Tty: "ttys004"}, false); !out.OK {
+			t.Fatalf("handoff refused a command with its heredoc: %+v", out)
+		}
+		if c := (*calls)[2]; c.name != "/usr/bin/pbcopy" || c.in != put {
+			t.Fatalf("the copy should be the whole command: %+v", c)
 		}
 	})
 	t.Run("start takes only a launcher's link", func(t *testing.T) {

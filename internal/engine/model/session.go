@@ -693,7 +693,7 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 			s.LastBang = &Bang{Cmd: clip(cmd, 400), At: at}
 			kept := s.Offers[:0]
 			for _, o := range s.Offers {
-				if normSpace(o.Cmd) != normSpace(cmd) {
+				if !sameCommand(o.Cmd, cmd) {
 					kept = append(kept, o)
 				}
 			}
@@ -897,12 +897,12 @@ func (s *Session) addOffers(more []Offer, at time.Time) {
 	for _, o := range s.Offers {
 		if at.Sub(o.At) < offerKeep {
 			kept = append(kept, o)
-			seen[normSpace(o.Cmd)] = true
+			seen[cmdKey(o.Cmd)] = true
 		}
 	}
 	for _, o := range more {
-		if !seen[normSpace(o.Cmd)] {
-			seen[normSpace(o.Cmd)] = true
+		if !seen[cmdKey(o.Cmd)] {
+			seen[cmdKey(o.Cmd)] = true
 			o.At = at
 			kept = append(kept, o)
 		}
@@ -933,7 +933,7 @@ func OffersIn(text string) []Offer {
 	seen := map[string]bool{}
 	add := func(cmd string) {
 		cmd = strings.TrimSpace(cmd)
-		key := strings.Join(strings.Fields(cmd), " ")
+		key := cmdKey(cmd)
 		if !isCommand(cmd) || seen[key] {
 			return
 		}
@@ -946,9 +946,18 @@ func OffersIn(text string) []Offer {
 		if strings.HasPrefix(l, "! ") {
 			// A whole line: a command split with backslashes goes on to the next lines.
 			cmd := l[2:]
+			indent := lines[i][:len(lines[i])-len(strings.TrimLeft(lines[i], " \t"))]
 			for strings.HasSuffix(cmd, `\`) && i+1 < len(lines) {
 				i++
 				cmd = strings.TrimSpace(strings.TrimSuffix(cmd, `\`)) + " " + strings.TrimSpace(lines[i])
+			}
+			// A heredoc's lines are part of the command (seen 2026-12-09: a branch protection PUT with its JSON
+			// below it; the deck kept the first line, so it copied a broken command and never saw it run).
+			if ends := heredocs(cmd); len(ends) > 0 {
+				if body, next, ok := heredocBody(lines, i+1, ends, indent); ok {
+					cmd += "\n" + body
+					i = next - 1
+				}
 			}
 			add(cmd)
 			continue
@@ -1098,6 +1107,85 @@ func clip(s string, n int) string {
 }
 
 func normSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// cmdKey is a command as the deck compares it: lines split with a backslash joined, and each run of spaces and line
+// ends one space. The bang you type keeps the backslashes that the deck's copy of the offer joined.
+func cmdKey(s string) string { return normSpace(continued.ReplaceAllString(s, " ")) }
+
+var continued = regexp.MustCompile(`\\\r?\n`)
+
+// head is a command's first line, with the lines it continues with a backslash: for a heredoc, the command line.
+func head(s string) string {
+	l, _, _ := strings.Cut(continued.ReplaceAllString(s, " "), "\n")
+	return normSpace(l)
+}
+
+// sameCommand says whether the bang you ran is a command a chat offered. A command with a heredoc is the same when its
+// command line is: you may have changed what it feeds in before you ran it.
+func sameCommand(offered, ran string) bool {
+	if cmdKey(offered) == cmdKey(ran) {
+		return true
+	}
+	h := head(offered)
+	return len(heredocs(h)) > 0 && h == head(ran)
+}
+
+var heredocRx = regexp.MustCompile(`<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))`)
+
+// heredocs gives the word that ends each heredoc a command line opens, in order: "cat <<'EOF'" gives EOF. A
+// here-string (<<<) opens none.
+func heredocs(line string) []string {
+	var out []string
+	for _, m := range heredocRx.FindAllStringSubmatchIndex(line, -1) {
+		if m[0] > 0 && line[m[0]-1] == '<' {
+			continue
+		}
+		for g := 1; g <= 3; g++ { // the word in single quotes, in double quotes, or bare
+			if m[2*g] >= 0 {
+				out = append(out, line[m[2*g]:m[2*g+1]])
+				break
+			}
+		}
+	}
+	return out
+}
+
+// IsHeredocCommand says whether a command of more than one line is a command line and the heredocs it opens, each
+// to its end word, with nothing after them: the one shape of command on more than one line that the deck copies.
+func IsHeredocCommand(cmd string) bool {
+	lines := strings.Split(cmd, "\n")
+	if len(lines) < 2 {
+		return false
+	}
+	ends := heredocs(lines[0])
+	if len(ends) == 0 {
+		return false
+	}
+	_, next, ok := heredocBody(lines, 1, ends, "")
+	return ok && next == len(lines)
+}
+
+// heredocBody reads what a command's heredocs feed it: from lines[from], each heredoc up to the line that holds only
+// its end word, end lines included. It gives the lines, the index after the last, and false when a heredoc does not
+// end before the text or a code fence does. A reply indents a command in a list; its heredoc loses that indent too.
+func heredocBody(lines []string, from int, ends []string, indent string) (string, int, bool) {
+	var body []string
+	i := from
+	for _, end := range ends {
+		for {
+			if i >= len(lines) || strings.HasPrefix(strings.TrimSpace(lines[i]), "```") {
+				return "", from, false
+			}
+			l := strings.TrimRight(strings.TrimPrefix(lines[i], indent), " \t\r")
+			body = append(body, l)
+			i++
+			if strings.TrimSpace(l) == end {
+				break
+			}
+		}
+	}
+	return strings.Join(body, "\n"), i, true
+}
 
 func firstOf(vs ...string) string {
 	for _, v := range vs {

@@ -18,6 +18,7 @@ import (
 	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
+	"github.com/topazoo/deckd/internal/engine/model"
 	"github.com/topazoo/deckd/internal/layout"
 )
 
@@ -521,8 +522,10 @@ func resumeChat(ctx context.Context, e *Env, a layout.Action) Result {
 
 // handoff puts a command a chat proposed on the clipboard, "! " in front, and brings the chat forward. You paste it
 // into the chat and press Return, so the chat runs it in its own shell and sees the result. The deck runs nothing.
+// A command is one line, or a command line with the heredocs it feeds, to their end words (a JSON body for gh api).
 func handoff(ctx context.Context, e *Env, a layout.Action) Result {
-	if !strings.HasPrefix(a.Text, "! ") || strings.ContainsAny(a.Text, "\r\n") {
+	multi := strings.Contains(a.Text, "\n")
+	if !strings.HasPrefix(a.Text, "! ") || strings.Contains(a.Text, "\r") || (multi && !model.IsHeredocCommand(a.Text)) {
 		return Result{Word: "BAD COMMAND"}
 	}
 	c := copyText(ctx, e, layout.Action{Text: a.Text})

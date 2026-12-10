@@ -2,7 +2,9 @@ package model
 
 import (
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func offerLines(os []Offer) []string {
@@ -99,5 +101,62 @@ func TestAReplyThatOffersNothingLeavesNoOldOffer(t *testing.T) {
 	s.Feed([]byte(`{"type":"assistant","timestamp":"2026-12-08T09:23:34.110Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Only the docs page changed. Nothing to run."}]}}`))
 	if len(s.Offers) != 0 {
 		t.Fatalf("offers after a reply that offers nothing: %+v, want none", s.Offers)
+	}
+}
+
+// A command that feeds a heredoc is its command line and the heredoc, to the end word. Seen 2026-12-09: a branch
+// protection PUT with its JSON under it, of which the deck kept the first line, so it copied a command that could not
+// run and never saw the command run.
+func TestOffersInReadsAHeredocWithItsCommand(t *testing.T) {
+	text := "The apply worked. Now protect main:\n\n" +
+		"! gh api -X PUT repos/acme/widgets/branches/main/protection --input - <<'JSON'\n" +
+		"{\n  \"enforce_admins\": true,\n  \"restrictions\": null\n}\nJSON\n\n" +
+		"Then:\n\n! gh pr merge 11 -R acme/widgets --squash"
+	got := OffersIn(text)
+	want := "gh api -X PUT repos/acme/widgets/branches/main/protection --input - <<'JSON'\n" +
+		"{\n  \"enforce_admins\": true,\n  \"restrictions\": null\n}\nJSON"
+	if len(got) != 2 || got[0].Cmd != want || got[0].Kind != "command" || got[1].Kind != "merge" {
+		t.Fatalf("got %+v", got)
+	}
+	if !IsHeredocCommand(got[0].Cmd) || IsHeredocCommand(got[1].Cmd) {
+		t.Error("IsHeredocCommand: want true for the PUT and false for the merge")
+	}
+}
+
+// In a list item the command and its heredoc carry the item's indent, and the heredoc loses it with the command. A
+// here-string (<<<) has no lines to read, and a heredoc that does not end before a code fence reads none.
+func TestOffersInHeredocEdges(t *testing.T) {
+	text := "1. Write the file:\n   ! cat > /tmp/x.json <<EOF\n   {\"a\": 1}\n   EOF\n" +
+		"2. Then `! jq . /tmp/x.json`\n" +
+		"! grep -c x <<< \"$list\"\n" +
+		"```\n! psql <<'SQL'\nselect 1;\n```\n! aws sso login --profile dev"
+	got := offerLines(OffersIn(text))
+	want := []string{"command: cat > /tmp/x.json <<EOF\n{\"a\": 1}\nEOF", "command: jq . /tmp/x.json",
+		"command: grep -c x <<< \"$list\"", "command: psql <<'SQL'", "sso: aws sso login --profile dev"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
+// A bang clears the offer it ran when it is the same command, though not the same text: a heredoc command whose JSON
+// you changed first, and a command you typed over lines with backslashes, which the deck read joined. A heredoc
+// command with another command line is another command.
+func TestABangClearsTheMultiLineCommandItRan(t *testing.T) {
+	put := "gh api -X PUT repos/acme/widgets/branches/main/protection --input - <<'JSON'\n{\n  \"enforce_admins\": true\n}\nJSON"
+	s := New("x")
+	feedAll(t, s, prompt(0, "protect main, then merge"),
+		reply(time.Minute, "Run these:\n\n! "+put+"\n\n! gh pr create --title \"fix: x\" \\\n  --base main\n\n"+
+			"! gh pr merge 11 -R acme/widgets --squash"))
+	if len(s.Offers) != 3 {
+		t.Fatalf("setup: %q", offerLines(s.Offers))
+	}
+	feedAll(t, s, bang(90*time.Second, strings.Replace(put, "acme/widgets", "acme/gadgets", 1)))
+	if len(s.Offers) != 3 {
+		t.Fatalf("a PUT to another repo cleared an offer: %q", offerLines(s.Offers))
+	}
+	feedAll(t, s, bang(2*time.Minute, strings.Replace(put, "true", "false", 1)),
+		bang(3*time.Minute, "gh pr create --title \"fix: x\" \\\n  --base main"))
+	if got := offerLines(s.Offers); !slices.Equal(got, []string{"merge: gh pr merge 11 -R acme/widgets --squash"}) {
+		t.Fatalf("offers after the two bangs: %q", got)
 	}
 }
