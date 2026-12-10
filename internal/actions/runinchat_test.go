@@ -94,7 +94,7 @@ func TestRunInChatRefuses(t *testing.T) {
 		{name: "no tab", mut: func(s *live.SessionSnap) { s.Tty = "" }, want: "NO TAB"},
 		{name: "odd tab", mut: func(s *live.SessionSnap) { s.Tty = "console" }, want: "NO TAB"},
 		{name: "control characters", mut: func(s *live.SessionSnap) { s.Gates[0].Gate.Cmd = "echo a\x1b[201~b" },
-			act: runAct("echo a\x1b[201~b"), want: "BAD COMMAND"},
+			act: runAct("echo a\x1b[201~b"), want: "ODD CHARACTERS"},
 		{name: "custom keys", keys: true, want: "CUSTOM KEYS"},
 		{name: "stopped", psOut: "T+   ttys004", want: "NOT AT PROMPT"},
 		{name: "in the background", psOut: "S    ttys004", want: "NOT AT PROMPT"},

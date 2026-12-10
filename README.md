@@ -118,6 +118,9 @@ Anything you had typed at that chat's prompt is put aside first (Claude Code's c
 command runs. A command over several lines (a heredoc) is copied, not run. Merges and applies never go this way: on
 COMMANDS, their hold is the same checked merge or apply as on their PR or plan page.
 
+A key whose command cannot run or merge right now says why when you hold it, and does nothing else: CAN'T RUN, CHAT
+IS BUSY; CAN'T MERGE, NOT YOUR PR. A quick tap still copies it.
+
 ## Permissions macOS will ask for
 
 deckd runs inside the Stream Deck app, so macOS asks on the app's behalf:

@@ -29,6 +29,11 @@ var minRunVersion = [3]int{2, 1, 333}
 // Code the keys were tried on, and the command is one line of at most MaxRunLen bytes with nothing a terminal would
 // read as a key (control characters, line separators, broken UTF-8).
 func RunRefusal(s live.SessionSnap, cmd string) string {
+	return firstNonEmpty(chatRefusal(s), commandRefusal(cmd))
+}
+
+// chatRefusal is why chat s cannot take typed keys now, whatever the command.
+func chatRefusal(s live.SessionSnap) string {
 	switch {
 	case s.Tty == "":
 		return "NO TAB"
@@ -36,8 +41,19 @@ func RunRefusal(s live.SessionSnap, cmd string) string {
 		return "CHAT IS BUSY"
 	case !versionAtLeast(s.Version, minRunVersion):
 		return "UPDATE CLAUDE"
-	case strings.TrimSpace(cmd) == "" || strings.IndexFunc(cmd, notTypable) >= 0 || !utf8.ValidString(cmd):
-		return "BAD COMMAND"
+	}
+	return ""
+}
+
+// commandRefusal is why cmd cannot be typed as one line: a heredoc or a command split over lines is copied instead.
+func commandRefusal(cmd string) string {
+	switch {
+	case strings.TrimSpace(cmd) == "":
+		return "NO COMMAND"
+	case strings.ContainsAny(cmd, "\n\r"):
+		return "SEVERAL LINES"
+	case strings.IndexFunc(cmd, notTypable) >= 0 || !utf8.ValidString(cmd):
+		return "ODD CHARACTERS"
 	case len(cmd) > MaxRunLen:
 		return "TOO LONG"
 	}
@@ -126,29 +142,66 @@ func commandPress(in Input, s live.SessionSnap, name string) (tap, hold *Action,
 	return nil, runAction(s, cs[0], name), "RUN IT", "chat:" + s.ID + ":run:" + cs[0].Gate.Cmd
 }
 
+// commandNoHold is why a chat's key cannot run the one command the chat left you, while its face asks to run it (or it
+// is working again with the command still open): held, the key says CHAT IS BUSY or UPDATE CLAUDE, where it would set
+// the chat aside or go to its tab. RUN? over a hold that set the chat aside, or went to its tab, read as a hold that
+// does not work (note 87). Nil while running in chats is off, for a chat with several commands (a tap opens them) or
+// a merge or an apply among them (its PR or plan page holds those), and while nothing stops the command.
+func commandNoHold(in Input, s live.SessionSnap) *Refusal {
+	if !in.Cfg.GateOn("run") || s.Signing || in.Mem.setAside(s) {
+		return nil
+	}
+	cs := openOffers(s)
+	if len(cs) != 1 || !runsInChat(cs[0]) {
+		return nil
+	}
+	switch verb, _, _ := strings.Cut(s.State, " +"); {
+	case s.Lane == model.LaneDecide && verb == cs[0].Offer.Verb: // its face asks to run it
+	case s.Lane == model.LaneWork: // working again, the command still open
+	default:
+		return nil // its face asks something else: a question, a permission
+	}
+	if why := RunRefusal(s, cs[0].Gate.Cmd); why != "" {
+		return &Refusal{Word: "CAN'T RUN", Why: why}
+	}
+	return nil
+}
+
 // commandKeyHold is the hold of a key on the COMMANDS page. A merge or an apply holds as its PR or plan page does,
 // through the deck's own checked path, when that page would offer the hold; any other command runs in its chat when
-// the chat can take it now. A key with no hold copies the command on a long press as on a tap, and its message says
-// to paste it.
-func commandKeyHold(in Input, c command, name string) (hold *Action, ms int, word string) {
+// the chat can take it now. Where there is a hold to try and it cannot be offered, no says why (CAN'T MERGE, then
+// NOT YOUR PR), and a hold shows that in place of the tap. With its kind of hold off in the settings there is
+// nothing to try: a long press copies, as a tap does.
+func commandKeyHold(in Input, c command, name string) (hold *Action, ms int, word string, no *Refusal) {
 	switch c.g.Gate.Kind {
 	case gates.Merge:
-		if p, ok := in.Snap.PRs[c.g.Gate.Key()]; ok {
-			if mk := mergeKey(in, p); mk.Hold != nil {
-				return mk.Hold, mk.HoldMs, "MERGE"
-			}
+		if !in.Cfg.GateOn("merge") {
+			return nil, 0, "", nil
 		}
-		return nil, 0, ""
+		p, ok := in.Snap.PRs[c.g.Gate.Key()]
+		if !ok {
+			return nil, 0, "", &Refusal{Word: "CAN'T MERGE", Why: "PR NOT READ YET"}
+		}
+		mk := mergeKey(in, p)
+		if mk.Hold == nil {
+			return nil, 0, "", &Refusal{Word: "CAN'T MERGE", Why: firstNonEmpty(mk.Face.State, mk.Face.Name)} // NOT YOUR PR
+		}
+		return mk.Hold, mk.HoldMs, "MERGE", nil
 	case gates.Apply:
-		if atlantisOn(in) {
-			if ak := applyKey(in, c.g); ak.Hold != nil {
-				return ak.Hold, ak.HoldMs, "APPLY"
-			}
+		if !in.Cfg.GateOn("apply") || !atlantisOn(in) {
+			return nil, 0, "", nil
 		}
-		return nil, 0, ""
+		ak := applyKey(in, c.g)
+		if ak.Hold == nil {
+			return nil, 0, "", &Refusal{Word: "CAN'T APPLY", Why: firstNonEmpty(ak.Face.State, ak.Face.Name)}
+		}
+		return ak.Hold, ak.HoldMs, "APPLY", nil
 	}
-	if !in.Cfg.GateOn("run") || RunRefusal(c.s, c.g.Gate.Cmd) != "" {
-		return nil, 0, ""
+	if !in.Cfg.GateOn("run") {
+		return nil, 0, "", nil // no hold to try: the page says TAP: COPY
 	}
-	return runAction(c.s, c.g, name), int(DoHold.Milliseconds()), "RUN IN CHAT"
+	if why := RunRefusal(c.s, c.g.Gate.Cmd); why != "" {
+		return nil, 0, "", &Refusal{Word: "CAN'T RUN", Why: why}
+	}
+	return runAction(c.s, c.g, name), int(DoHold.Milliseconds()), "RUN IN CHAT", nil
 }

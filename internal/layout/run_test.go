@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
 )
 
@@ -52,15 +53,15 @@ func TestRunRefusal(t *testing.T) {
 		{func(s *live.SessionSnap) { s.Status = "shell" }, "npm login", "CHAT IS BUSY"},
 		{func(s *live.SessionSnap) { s.Status = "" }, "npm login", "CHAT IS BUSY"},
 		{func(s *live.SessionSnap) { s.Tty = "" }, "npm login", "NO TAB"},
-		{nil, "", "BAD COMMAND"},
-		{nil, "   ", "BAD COMMAND"},
-		{nil, "echo a\necho b", "BAD COMMAND"},
-		{nil, "echo a\rb", "BAD COMMAND"},
-		{nil, "echo a\tb", "BAD COMMAND"},
-		{nil, "echo a\x1b[201~; echo b", "BAD COMMAND"},
-		{nil, "echo a\x7f", "BAD COMMAND"},
-		{nil, "echo a b", "BAD COMMAND"},
-		{nil, "echo a\xffb", "BAD COMMAND"},
+		{nil, "", "NO COMMAND"},
+		{nil, "   ", "NO COMMAND"},
+		{nil, "echo a\necho b", "SEVERAL LINES"},
+		{nil, "echo a\rb", "SEVERAL LINES"},
+		{nil, "echo a\tb", "ODD CHARACTERS"},
+		{nil, "echo a\x1b[201~; echo b", "ODD CHARACTERS"},
+		{nil, "echo a\x7f", "ODD CHARACTERS"},
+		{nil, "echo a b", "ODD CHARACTERS"},
+		{nil, "echo a\xffb", "ODD CHARACTERS"},
 		{nil, "echo " + strings.Repeat("x", MaxRunLen-5), ""},
 		{nil, "echo " + strings.Repeat("x", MaxRunLen-4), "TOO LONG"},
 	}
@@ -88,17 +89,25 @@ func TestAChatStalledOnACommandRunsItOnAHold(t *testing.T) {
 	if k.Face.HoldWord != "RUN IT" || k.HoldMs != int(DoHold.Milliseconds()) || k.Tap == nil || k.Tap.Kind != "raise" || k.Ident != "chat:aa01:run:"+cmd {
 		t.Fatalf("face %+v, tap %+v, ident %q", k.Face, k.Tap, k.Ident)
 	}
-	// While the chat cannot take the keys, its hold sets it aside, as for any chat that waits on you.
-	for _, mut := range []func(*live.SessionSnap){
-		func(s *live.SessionSnap) { s.Status = "busy" },
-		func(s *live.SessionSnap) { s.Status = "waiting" },
-		func(s *live.SessionSnap) { s.Version = "2.1.300" },
-		func(s *live.SessionSnap) { s.Tty = "" },
+	// While the chat cannot take the keys, its key has no hold and held says why: RUN? over a hold that set the chat
+	// aside read as a hold that does not work (note 87). A chat with no tab has no key on home.
+	for _, c := range []struct {
+		mut func(*live.SessionSnap)
+		why string
+	}{
+		{func(s *live.SessionSnap) { s.Status = "busy" }, "CHAT IS BUSY"},
+		{func(s *live.SessionSnap) { s.Status = "waiting" }, "CHAT IS BUSY"},
+		{func(s *live.SessionSnap) { s.Version = "2.1.300" }, "UPDATE CLAUDE"},
+		{func(s *live.SessionSnap) { s.Tty = "" }, ""},
 	} {
-		c := s
-		mut(&c)
-		if k, _ := keyOf(Layout(runOn(t, snapOf(c))), "chat:aa01"); k.Hold != nil && k.Hold.Kind == "runInChat" {
-			t.Errorf("status %q version %q tty %q: hold %+v", c.Status, c.Version, c.Tty, k.Hold)
+		x := s
+		c.mut(&x)
+		k, found := keyOf(Layout(runOn(t, snapOf(x))), "chat:aa01")
+		switch {
+		case c.why == "" && found:
+			t.Errorf("no tab: a key %+v", k.Face)
+		case c.why != "" && (k.Hold != nil || k.NoHold == nil || *k.NoHold != Refusal{Word: "CAN'T RUN", Why: c.why}):
+			t.Errorf("status %q version %q: hold %+v no hold %+v, want %s", x.Status, x.Version, k.Hold, k.NoHold, c.why)
 		}
 	}
 	// A chat that asks to merge keeps its own path: its tap opens the PR's page, where the hold merges with checks.
@@ -142,7 +151,8 @@ func TestAChatWithSeveralCommandsOpensItsCommands(t *testing.T) {
 }
 
 // On COMMANDS a hold runs each command: in its chat for a command the chat can take now, through the PR page's own
-// checked merge for a merge. A command its chat cannot take now has no hold, and a long press copies it as a tap does.
+// checked merge for a merge. A command that cannot run now has no hold, and its key says why when held (note 87: six
+// holds on a merge that could not run each copied the command and went to its chat).
 func TestCommandsPageHolds(t *testing.T) {
 	p := pr("acme/widgets#11")
 	a := ready(withGate(chat("aa01", "docs refresh", "decide", "RUN", time.Minute), "npm login", nil))
@@ -160,11 +170,85 @@ func TestCommandsPageHolds(t *testing.T) {
 	if k, _ := keyOf(keys, "cmd:aa01"); k.Hold == nil || k.Hold.Kind != "runInChat" || k.Hold.Text != "npm login" {
 		t.Errorf("aa01: hold %+v", k.Hold)
 	}
-	if k, _ := keyOf(keys, "cmd:bb02"); k.Hold != nil || k.HoldMs != 0 || k.Tap == nil || k.Tap.Kind != "handoff" {
-		t.Errorf("bb02 (busy): hold %+v tap %+v", k.Hold, k.Tap)
+	if k, _ := keyOf(keys, "cmd:bb02"); k.Hold != nil || k.HoldMs != 0 || k.Tap == nil || k.Tap.Kind != "handoff" ||
+		k.NoHold == nil || *k.NoHold != (Refusal{Word: "CAN'T RUN", Why: "CHAT IS BUSY"}) {
+		t.Errorf("bb02 (busy): hold %+v tap %+v no hold %+v", k.Hold, k.Tap, k.NoHold)
+	}
+	if k, _ := keyOf(keys, "cmd:aa01"); k.NoHold != nil {
+		t.Errorf("aa01 runs, yet says %+v", k.NoHold)
 	}
 	if k, _ := keyOf(keys, "cmd:cc03"); k.Hold == nil || k.Hold.Kind != "gate" || k.HoldMs != int(GateHold.Milliseconds()) || k.Face.HoldWord != "MERGE" {
 		t.Errorf("cc03 (merge): hold %+v %d ms word %q", k.Hold, k.HoldMs, k.Face.HoldWord)
+	}
+}
+
+// A command key that cannot hold says why: a merge of a PR the deck will not merge (a release bot's, one that needs a
+// review, one not read yet) and a command over several lines, which is copied, never typed.
+func TestCommandKeysThatCannotHoldSayWhy(t *testing.T) {
+	bots := pr("acme/widgets#12", func(p *github.PR) { p.Author, p.Review, p.MergeState = "release-bot", "REVIEW_REQUIRED", "BLOCKED" })
+	review := pr("acme/widgets#13", func(p *github.PR) { p.Review, p.MergeState = "REVIEW_REQUIRED", "BLOCKED" })
+	a := ready(withGate(chat("aa01", "release", "decide", "MERGE", time.Minute), "gh pr merge 12 -R acme/widgets --squash", &bots))
+	b := ready(withGate(chat("bb02", "review", "decide", "MERGE", time.Minute), "gh pr merge 13 -R acme/widgets --squash", &review))
+	unread := pr("acme/widgets#14")
+	c := ready(withGate(chat("cc03", "unread", "decide", "MERGE", time.Minute), "gh pr merge 14 -R acme/widgets --squash", &unread))
+	d := ready(withGate(chat("dd04", "heredoc", "decide", "RUN", time.Minute), "cat > notes.txt <<'EOF'\nhello\nEOF", nil))
+	snap := snapOf(a, b, c, d)
+	snap.PRs[bots.Key], snap.PRs[review.Key] = bots, review // 14 is not read yet
+	x := runOn(t, snap)
+	x.View = View{Name: "commands"}
+	keys := Layout(x)
+	for id, want := range map[string]Refusal{
+		"cmd:aa01": {Word: "CAN'T MERGE", Why: "NOT YOUR PR"},
+		"cmd:bb02": {Word: "CAN'T MERGE", Why: "NEEDS A REVIEW"},
+		"cmd:cc03": {Word: "CAN'T MERGE", Why: "PR NOT READ YET"},
+		"cmd:dd04": {Word: "CAN'T RUN", Why: "SEVERAL LINES"},
+	} {
+		k, found := keyOf(keys, id)
+		if !found || k.Hold != nil || k.NoHold == nil || *k.NoHold != want || k.Tap == nil || k.Tap.Kind != "handoff" {
+			t.Errorf("%s: found %v, hold %+v, no hold %+v (want %+v), tap %+v", id, found, k.Hold, k.NoHold, want, k.Tap)
+		}
+	}
+}
+
+// A chat that left a command but is working again (a Stop hook's follow-up, a task report) cannot take the keys: its
+// key has no hold, and held it says CHAT IS BUSY where it went to the chat or set it aside (note 87). Idle again, its
+// hold runs the command.
+func TestABusyChatWithACommandSaysWhyAHoldCannotRunIt(t *testing.T) {
+	s := withGate(chat("aa01", "deck work", "decide", "RUN", time.Minute), "echo deckd-run-test", nil)
+	s.Status, s.Version = "busy", "2.1.339"
+	k, _ := keyOf(Layout(runOn(t, snapOf(s))), "chat:aa01")
+	if k.Hold != nil || k.NoHold == nil || *k.NoHold != (Refusal{Word: "CAN'T RUN", Why: "CHAT IS BUSY"}) || k.Tap == nil || k.Tap.Kind != "raise" {
+		t.Fatalf("busy: hold %+v no hold %+v tap %+v", k.Hold, k.NoHold, k.Tap)
+	}
+	s.Status = "idle"
+	if k, _ := keyOf(Layout(runOn(t, snapOf(s))), "chat:aa01"); k.Hold == nil || k.Hold.Kind != "runInChat" || k.NoHold != nil {
+		t.Fatalf("idle: hold %+v no hold %+v", k.Hold, k.NoHold)
+	}
+	// Working on, with the command still open (a key kept on home a moment after a press).
+	w := withGate(chat("bb02", "deck work", "work", "WORKING", time.Minute), "echo deckd-run-test", nil)
+	w.Status, w.Version = "busy", "2.1.339"
+	if no := commandNoHold(runOn(t, snapOf(w)), w); no == nil || no.Why != "CHAT IS BUSY" {
+		t.Fatalf("working: %+v", no)
+	}
+	// Nothing to say: running off, no command, a question on its face, two commands (a tap opens them), a merge.
+	off := inp(t, snapOf(s), NewMemory())
+	plain := chat("cc03", "other", "work", "WORKING", time.Minute)
+	plain.Status = "busy"
+	asks := withGate(chat("dd04", "asks", "decide", "ANSWER?", time.Minute), "npm login", nil)
+	asks.Status = "busy"
+	two := withGate(withGate(chat("ee05", "two", "decide", "RUN +1", time.Minute), "npm login", nil), "make plan", nil)
+	two.Status = "busy"
+	p := pr("acme/widgets#11")
+	merge := withGate(chat("ff06", "merge", "decide", "MERGE", time.Minute), "gh pr merge 11 -R acme/widgets --squash", &p)
+	merge.Status = "busy"
+	for name, c := range map[string]struct {
+		in Input
+		s  live.SessionSnap
+	}{"off": {off, w}, "no command": {runOn(t, snapOf(plain)), plain}, "question": {runOn(t, snapOf(asks)), asks},
+		"two commands": {runOn(t, snapOf(two)), two}, "merge": {runOn(t, snapOf(merge)), merge}} {
+		if no := commandNoHold(c.in, c.s); no != nil {
+			t.Errorf("%s: %+v", name, no)
+		}
 	}
 }
 
@@ -178,7 +262,7 @@ func TestRunningInChatsIsOffUntilTheSettingsTurnItOn(t *testing.T) {
 	}
 	x.View = View{Name: "commands"}
 	keys := Layout(x)
-	if k, _ := keyOf(keys, "cmd:aa01"); k.Hold != nil || keys[1].Face.State != "TAP: COPY, GO TO CHAT" {
-		t.Fatalf("commands: hold %+v, title %q", k.Hold, keys[1].Face.State)
+	if k, _ := keyOf(keys, "cmd:aa01"); k.Hold != nil || k.NoHold != nil || keys[1].Face.State != "TAP: COPY, GO TO CHAT" {
+		t.Fatalf("commands: hold %+v, no hold %+v, title %q", k.Hold, k.NoHold, keys[1].Face.State)
 	}
 }

@@ -300,8 +300,26 @@ func (r *Runtime) holding() bool {
 		if p != nil && p.armed && !p.fired {
 			return true
 		}
+		if p != nil && !p.wake && !p.stale && p.key.Hold == nil && p.key.NoHold != nil {
+			return true // its why shows once the press passes a tap: draw on the tick, not on the next change
+		}
 	}
 	return false
+}
+
+// noHoldFace is a key that cannot hold now, held: its face with why as a passing word (CAN'T RUN, then CHAT IS BUSY).
+func noHoldFace(k layout.Key) face.Key {
+	f := k.Face
+	f.Flash, f.FlashOK, f.FlashBusy, f.Subject = k.NoHold.Word, false, false, k.NoHold.Why
+	return f
+}
+
+// noHoldWhy is why key k cannot hold now, or "" when it can or says nothing.
+func noHoldWhy(k layout.Key) string {
+	if k.NoHold == nil {
+		return ""
+	}
+	return k.NoHold.Why
 }
 
 func (r *Runtime) checkIdle() {
@@ -571,6 +589,9 @@ func (r *Runtime) keyUp(ctx string) {
 		if p.armed {
 			r.says[i] = sayFace{f: sayOf([]string{"CANCELLED"}), until: now.Add(CancelFor)}
 		}
+	case p.key.Hold == nil && p.key.NoHold != nil && now.Sub(p.at) >= TapMax:
+		// a hold on a key that cannot hold now: why stays a moment, and the tap does not fire (note 87)
+		r.says[i] = sayFace{f: noHoldFace(p.key), until: now.Add(SayFor)}
 	default:
 		tap = p.key.Tap
 	}
@@ -775,7 +796,7 @@ func (r *Runtime) frame() {
 			case keys[i].Ident != p.key.Ident:
 				p.armed, p.stop = false, "CHANGED" // the item under the finger changed: the hold cancels
 			case keys[i].Hold == nil:
-				p.armed, p.stop = false, firstNonEmpty(keys[i].Face.Refusal, "CHANGED")
+				p.armed, p.stop = false, firstNonEmpty(noHoldWhy(keys[i]), keys[i].Face.Refusal, "CHANGED")
 			case now.Sub(p.at) >= time.Duration(p.key.HoldMs)*time.Millisecond:
 				p.fired = true
 				fire = append(fire, i)
@@ -887,6 +908,8 @@ func (r *Runtime) faceOf(i int, now time.Time) face.Key {
 			// Nothing of the hold shows during a tap: KEEP HOLDING flashed on every tap (audit 2026-12-08). Past a
 			// tap the bar starts empty and fills by the moment the hold fires.
 			f.HoldFill = holdShare(now.Sub(p.at), time.Duration(p.key.HoldMs)*time.Millisecond)
+		case p.key.Hold == nil && p.key.NoHold != nil && now.Sub(p.at) >= TapMax:
+			f = noHoldFace(p.key) // past a tap, why a hold does nothing here
 		}
 		return f
 	}

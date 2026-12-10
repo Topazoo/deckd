@@ -588,7 +588,7 @@ func commandsPage(in Input) [N]Key {
 			k.Tap = &Action{Kind: "copy", Text: c.g.Gate.Cmd, Label: "copy: " + verb}
 			k.Face.State = "COPIES IT"
 		}
-		k.Hold, k.HoldMs, k.Face.HoldWord = commandKeyHold(in, c, names[c.s.ID])
+		k.Hold, k.HoldMs, k.Face.HoldWord, k.NoHold = commandKeyHold(in, c, names[c.s.ID])
 		items = append(items, k)
 	}
 	var fixed *Key
