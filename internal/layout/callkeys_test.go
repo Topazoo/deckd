@@ -17,8 +17,8 @@ import (
 func TestMicAndCameraOnHome(t *testing.T) {
 	x := inp(t, snapOf(), NewMemory())
 	k := Layout(x)
-	if k[12].Face.Name != "MIC" || k[12].Face.State != "NO CALL" || k[12].Tap != nil {
-		t.Fatalf("MIC before the Mac's level is read: %+v %+v", k[12].Face, k[12].Tap)
+	if k[12].Face.Name != "MIC" || k[12].Face.State != "NOT FOUND" || k[12].Face.Kind != face.Flat || k[12].Tap != nil {
+		t.Fatalf("MIC with no input level read: %+v %+v", k[12].Face, k[12].Tap)
 	}
 	if k[13].Face.Name != "CAMERA" || k[13].Face.State != "NO CALL" || k[13].Face.Kind != face.Flat || k[13].Tap != nil {
 		t.Fatalf("CAMERA with no call is a label: %+v %+v", k[13].Face, k[13].Tap)
@@ -81,18 +81,19 @@ func TestMicAndCameraOnHome(t *testing.T) {
 	}
 
 	// A Meet meeting open in a tab the extension does not report: no call the deck can work, so MIC is the Mac's and
-	// CAMERA says it cannot read Meet, beside GO TO MEET.
+	// CAMERA cannot tell, and brings the tab forward like GO TO MEET beside it.
 	x.Apps.Call = apps.Call{}
 	x.Apps.Browser.Tabs = []apps.Tab{{App: "Dia", Window: "w1", ID: "t9", Title: "Meet - abc-defg-hij", URL: "https://meet.google.com/abc-defg-hij", Opened: x.Now.Add(-2 * time.Minute)}}
 	k = Layout(x)
-	if k[12].Face.Name != "MAC MIC ON" || k[13].Face.State != "CAN'T READ MEET" || k[13].Tap != nil || k[14].Ident != "call:meettab" {
-		t.Fatalf("Meet tab without the extension: %+v / %+v / %s", k[12].Face, k[13].Face, k[14].Ident)
+	if k[12].Face.Name != "MAC MIC ON" || k[13].Face.Name != "CAMERA: CAN'T TELL" || k[13].Face.State != "TAP TO SEE MEET" ||
+		k[13].Tap == nil || k[13].Tap.Kind != "tab" || k[13].Tap.ID != "Dia/w1/t9" || k[14].Ident != "call:meettab" {
+		t.Fatalf("Meet tab without the extension: %+v %+v / %s", k[13].Face, k[13].Tap, k[14].Ident)
 	}
 }
 
 // The call's page (note 84): mic, camera and sharing the screen first, then the hand, leaving on a hold and the call
-// itself, with MORE in the corner it has on home. Sharing in Zoom is read from its menu; where the deck cannot share
-// (Meet, or a Zoom menu without the items) the key brings the call forward.
+// itself, with MORE in the corner it has on home. Sharing in Zoom is read from its menu, and CAN'T TELL when the menu
+// shows no item the deck knows; Meet and Teams have no share key, as the deck cannot share there.
 func TestTheCallPage(t *testing.T) {
 	x := inp(t, snapOf(), NewMemory())
 	x.Apps.MacMic = apps.MacMic{Known: true, Volume: 70}
@@ -134,14 +135,14 @@ func TestTheCallPage(t *testing.T) {
 	}
 
 	x.Apps.Call.Share = "" // Zoom's menu showed no sharing item
-	if k := Layout(x)[4]; k.Face.Name != "SHARE SCREEN" || k.Face.State != "IN ZOOM" || k.Tap.Kind != "callfront" {
+	if k := Layout(x)[4]; k.Face.Name != "SHARE: CAN'T TELL" || k.Face.State != "TAP TO SEE ZOOM" || k.Tap.Kind != "callfront" {
 		t.Fatalf("sharing the deck cannot read: %+v %+v", k.Face, k.Tap)
 	}
 
 	x.Apps.Call = apps.Call{App: "meet", URL: "https://meet.google.com/abc-defg-hij", Joined: true, Mic: "off", Cam: "on", Since: x.Now.Add(-3 * time.Minute)}
 	p = Layout(x)
-	want = "MUTED / TAP TO UNMUTE\nCAMERA ON / TAP TO STOP\nSHARE SCREEN / IN MEET\nGO TO MEET / IN CALL 3M\nMORE / "
-	if p[1].Face.Name != "MEET CALL" || names(p) != want || p[5].Face.Name != "GO TO MEET" {
+	want = "MUTED / TAP TO UNMUTE\nCAMERA ON / TAP TO STOP\nGO TO MEET / IN CALL 3M\nMORE / "
+	if p[1].Face.Name != "MEET CALL" || names(p) != want || p[4].Face.Name != "GO TO MEET" {
 		t.Fatalf("a Meet call without hand or leave: %+v\n%s\nwant\n%s", p[1].Face, names(p), want)
 	}
 

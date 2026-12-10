@@ -583,7 +583,7 @@ func micKey(in Input) Key {
 		k.Ident = "mic:mac"
 		return k
 	}
-	return flatKey("microphone", "MIC", "NO CALL", face.Quiet, "mic:none") // the Mac's level is not read yet
+	return flatKey("microphone", "MIC", "NOT FOUND", face.Quiet, "mic:none") // no input device, or its level would not read
 }
 
 // cameraKey is home's CAMERA (tile "camera", note 93): the call's camera, as read. With no call there is nothing for
@@ -596,27 +596,34 @@ func cameraKey(in Input) Key {
 	case callOn(in):
 		return callCamKey(in)
 	}
-	if _, ok := meetTabKey(in); ok { // a Meet meeting the extension does not report: its camera is in the tab
-		return flatKey("video-camera-slash", "CAMERA", "CAN'T READ MEET", face.Quiet, "camera:meettab")
+	if k, ok := meetTabKey(in); ok && k.Tap != nil {
+		// A Meet meeting the extension does not report: the deck cannot tell its camera, which is in the tab (see
+		// cantTell), so a tap brings the tab forward, as GO TO MEET does. A label here read as an error to press past.
+		tap := *k.Tap
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "question", Name: "CAMERA: CAN'T TELL", State: "TAP TO SEE MEET", Lane: face.Quiet},
+			Tap: &tap, Ident: "camera:meettab"}
 	}
 	return flatKey("video-camera-slash", "CAMERA", "NO CALL", face.Quiet, "camera:none")
 }
 
 // shareKey shares the screen or stops it. Zoom's Meeting menu is read for it; starting opens Zoom's picker of what to
-// show, on the Mac. Where the deck cannot share (Meet and Teams: the extension does not; a Zoom menu without the
-// items) the key brings the call forward, to share there.
+// show, on the Mac.
 func shareKey(in Input) Key {
 	c := in.Apps.Call
-	switch c.Share {
-	case "on":
+	switch {
+	case c.Share == "on":
 		return Key{Face: face.Key{Kind: face.Tile, Icon: "monitor-arrow-up", Name: "SHARING", State: "TAP TO STOP", Lane: face.Work},
 			Tap: &Action{Kind: "call", Text: "share", Want: "off", Label: "stop sharing"}, Ident: "call:share"}
-	case "off":
+	case c.Share == "off":
 		return Key{Face: face.Key{Kind: face.Tile, Icon: "monitor-arrow-up", Name: "SHARE SCREEN", State: "PICK WHAT TO SHOW", Lane: face.Quiet, Mark: face.MarkOut},
 			Tap: &Action{Kind: "call", Text: "share", Want: "on", Label: "share the screen"}, Ident: "call:share"}
+	case c.App == "zoom":
+		// Zoom's menu showed no sharing item by a name the deck knows (Zoom renames them; the log keeps the names).
+		return cantTell("SHARE", "call:share:unknown", callApp(c))
 	}
-	return Key{Face: face.Key{Kind: face.Tile, Icon: "monitor-arrow-up", Name: "SHARE SCREEN", State: "IN " + callApp(c), Lane: face.Quiet, Mark: face.MarkOut},
-		Tap: &Action{Kind: "callfront", Label: "go to the call"}, Ident: "call:share:front"}
+	// Meet and Teams: the extension does not share, and GO TO MEET on the same page brings the call forward to share
+	// there. A SHARE key that only did that was read as sharing, twice, so there is none.
+	return blank()
 }
 
 // callPageKey is the call on home, in the call row's last place while home has MIC: how long it has run, or that the

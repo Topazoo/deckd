@@ -205,8 +205,9 @@ Mac.
 In a call, the last key of the call row (the bottom row) names the call and how long it has run (ZOOM CALL, IN CALL
 12M) and opens its page: the mic, the camera, SHARE SCREEN, the hand, LEAVE CALL (a hold) and GO TO ZOOM, with MORE in
 its usual corner. In Zoom, SHARE SCREEN opens Zoom's own picker of what to show, and while you share, the same key
-stops sharing; in Meet and Teams it brings the call forward, to share there. A `grid` without `mic` gives a call the
-whole call row instead: mic, camera, hand, leave and the call.
+stops sharing. The deck cannot share in Meet or Teams, so their page has no SHARE SCREEN key; GO TO MEET brings the
+call forward to share there. A `grid` without `mic` gives a call the whole call row instead: mic, camera, hand, leave
+and the call.
 
 ### Calendar
 
