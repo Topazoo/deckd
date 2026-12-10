@@ -76,14 +76,14 @@ func openSlack(ctx context.Context, e *Env, a layout.Action) Result {
 // about 300 ms after its click, and Zoom's menu is read again right after the click.
 const callReadBack = 2 * time.Second
 
-// callControl presses a call's mic, camera or hand and says what came of it. The key names the state the press is for
-// (a.Want; none: the other one). A press finds it already there and says ALREADY, pressing nothing; or it presses,
-// waits for the call to report that state and says DONE, while the key turns over to it ("DONE" over "MUTED"). A
-// press the call ignores says NO CHANGE. It used to answer OK at once with no word, so the key showed nothing, and a
-// second quick tap undid the first (note 58).
+// callControl presses a call's mic, camera, hand or screen sharing and says what came of it. The key names the state
+// the press is for (a.Want; none: the other one). A press finds it already there and says ALREADY, pressing nothing; or
+// it presses, waits for the call to report that state and says DONE, while the key turns over to it ("DONE" over
+// "MUTED"). A press the call ignores says NO CHANGE. It used to answer OK at once with no word, so the key showed
+// nothing, and a second quick tap undid the first (note 58).
 func callControl(ctx context.Context, e *Env, a layout.Action) Result {
 	ctl := apps.Control(a.Text)
-	if ctl != apps.Mic && ctl != apps.Cam && ctl != apps.Hand {
+	if ctl != apps.Mic && ctl != apps.Cam && ctl != apps.Hand && ctl != apps.Share {
 		return Result{Word: "NO CONTROL"}
 	}
 	cmd := []string{"(call " + string(ctl) + " " + a.Want + ")"}
@@ -104,6 +104,11 @@ func callControl(ctx context.Context, e *Env, a layout.Action) Result {
 	}
 	if err := e.Apps.Press(ctx, ctl); err != nil {
 		return Result{Word: err.Error(), Lines: refusedLines(err.Error()), Cmd: cmd, Out: err.Error()}
+	}
+	if ctl == apps.Share && want == "on" {
+		// Zoom opens its picker of what to show; sharing starts when you pick, on the Mac, so there is no state to
+		// wait for here.
+		return Result{OK: true, Word: "PICK IN ZOOM", Cmd: cmd, Out: "opened zoom's share picker"}
 	}
 	deadline, nudged := time.Now().Add(callReadBack), time.Now()
 	tick := time.NewTicker(50 * time.Millisecond)
@@ -139,6 +144,8 @@ func callState(c apps.Call, ctl apps.Control) string {
 		return c.Cam
 	case apps.Hand:
 		return c.Hand
+	case apps.Share:
+		return c.Share
 	}
 	return ""
 }

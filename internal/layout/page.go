@@ -29,7 +29,7 @@ func RegisterPage(name string, p Page) {
 }
 
 var builtin = map[string]bool{"home": true, "chats": true, "closed": true, "prs": true, "pr": true, "plans": true, "plan": true,
-	"commands": true, "newchat": true, "docs": true, "sites": true, "artifacts": true, "more": true}
+	"commands": true, "newchat": true, "docs": true, "sites": true, "artifacts": true, "more": true, "call": true}
 
 // page draws the page the deck is on.
 func page(in Input) [N]Key {
@@ -58,6 +58,8 @@ func page(in Input) [N]Key {
 		return artifactsPage(in)
 	case "more":
 		return morePage(in)
+	case "call":
+		return callPage(in)
 	}
 	pageMu.RLock()
 	p, ok := pages[in.View.Name]

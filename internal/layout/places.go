@@ -192,7 +192,11 @@ func morePage(in Input) [N]Key {
 			Hold:   &Action{Kind: "awakeStop", Label: "stop keeping awake"},
 			HoldMs: int(DoHold.Milliseconds()), Ident: "more:awake:on"}
 	}
-	if k, ok := macMicKey(in); ok {
+	if callOn(in) && callRow(in) < 0 && onHome(in, "mic") {
+		// No call row on home ("callRow": -1), so nothing there opens the call's page: share, hand and leave are here.
+		items = append([]Key{callPageKey(in)}, items...)
+	}
+	if k, ok := macMicKey(in); ok && !onHome(in, "mic") { // with MIC on home, it is the Mac's microphone outside calls
 		items = append(items, k)
 	}
 	if k, ok := meetingsKey(in); ok {

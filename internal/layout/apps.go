@@ -17,6 +17,8 @@ import (
 func init() {
 	RegisterTile("browser", one(browserKey))
 	RegisterTile("slack", one(slackKey))
+	RegisterTile("mic", one(micKey))
+	RegisterTile("camera", one(cameraKey))
 	RegisterPage("browser", browserPage)
 	RegisterPage("slack", slackPage)
 	RegisterPage("aws", awsPage)
@@ -478,8 +480,8 @@ func cantTell(name, ident, app string) Key {
 		Tap: &Action{Kind: "callfront", Label: "go to the call"}, Ident: ident}
 }
 
-// callKeys are the call's controls: mic, camera, hand, leave (a hold), and the call itself. When the deck cannot
-// read the call it says what to turn on in their place.
+// callKeys are the call's controls for a home grid without MIC, which gives the call a whole row: mic, camera,
+// hand, leave (a hold), and the call itself. When the deck cannot read the call it says what to turn on in their place.
 //
 // A control keeps one ident whichever state it shows (call:mic for MIC ON and MUTED), so the word its press ends with
 // shows on the face it turns into, and a second tap waits for the first instead of flipping the state back (note
@@ -487,57 +489,174 @@ func cantTell(name, ident, app string) Key {
 // muted him, presses nothing.
 func callKeys(in Input) []Key {
 	c := in.Apps.Call
-	app := map[string]string{"zoom": "ZOOM", "meet": "MEET", "teams": "TEAMS"}[c.App]
-	front := Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "GO TO " + app, State: "IN CALL " + strings.ToUpper(Age(in.Now.Sub(c.Since))), Mark: face.MarkOut, Lane: face.Work},
-		Tap: &Action{Kind: "callfront", Label: "go to the call"}, Ident: "call:front"}
-	if c.Since.IsZero() {
-		front.Face.State = "IN CALL"
-	}
 	hand, leave := handKey(c), leaveKey(c)
 	if c.Mic == "" && c.Cam == "" {
 		// Neither mic nor camera read: what the row can still do keeps its place (it hid a LEAVE it had read).
-		var allow Key
-		switch c.Err {
-		case "ASKING":
-			allow = flatKey("lock-key", "ANSWER THE MAC", "TO READ "+app, face.Stall, "call:asking") // its question about System Events
-		case "ACCESSIBILITY":
-			allow = Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK ZOOM", State: "ADD STREAM DECK", Lane: face.Stall, Mark: face.MarkOut},
-				Tap: &Action{Kind: "settings", Text: "accessibility", Label: "accessibility settings"}, Ident: "call:allow"}
-		case "ALLOW":
-			allow = Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK " + app, State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
-				Tap: &Action{Kind: "settings", Text: "automation", Label: "automation settings"}, Ident: "call:allow"}
-		default:
-			allow = flatKey("video-camera", "IN A CALL", "CAN'T READ IT", face.Quiet, "call:unknown")
-		}
-		return []Key{allow, blank(), hand, leave, front}
+		return []Key{callAllowKey(in), blank(), hand, leave, callFrontKey(in)}
 	}
-	mic := Key{Face: face.Key{Kind: face.Tile, Icon: "microphone", Name: "MIC ON", State: "TAP TO MUTE", Lane: face.Work},
-		Tap: &Action{Kind: "call", Text: "mic", Want: "off", Label: "mute"}, Ident: "call:mic"}
+	return []Key{callMicKey(in), callCamKey(in), hand, leave, callFrontKey(in)}
+}
+
+// callApp is the call's app as its keys name it.
+func callApp(c apps.Call) string {
+	return map[string]string{"zoom": "ZOOM", "meet": "MEET", "teams": "TEAMS"}[c.App]
+}
+
+// callAge is how long the call has run, for a key's last line: 12M; "" before the deck knows.
+func callAge(in Input) string {
+	if c := in.Apps.Call; !c.Since.IsZero() {
+		return strings.ToUpper(Age(in.Now.Sub(c.Since)))
+	}
+	return ""
+}
+
+// callFrontKey brings the call forward: GO TO ZOOM, with how long it has run.
+func callFrontKey(in Input) Key {
+	state := "IN CALL"
+	if a := callAge(in); a != "" {
+		state += " " + a
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "GO TO " + callApp(in.Apps.Call), State: state, Mark: face.MarkOut, Lane: face.Work},
+		Tap: &Action{Kind: "callfront", Label: "go to the call"}, Ident: "call:front"}
+}
+
+// callAllowKey says what keeps the deck from reading the call, when it reads neither its mic nor its camera, and a
+// press opens the setting to turn on where there is one.
+func callAllowKey(in Input) Key {
+	c := in.Apps.Call
+	app := callApp(c)
+	switch c.Err {
+	case "ASKING":
+		return flatKey("lock-key", "ANSWER THE MAC", "TO READ "+app, face.Stall, "call:asking") // its question about System Events
+	case "ACCESSIBILITY":
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK ZOOM", State: "ADD STREAM DECK", Lane: face.Stall, Mark: face.MarkOut},
+			Tap: &Action{Kind: "settings", Text: "accessibility", Label: "accessibility settings"}, Ident: "call:allow"}
+	case "ALLOW":
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK " + app, State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
+			Tap: &Action{Kind: "settings", Text: "automation", Label: "automation settings"}, Ident: "call:allow"}
+	}
+	return flatKey("video-camera", "IN A CALL", "CAN'T READ IT", face.Quiet, "call:unknown")
+}
+
+// callMicKey is the call's mic as read: MIC ON or MUTED. Under a call mic that is on, a Mac microphone at zero means
+// the call hears nothing, so the key unmutes the Mac (MAC MIC MUTED). CAN'T TELL when the call shows no mic state.
+func callMicKey(in Input) Key {
+	c := in.Apps.Call
 	switch {
 	case c.Mic == "off":
-		mic = Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MUTED", State: "TAP TO UNMUTE", Lane: face.Quiet},
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MUTED", State: "TAP TO UNMUTE", Lane: face.Quiet},
 			Tap: &Action{Kind: "call", Text: "mic", Want: "on", Label: "unmute"}, Ident: "call:mic"}
 	case macMuted(in):
-		// The call's mic is on (or unread), but the Mac's own microphone is at zero, so the call hears nothing. What
-		// you want from this key then is to be heard: it unmutes the Mac. (The Mac mic key on MORE is out of reach
-		// while a call holds the bottom row.)
-		mic = Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MAC MIC MUTED", State: "TAP TO UNMUTE", Lane: face.Turn},
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "microphone-slash", Name: "MAC MIC MUTED", State: "TAP TO UNMUTE", Lane: face.Turn},
 			Tap: &Action{Kind: "macMic", Text: "on", Label: "unmute the Mac's microphone"}, Ident: "call:mic:macmuted"}
 	case c.Mic == "":
 		// The call showed no mic state (its button changed): see cantTell.
-		mic = cantTell("MIC", "call:mic:unknown", app)
+		return cantTell("MIC", "call:mic:unknown", callApp(c))
 	}
-	cam := Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "CAMERA ON", State: "TAP TO STOP", Lane: face.Work},
-		Tap: &Action{Kind: "call", Text: "cam", Want: "off", Label: "camera off"}, Ident: "call:cam"}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "microphone", Name: "MIC ON", State: "TAP TO MUTE", Lane: face.Work},
+		Tap: &Action{Kind: "call", Text: "mic", Want: "off", Label: "mute"}, Ident: "call:mic"}
+}
+
+// callCamKey is the call's camera as read; CAN'T TELL when the call shows no camera state (guessing ON made a tap over
+// a camera that was off turn it on).
+func callCamKey(in Input) Key {
+	c := in.Apps.Call
 	switch c.Cam {
 	case "off":
-		cam = Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera-slash", Name: "CAMERA OFF", State: "TAP TO START", Lane: face.Quiet},
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera-slash", Name: "CAMERA OFF", State: "TAP TO START", Lane: face.Quiet},
 			Tap: &Action{Kind: "call", Text: "cam", Want: "on", Label: "camera on"}, Ident: "call:cam"}
 	case "":
-		// Guessing ON here made a tap over a camera that was off turn it on: see cantTell.
-		cam = cantTell("CAMERA", "call:cam:unknown", app)
+		return cantTell("CAMERA", "call:cam:unknown", callApp(c))
 	}
-	return []Key{mic, cam, hand, leave, front}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "CAMERA ON", State: "TAP TO STOP", Lane: face.Work},
+		Tap: &Action{Kind: "call", Text: "cam", Want: "off", Label: "camera off"}, Ident: "call:cam"}
+}
+
+// micKey is home's MIC (tile "mic", note 93). In a call whose mic the deck reads, it is the call's own mute, so the
+// app shows it too. Otherwise it is the Mac's microphone, which mutes you in any app, even a call the deck cannot
+// read (a Slack huddle, a Meet tab without the extension). Both states of each keep one ident (note 58).
+func micKey(in Input) Key {
+	if callOn(in) && in.Apps.Call.Mic != "" {
+		return callMicKey(in)
+	}
+	if k, ok := macMicKey(in); ok {
+		k.Ident = "mic:mac"
+		return k
+	}
+	return flatKey("microphone", "MIC", "NO CALL", face.Quiet, "mic:none") // the Mac's level is not read yet
+}
+
+// cameraKey is home's CAMERA (tile "camera", note 93): the call's camera, as read. With no call there is nothing for
+// it to do (macOS has no camera switch outside an app), so it says so on black, as a label.
+func cameraKey(in Input) Key {
+	c := in.Apps.Call
+	switch {
+	case callOn(in) && c.Mic == "" && c.Cam == "":
+		return callAllowKey(in) // what keeps the deck from the call: MIC has fallen back to the Mac's microphone
+	case callOn(in):
+		return callCamKey(in)
+	}
+	if _, ok := meetTabKey(in); ok { // a Meet meeting the extension does not report: its camera is in the tab
+		return flatKey("video-camera-slash", "CAMERA", "CAN'T READ MEET", face.Quiet, "camera:meettab")
+	}
+	return flatKey("video-camera-slash", "CAMERA", "NO CALL", face.Quiet, "camera:none")
+}
+
+// shareKey shares the screen or stops it. Zoom's Meeting menu is read for it; starting opens Zoom's picker of what to
+// show, on the Mac. Where the deck cannot share (Meet and Teams: the extension does not; a Zoom menu without the
+// items) the key brings the call forward, to share there.
+func shareKey(in Input) Key {
+	c := in.Apps.Call
+	switch c.Share {
+	case "on":
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "monitor-arrow-up", Name: "SHARING", State: "TAP TO STOP", Lane: face.Work},
+			Tap: &Action{Kind: "call", Text: "share", Want: "off", Label: "stop sharing"}, Ident: "call:share"}
+	case "off":
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "monitor-arrow-up", Name: "SHARE SCREEN", State: "PICK WHAT TO SHOW", Lane: face.Quiet, Mark: face.MarkOut},
+			Tap: &Action{Kind: "call", Text: "share", Want: "on", Label: "share the screen"}, Ident: "call:share"}
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "monitor-arrow-up", Name: "SHARE SCREEN", State: "IN " + callApp(c), Lane: face.Quiet, Mark: face.MarkOut},
+		Tap: &Action{Kind: "callfront", Label: "go to the call"}, Ident: "call:share:front"}
+}
+
+// callPageKey is the call on home, in the call row's last place while home has MIC: how long it has run, or that the
+// screen is shared, and a press opens the call's page.
+func callPageKey(in Input) Key {
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "users", Name: callApp(in.Apps.Call) + " CALL", State: callPageState(in), Lane: face.Work, Mark: face.MarkPage},
+		Tap: &Action{Kind: "view", View: "call", Label: "the call"}, Ident: "call:page"}
+}
+
+// callPageState is the call key's and page's last line: IN CALL 12M, or SHARING · 14M while the screen is shared.
+func callPageState(in Input) string {
+	state := "IN CALL"
+	if in.Apps.Call.Share == "on" {
+		state = "SHARING"
+		if a := callAge(in); a != "" {
+			return state + " · " + a
+		}
+		return state
+	}
+	if a := callAge(in); a != "" {
+		state += " " + a
+	}
+	return state
+}
+
+// callPage is the call's controls: mic, camera and sharing the screen first (note 84), then the hand, leaving (a
+// hold) and the call itself. MORE keeps its corner, as on home, where the call has taken its place.
+func callPage(in Input) [N]Key {
+	more := moreKey(in)
+	if !callOn(in) {
+		return listPage(in, "CALL", "ENDED", nil, &more)
+	}
+	c := in.Apps.Call
+	var items []Key
+	for _, k := range []Key{micKey(in), cameraKey(in), shareKey(in), handKey(c), leaveKey(c), callFrontKey(in)} {
+		if k.Tap != nil || k.Face.Name != "" { // a hand or leave the call does not show is left out
+			items = append(items, k)
+		}
+	}
+	return listPage(in, callApp(c)+" CALL", callPageState(in), items, &more)
 }
 
 // handKey raises or lowers the hand, as read; blank when the call showed no hand.

@@ -76,12 +76,25 @@ func tile(name string) (Tile, bool) {
 }
 
 // DefaultGrid is the MK.2 home: chats on top, then what to do in the order it has to happen (sign in, run what a chat
-// left, apply, merge) with Claude use at the end, then places. Config "grid" replaces it; a link key needs config
-// "links".
+// left, apply, merge) with Claude use at the end, then Slack, the browsers, the microphone and the camera, and MORE.
+// Docs and team sites are on the BROWSERS page and on MORE: they are places to go, not something to do (note 93).
+// Config "grid" replaces it; a link key needs config "links".
 var DefaultGrid = [][]string{
 	{"chats", "chats", "chats", "allchats", "newchat"},
 	{"aws", "commands", "plans", "prs", "usage"},
-	{"slack", "browser", "docs", "sites", "more"},
+	{"slack", "browser", "mic", "camera", "more"},
+}
+
+// onHome reports whether the home grid has the named tile.
+func onHome(in Input, name string) bool {
+	for _, row := range gridOf(in) {
+		for _, n := range row {
+			if n == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // gridOf is the configured grid when it has the device's shape, else the default.
@@ -165,11 +178,14 @@ func home(in Input) [N]Key {
 			}
 		}
 	}
-	// In a call, one row is the call's controls: muting has to be one press from home, not behind a page. Just before
-	// a meeting with a video link, that row's last key (GO TO MEET in the call) is its JOIN key. A Meet meeting open
-	// in the browser that the extension does not report puts GO TO MEET there instead (meetTabKey): its tab is open,
-	// so JOIN would open the meeting twice.
-	if r := callRow(in); r >= 0 && callOn(in) {
+	// Muting has to be one press from home, not behind a page. With MIC on home (it and CAMERA follow the call), a call
+	// takes only the call row's last key, which opens its page (share, hand, leave); SLACK and the rest stay. A grid
+	// without MIC gives the call that whole row instead. Just before a meeting with a video link, the row's last key
+	// is its JOIN key. A Meet meeting open in the browser that the extension does not report puts GO TO MEET there
+	// instead (meetTabKey): its tab is open, so JOIN would open the meeting twice.
+	if r := callRow(in); r >= 0 && callOn(in) && onHome(in, "mic") {
+		safe.Do("call key", func() { k[r*Cols+Cols-1] = callPageKey(in) })
+	} else if r >= 0 && callOn(in) {
 		var keys []Key
 		safe.Do("call row", func() { keys = callKeys(in) })
 		for c := 0; c < Cols && c < len(keys); c++ {
@@ -495,7 +511,7 @@ func moreKey(in Input) Key {
 	k := Key{Face: face.Key{Kind: face.Tile, Icon: "dots-three-outline", Name: "MORE", Mark: face.MarkPage, Lane: face.Quiet},
 		Tap: &Action{Kind: "view", View: "more", Label: "more"}, Ident: "more"}
 	switch awake, approving := awakeNow(in), in.Auto.On; {
-	case macMuted(in):
+	case macMuted(in) && !onHome(in, "mic"): // with MIC on home, MIC says so and a tap there unmutes
 		// Nobody hears you in any call. The key says so and what to do about it: a hold unmutes the Mac, a tap still
 		// opens MORE. It used to say only MAC MIC MUTED, so a press meant to unmute opened MORE (note 58).
 		k.Face.State, k.Face.StateLane = "HOLD TO UNMUTE MIC", face.Turn

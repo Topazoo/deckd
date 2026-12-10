@@ -7,6 +7,7 @@ import (
 
 	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/auto"
+	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/face"
 )
 
@@ -81,9 +82,11 @@ func TestMoreHasWhatHomeLeavesOut(t *testing.T) {
 	}
 }
 
-// The Mac's own microphone: a key on MORE once its level is read; muted, home's MORE key and a call's mic key say so.
+// The Mac's own microphone in a grid without MIC: a key on MORE once its level is read; muted, home's MORE key and a
+// call's mic key say so. (With MIC on home, see TestMicAndCameraOnHome.)
 func TestMacMicKeys(t *testing.T) {
 	x := inp(t, snapOf(), NewMemory())
+	x.Cfg = testCfg(t, config.Config{Grid: gridWithoutMic})
 	x.View = View{Name: "more"}
 	for _, k := range Layout(x) {
 		if strings.HasPrefix(k.Ident, "more:macmic") {

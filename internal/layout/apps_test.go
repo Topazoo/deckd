@@ -277,9 +277,18 @@ func TestTabKeysShowAllTheirWords(t *testing.T) {
 	}
 }
 
-// In a call the bottom row is the call: mic and camera as they are, the hand, leaving on a hold, and the call itself.
-func TestACallTakesTheBottomRow(t *testing.T) {
+// gridWithoutMic is the home grid before note 93: no MIC or CAMERA, so a call takes the bottom row.
+var gridWithoutMic = [][]string{
+	{"chats", "chats", "chats", "allchats", "newchat"},
+	{"aws", "commands", "plans", "prs", "usage"},
+	{"slack", "browser", "docs", "sites", "more"},
+}
+
+// In a grid without MIC, the bottom row is the call: mic and camera as they are, the hand, leaving on a hold, and the
+// call itself, so muting stays one press away.
+func TestACallTakesTheBottomRowWithoutMicOnHome(t *testing.T) {
 	x := inp(t, snapOf(), NewMemory())
+	x.Cfg = testCfg(t, config.Config{Grid: gridWithoutMic})
 	x.Apps.Call = apps.Call{App: "zoom", Mic: "on", Cam: "off", Hand: "down", Leave: true, Since: t0.Add(-5 * time.Minute)}
 	k := Layout(x)
 	mic, cam, hand, leave, front := k[10], k[11], k[12], k[13], k[14]
@@ -303,7 +312,7 @@ func TestACallTakesTheBottomRow(t *testing.T) {
 	if k := Layout(x); k[10].Tap == nil || k[10].Tap.Kind != "settings" || k[10].Tap.Text != "accessibility" || k[14].Tap.Kind != "callfront" {
 		t.Fatalf("unreadable: what to turn on, and the call: %+v / %+v", k[10].Face, k[14].Face)
 	}
-	x.Cfg = testCfg(t, config.Config{CallRow: -1})
+	x.Cfg = testCfg(t, config.Config{Grid: gridWithoutMic, CallRow: -1})
 	x.Apps.Call = apps.Call{App: "zoom", Mic: "on", Cam: "on", Leave: true}
 	if k := Layout(x)[10]; k.Tap != nil && k.Tap.Kind == "call" {
 		t.Fatalf("callRow -1: never: %+v", k.Face)

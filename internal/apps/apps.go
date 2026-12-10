@@ -77,6 +77,15 @@ type Poller struct {
 	only map[string]bool // when set, the only reads that run (see Only)
 
 	quiet func() bool // whether nobody can see the deck (see SetQuiet); nil: never
+
+	logf func(format string, args ...any) // the deck's log (see SetLog); nil: none (under mu)
+}
+
+// SetLog gives the poller the deck's log, for what is worth keeping from a read: Zoom's Meeting menu names.
+func (p *Poller) SetLog(f func(format string, args ...any)) {
+	p.mu.Lock()
+	p.logf = f
+	p.mu.Unlock()
 }
 
 // Cadences. Reads are cheap (one lsappinfo, pgrep or osascript each), but a call's controls must feel immediate.
