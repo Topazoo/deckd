@@ -86,7 +86,12 @@ func browserPage(in Input) (string, string, []Key) {
 				Tap: &Action{Kind: "view", View: "browser", ID: b.App, Label: "tabs in " + b.App}, Ident: "browser:" + b.App})
 		}
 	}
+	// The title counts the tabs too: home's key said 51 TABS, and 2 OPEN alone read as a different number (cold
+	// read, 2026-12-09).
 	state := plural(open, "1 OPEN", itoa(open)+" OPEN")
+	if s := state + " · " + tabCount(len(d.Tabs)); open > 0 && fitsHeading(s) {
+		state = s
+	}
 	if open == 0 && len(d.Refused()) == 0 {
 		state = "NONE OPEN"
 	}

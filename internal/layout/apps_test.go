@@ -154,7 +154,7 @@ func TestEachBrowserHasItsOwnTabsPage(t *testing.T) {
 	}
 	x.View = View{Name: "browser"}
 	page := Layout(x)
-	if page[1].Face.Name != "BROWSERS" || page[1].Face.State != "2 OPEN" {
+	if page[1].Face.Name != "BROWSERS" || page[1].Face.State != "2 OPEN · 5 TABS" {
 		t.Fatalf("title: %+v", page[1].Face)
 	}
 	browsers := func(page [N]Key) []string {
@@ -205,7 +205,7 @@ func TestEachBrowserHasItsOwnTabsPage(t *testing.T) {
 
 	x.Apps.Browser = apps.Tabs{Browsers: []apps.BrowserRead{both[0], {App: "Google Chrome"}}, Tabs: x.Apps.Browser.Tabs[:2]}
 	x.View = View{Name: "browser"}
-	if page := Layout(x); page[1].Face.State != "1 OPEN" || strings.Join(browsers(page), "\n") != "DIA / 2 TABS / Dia" {
+	if page := Layout(x); page[1].Face.State != "1 OPEN · 2 TABS" || strings.Join(browsers(page), "\n") != "DIA / 2 TABS / Dia" {
 		t.Fatalf("Chrome closed: %+v %v", page[1].Face, browsers(page))
 	}
 
