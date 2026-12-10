@@ -2,7 +2,6 @@ package actions
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/topazoo/deckd/internal/apps"
@@ -33,17 +32,17 @@ func refusedLines(word string) []string {
 	return nil
 }
 
-// focusTab brings a browser tab forward. a.ID is "<window id>/<tab id>".
+// focusTab brings a browser tab forward in its own browser. a.ID is the tab's apps.Tab.Ref: browser, window, tab.
 func focusTab(ctx context.Context, e *Env, a layout.Action) Result {
-	w, t, ok := strings.Cut(a.ID, "/")
-	if !ok || !apps.ValidTabID(w) || !apps.ValidTabID(t) {
+	app, w, t, ok := apps.ParseRef(a.ID)
+	if !ok {
 		return Result{Word: "NO TAB"}
 	}
-	cmd := []string{osascript, "(focus " + e.Cfg.Browser + " tab " + a.ID + ")"}
+	cmd := []string{osascript, "(focus " + app + " tab " + w + "/" + t + ")"}
 	if e.DryRun {
 		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
 	}
-	if err := apps.FocusTab(ctx, e.Run.Output, e.Cfg.Browser, w, t); err != nil {
+	if err := apps.FocusTab(ctx, e.Run.Output, app, w, t); err != nil {
 		return Result{Word: "NO TAB", Lines: refusedLines(err.Error()), Cmd: cmd, Out: err.Error()}
 	}
 	if e.Apps != nil {
@@ -186,7 +185,7 @@ func callFront(ctx context.Context, e *Env, a layout.Action) Result {
 		if !ok {
 			return Result{Word: "NO TAB"}
 		}
-		return focusTab(ctx, e, layout.Action{ID: t.Window + "/" + t.ID})
+		return focusTab(ctx, e, layout.Action{ID: t.Ref()})
 	case "zoom":
 		cmd := []string{open, "-a", "zoom.us"}
 		if e.DryRun {
@@ -221,16 +220,16 @@ func openSettings(ctx context.Context, e *Env, a layout.Action) Result {
 	return Result{OK: true, Cmd: cmd}
 }
 
-// openTab focuses a browser tab that already shows u, so a link opens where it is open instead of in a second tab.
-// It reports whether it did.
+// openTab focuses a browser tab that already shows u, in any browser the deck reads, so a link opens where it is
+// open instead of in a second tab. It reports whether it did.
 func openTab(ctx context.Context, e *Env, u string) (Result, bool) {
-	if e.Apps == nil || !apps.Supported(e.Cfg.Browser) || !e.Cfg.OpensInBrowser(u) {
+	if e.Apps == nil || !e.Cfg.OpensInBrowser(u) {
 		return Result{}, false
 	}
 	t, ok := apps.TabFor(e.Apps.State().Browser, u)
 	if !ok {
 		return Result{}, false
 	}
-	r := focusTab(ctx, e, layout.Action{ID: t.Window + "/" + t.ID})
+	r := focusTab(ctx, e, layout.Action{ID: t.Ref()})
 	return r, r.OK
 }

@@ -89,7 +89,7 @@ func TestTheAWSCheckDoesNotHoldUpTheCall(t *testing.T) {
 	defer cancel()
 
 	p.Poll(ctx)
-	idle(t, p, "call", "slack", "mic", "browser")
+	idle(t, p, "call", "slack", "mic", "browser Dia")
 	clock.Add(int64(callEvery))
 	p.Poll(ctx) // the call is read again while the AWS check still runs
 	idle(t, p, "call")
@@ -210,7 +210,7 @@ func TestASlowBrowserDoesNotHoldUpTheCall(t *testing.T) {
 		t.Fatalf("while one tab read waited: %d call reads (want 3) and %d tab reads (want 1, never a second at once)", calls, held)
 	}
 	close(src.release)
-	idle(t, p, "browser")
+	idle(t, p, "browser Dia")
 }
 
 // Only runs just the named reads: `deckd frame` must not script the browser or Zoom from a shell.

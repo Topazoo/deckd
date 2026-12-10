@@ -19,6 +19,7 @@ Only the latest release is supported.
 | Which Claude Code sessions are running | `~/.claude/sessions/<pid>.json`, the process table | the session keys |
 | What each session is doing | its transcript in `~/.claude/projects` (read only, from the end) | states, questions, offered commands, links |
 | Your pull requests | `gh` (your own sign-in; the deck never sees the token) | PR status and gates |
+| Your browser tabs: title and address | AppleScript, only in the browsers your settings name (`browser`, `browsers`); incognito windows of Chrome and the browsers built on it are left out | the tabs page, and a link opening in the tab that already shows it |
 | When your AWS sign-in runs out | `expiresAt` in `~/.aws/sso/cache`; the token itself is never kept or logged | the sign-in key |
 | Idle time and screen lock | `ioreg` | the away face, and nothing runs while the screen is locked; while it is locked or no deckd key shows, the deck reads less: no browser, mic or call scripts, and Terminal's front tab at most once a minute |
 | The time zone | where `/etc/localtime` points, after the Mac wakes | to restart deckd when you travelled, so times show in the new zone |

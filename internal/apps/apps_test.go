@@ -57,12 +57,12 @@ func TestTabsAndTheOneInFront(t *testing.T) {
 		tabRec("w2", "t3", "true", "false", "missing value", "New Tab"),
 	)}}}
 	p := newPoller(f, "Dia")
-	changed, refused := p.readTabs(context.Background(), true, t0)
+	changed, refused := p.readTabs(context.Background(), "Dia", true, t0)
 	if !changed || refused {
 		t.Fatalf("changed %v refused %v", changed, refused)
 	}
 	d := p.State().Browser
-	if !d.Running || len(d.Tabs) != 3 {
+	if !d.Running() || len(d.Tabs) != 3 || d.Tabs[0].App != "Dia" || d.Tabs[0].Ref() != "Dia/w1/t1" {
 		t.Fatalf("dia %+v", d)
 	}
 	if !d.Tabs[1].Front || d.Tabs[2].Front || !d.Tabs[1].Seen.Equal(t0) || !d.Tabs[0].Pinned || d.Tabs[2].URL != "" {
@@ -76,7 +76,7 @@ func TestTabsAndTheOneInFront(t *testing.T) {
 	}
 	// The browser behind another app: no tab is in front, and the one seen keeps when it was seen.
 	p.now = func() time.Time { return t0.Add(time.Minute) }
-	p.readTabs(context.Background(), false, t0.Add(time.Minute))
+	p.readTabs(context.Background(), "Dia", false, t0.Add(time.Minute))
 	d = p.State().Browser
 	if d.Tabs[1].Front || !d.Tabs[1].Seen.Equal(t0) {
 		t.Fatalf("behind: %+v", d.Tabs[1])
@@ -86,11 +86,11 @@ func TestTabsAndTheOneInFront(t *testing.T) {
 func TestRefusedKeepsTheLastTabs(t *testing.T) {
 	f := &fake{rules: []rule{{match: "osascript", out: tabs(tabRec("w1", "t1", "true", "false", "https://a.example/", "A"))}}}
 	p := newPoller(f, "")
-	p.readTabs(context.Background(), false, t0)
+	p.readTabs(context.Background(), "Dia", false, t0)
 	f.rules = []rule{{match: "osascript", out: "execution error: Not authorized to send Apple events to Dia. (-1743)", err: errors.New("exit status 1")}}
-	_, refused := p.readTabs(context.Background(), false, t0)
+	_, refused := p.readTabs(context.Background(), "Dia", false, t0)
 	d := p.State().Browser
-	if !refused || d.Err != "ALLOW" || len(d.Tabs) != 1 {
+	if !refused || d.Browsers[0].Err != "ALLOW" || len(d.Tabs) != 1 || len(d.Refused()) != 1 {
 		t.Fatalf("refused %v dia %+v", refused, d)
 	}
 }
@@ -167,7 +167,7 @@ func TestACallFromTheBrowserExtension(t *testing.T) {
 	p := newPoller(f, "Dia")
 	src := &fakeCalls{c: Call{App: "meet", URL: "https://meet.google.com/abc-defg-hij", Joined: true, Mic: "off", Cam: "on", Hand: "down", Leave: true}}
 	p.SetCalls(src)
-	p.readTabs(context.Background(), true, t0)
+	p.readTabs(context.Background(), "Dia", true, t0)
 	p.readCall(context.Background(), t0)
 	if c := p.State().Call; c.App != "meet" || !c.Joined || c.Mic != "off" || !c.Since.Equal(t0) {
 		t.Fatalf("meet %+v", c)
@@ -186,7 +186,7 @@ func TestNoCallWithoutZoomOrAMeetingTab(t *testing.T) {
 		{match: "osascript", out: tabs(tabRec("w1", "t1", "true", "false", "https://meet.google.com/landing", "Meet"))},
 	}}
 	p := newPoller(f, "Dia")
-	p.readTabs(context.Background(), true, t0)
+	p.readTabs(context.Background(), "Dia", true, t0)
 	p.readCall(context.Background(), t0)
 	if c := p.State().Call; c.App != "" {
 		t.Fatalf("call %+v", c)
@@ -259,7 +259,7 @@ func TestAnExtensionThatDidNotPairIsShown(t *testing.T) {
 	}}
 	p := newPoller(f, "Dia")
 	p.SetCalls(&refusingCalls{})
-	p.readTabs(context.Background(), true, t0)
+	p.readTabs(context.Background(), "Dia", true, t0)
 	p.readCall(context.Background(), t0)
 	if st := p.State(); !st.ExtensionRefused || st.Extension {
 		t.Fatalf("extension %v, refused %v", st.Extension, st.ExtensionRefused)

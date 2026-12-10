@@ -103,10 +103,10 @@ func TestBrowserPageListsRecentTabsFirst(t *testing.T) {
 	cfg := testCfg(t, config.Config{Browser: "Dia"})
 	x := inp(t, snapOf(), NewMemory())
 	x.Cfg = cfg
-	x.Apps.Browser = apps.Tabs{App: "Dia", Running: true, Tabs: []apps.Tab{
-		{Window: "1", ID: "10", Title: "Inbox - Mail", URL: "https://mail.example.com/"},
-		{Window: "1", ID: "11", Title: "feat: add the export by someone · Pull Request #12 · ledgerly/api", URL: "https://github.com/ledgerly/api/pull/12", Seen: t0.Add(-time.Minute)},
-		{Window: "2", ID: "12", Title: "Meet - abc-defg-hij", URL: "https://meet.google.com/abc-defg-hij", Seen: t0, Front: true},
+	x.Apps.Browser = apps.Tabs{Browsers: []apps.BrowserRead{{App: "Dia", Running: true}}, Tabs: []apps.Tab{
+		{App: "Dia", Window: "1", ID: "10", Title: "Inbox - Mail", URL: "https://mail.example.com/"},
+		{App: "Dia", Window: "1", ID: "11", Title: "feat: add the export by someone · Pull Request #12 · ledgerly/api", URL: "https://github.com/ledgerly/api/pull/12", Seen: t0.Add(-time.Minute)},
+		{App: "Dia", Window: "2", ID: "12", Title: "Meet - abc-defg-hij", URL: "https://meet.google.com/abc-defg-hij", Seen: t0, Front: true},
 	}}
 	if k := Layout(x)[11]; k.Face.Name != "DIA" || k.Face.State != "3 TABS" || k.Tap.View != "browser" {
 		t.Fatalf("home key: %+v", k.Face)
@@ -119,11 +119,11 @@ func TestBrowserPageListsRecentTabsFirst(t *testing.T) {
 			tabs = append(tabs, key)
 		}
 	}
-	if len(tabs) != 3 || tabs[0].Face.Name != "MEET CALL" || tabs[0].Face.State != "IN FRONT" || tabs[0].Tap.ID != "2/12" ||
+	if len(tabs) != 3 || tabs[0].Face.Name != "MEET CALL" || tabs[0].Face.State != "IN FRONT" || tabs[0].Tap.ID != "Dia/2/12" ||
 		tabs[1].Face.Name != "API #12" || tabs[2].Face.Name != "INBOX" {
 		t.Fatalf("tabs, latest first: %+v", tabs)
 	}
-	x.Apps.Browser = apps.Tabs{App: "Dia", Running: true, Err: "ALLOW"}
+	x.Apps.Browser = apps.Tabs{Browsers: []apps.BrowserRead{{App: "Dia", Running: true, Err: "ALLOW"}}}
 	found := false
 	all := Layout(x)
 	for _, key := range all[2:] {
@@ -131,6 +131,70 @@ func TestBrowserPageListsRecentTabsFirst(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("refused: a key opens the Automation settings")
+	}
+}
+
+// With Dia and Chrome listed, the browser key names both and counts all their tabs, and the page lists them in one
+// list, the one you were on last first, each naming its browser: DIA · GOOGLE DOCS, CHROME · IN FRONT. A press
+// names the tab's own browser. Until macOS lets the deck read Chrome, home says ALLOW ACCESS and the page has the key
+// that opens the setting, above Dia's tabs.
+func TestTabsFromTwoBrowsersInOneList(t *testing.T) {
+	x := inp(t, snapOf(), NewMemory())
+	x.Cfg = testCfg(t, config.Config{Browser: "Dia", Browsers: []string{"Dia", "Google Chrome"}})
+	both := []apps.BrowserRead{{App: "Dia", Running: true}, {App: "Google Chrome", Running: true}}
+	x.Apps.Browser = apps.Tabs{Browsers: both, Tabs: []apps.Tab{
+		{App: "Dia", Window: "1", ID: "d1", Title: "Pull Request #10", URL: "https://github.com/acme/widgets/pull/10", Seen: t0.Add(-time.Minute)},
+		{App: "Dia", Window: "1", ID: "d2", Title: "Q4 roadmap - Google Docs", URL: "https://docs.google.com/document/d/1", Seen: t0.Add(-20 * time.Minute)},
+		{App: "Google Chrome", Window: "7", ID: "c1", Title: "Meet - abc-defg-hij", URL: "https://meet.google.com/abc-defg-hij", Seen: t0, Front: true},
+		{App: "Google Chrome", Window: "7", ID: "c2", Title: "Inbox - Mail", URL: "https://mail.example.com/"},
+	}}
+	if k := Layout(x)[11]; k.Face.Name != "DIA + CHROME" || k.Face.State != "4 TABS" || k.Tap.View != "browser" {
+		t.Fatalf("home key: %+v", k.Face)
+	}
+	x.View = View{Name: "browser"}
+	page := Layout(x)
+	if page[1].Face.Name != "DIA + CHROME" || page[1].Face.State != "4 TABS" {
+		t.Fatalf("title: %+v", page[1].Face)
+	}
+	var got []string
+	for _, k := range page[2:] {
+		if k.Tap != nil && k.Tap.Kind == "tab" {
+			got = append(got, k.Face.Name+" / "+k.Face.State+" / "+k.Tap.ID)
+		}
+		if _, over := render.Draw(k.Face); len(over) > 0 {
+			t.Errorf("%q draws with words left out: %+v", k.Face.Name, over)
+		}
+	}
+	want := []string{"MEET CALL / CHROME · IN FRONT / Google Chrome/7/c1", "WIDGETS #10 / DIA · GITHUB / Dia/1/d1",
+		"Q4 ROADMAP / DIA · GOOGLE DOCS / Dia/1/d2", "INBOX / CHROME · EXAMPLE / Google Chrome/7/c2"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("tabs:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	x.Apps.Browser = apps.Tabs{Browsers: []apps.BrowserRead{both[0], {App: "Google Chrome", Err: "ALLOW"}}, Tabs: x.Apps.Browser.Tabs[:2]}
+	x.View = View{}
+	if k := Layout(x)[11]; k.Face.State != "ALLOW ACCESS" {
+		t.Fatalf("home while Chrome is not allowed: %+v", k.Face)
+	}
+	x.View = View{Name: "browser"}
+	page = Layout(x)
+	allow, tabs := -1, 0
+	for i, k := range page[2:] {
+		switch {
+		case k.Tap != nil && k.Tap.Kind == "settings":
+			allow = i
+			if k.Face.Name != "LET THE DECK SEE CHROME" || k.Face.State != "OPENS SETTINGS" || k.Tap.Text != "automation" {
+				t.Fatalf("allow key: %+v %+v", k.Face, k.Tap)
+			}
+		case k.Tap != nil && k.Tap.Kind == "tab":
+			if allow < 0 {
+				t.Fatal("a tab came before the key that lets the deck see Chrome")
+			}
+			tabs++
+		}
+	}
+	if allow < 0 || tabs != 2 || page[1].Face.State != "2 TABS" {
+		t.Fatalf("Chrome not allowed: allow key at %d, %d tabs, title %+v", allow, tabs, page[1].Face)
 	}
 }
 
@@ -151,7 +215,7 @@ func TestTabKeysShowAllTheirWords(t *testing.T) {
 		{ID: "8", Title: "\U0001F4AC Team notes - Wiki", URL: "https://wiki.example.com/notes"},
 	}
 	for _, tab := range tabs {
-		k := browserTabKey(tab)
+		k := browserTabKey(tab, false)
 		host := strings.ToUpper(strings.TrimPrefix(strings.Split(strings.TrimPrefix(tab.URL, "https://"), "/")[0], "www."))
 		if _, over := render.Draw(k.Face); len(over) > 0 {
 			t.Errorf("%s: the key draws with words left out: %+v (name %q, site %q)", tab.URL, over, k.Face.Name, k.Face.State)
@@ -176,14 +240,14 @@ func TestTabKeysShowAllTheirWords(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if k := browserTabKey(tab); (w[0] != "" && k.Face.Name != w[0]) || (w[1] != "" && k.Face.State != w[1]) {
+		if k := browserTabKey(tab, false); (w[0] != "" && k.Face.Name != w[0]) || (w[1] != "" && k.Face.State != w[1]) {
 			t.Errorf("%s: %q / %q, want %q / %q", tab.URL, k.Face.Name, k.Face.State, w[0], w[1])
 		}
 	}
-	if k := browserTabKey(tabs[3]); !strings.HasPrefix(k.Face.Name, "QUARTERLY") || !strings.HasSuffix(k.Face.Name, " #32") || k.Face.State != "GITHUB" {
+	if k := browserTabKey(tabs[3], false); !strings.HasPrefix(k.Face.Name, "QUARTERLY") || !strings.HasSuffix(k.Face.Name, " #32") || k.Face.State != "GITHUB" {
 		t.Errorf("a PR tab keeps its repo's first words and its number: %q / %q", k.Face.Name, k.Face.State)
 	}
-	if k := browserTabKey(tabs[5]); !strings.HasSuffix(k.Face.Name, "…") || !strings.HasPrefix(k.Face.Name, "QUARTERLY") {
+	if k := browserTabKey(tabs[5], false); !strings.HasSuffix(k.Face.Name, "…") || !strings.HasPrefix(k.Face.Name, "QUARTERLY") {
 		t.Errorf("an address too long for the key is cut, not lost: %q", k.Face.Name)
 	}
 }

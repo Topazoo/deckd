@@ -5,13 +5,15 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 )
 
-// Tab is one tab open in the browser.
+// Tab is one tab open in a browser.
 type Tab struct {
+	App     string    `json:"app"`    // the browser it is open in, as Browsers names it
 	Window  string    `json:"window"` // the window's id
 	ID      string    `json:"id"`
 	Title   string    `json:"title"`
@@ -24,13 +26,47 @@ type Tab struct {
 	Opened  time.Time `json:"opened"`  // when the deck first saw it at this address (the query left out)
 }
 
-// Tabs is the browser's tabs, front window first, in each window's order.
+// Tabs is the tabs of every browser the deck reads (config.Config.TabBrowsers): each browser's tabs together, in the
+// order the settings list the browsers, and each browser's front window first, in each window's order.
 type Tabs struct {
-	App     string    `json:"app"` // the browser, as Browsers names it; "" when none is set up
+	Browsers []BrowserRead `json:"browsers"` // how each browser's last read went, in the settings' order
+	Tabs     []Tab         `json:"tabs"`
+}
+
+// BrowserRead is how one browser's last read went.
+type BrowserRead struct {
+	App     string    `json:"app"` // as Browsers names it
 	Running bool      `json:"running"`
-	Tabs    []Tab     `json:"tabs"`
-	Err     string    `json:"err,omitempty"` // ALLOW (Automation refused) or FAILED; the tabs are the last good read
+	Err     string    `json:"err,omitempty"` // ALLOW (Automation refused) or FAILED; its tabs are the last good read
 	At      time.Time `json:"at"`
+}
+
+// Running reports whether any of the browsers is open.
+func (d Tabs) Running() bool {
+	for _, b := range d.Browsers {
+		if b.Running {
+			return true
+		}
+	}
+	return false
+}
+
+// Refused lists the browsers macOS has not let the deck read (Automation), in the settings' order.
+func (d Tabs) Refused() []string {
+	var out []string
+	for _, b := range d.Browsers {
+		if b.Err == "ALLOW" {
+			out = append(out, b.App)
+		}
+	}
+	return out
+}
+
+// ShortName is a browser's name in a word, for a key: CHROME for Google Chrome, EDGE for Microsoft Edge, BRAVE for
+// Brave Browser.
+func ShortName(app string) string {
+	s := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(app, "Google "), "Microsoft "), " Browser")
+	return strings.ToUpper(strings.TrimSpace(s))
 }
 
 var tabID = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,80}$`)
@@ -77,6 +113,46 @@ func Browsers() []string {
 
 // Supported reports whether the deck can read and drive the browser named app.
 func Supported(app string) bool { _, ok := browsers[app]; return ok }
+
+// BrowserNamed is the browser the deck reads for a name in the settings: its app name ("Google Chrome"), in any case,
+// or its short name ("Chrome", "Edge", "Brave"). "" when the deck reads no such browser.
+func BrowserNamed(name string) string {
+	n := strings.TrimSpace(name)
+	if Supported(n) {
+		return n
+	}
+	for _, app := range Browsers() {
+		if strings.EqualFold(app, n) || strings.EqualFold(ShortName(app), n) {
+			return app
+		}
+	}
+	return ""
+}
+
+// TabBrowsers are the browsers the deck reads tabs from, for the names the settings give (config.TabBrowsers), in
+// their order, each once; a name the deck cannot read is left out (doctor says so).
+func TabBrowsers(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if app := BrowserNamed(n); app != "" && !slices.Contains(out, app) {
+			out = append(out, app)
+		}
+	}
+	return out
+}
+
+// Ref names a tab for a key's press: its browser, window and tab, "Google Chrome/7/1234". Browser names have no slash.
+func (t Tab) Ref() string { return t.App + "/" + t.Window + "/" + t.ID }
+
+// ParseRef reads a Ref, refusing a browser the deck does not read and ids it would not put in a script's arguments.
+func ParseRef(ref string) (app, window, tab string, ok bool) {
+	app, rest, ok1 := strings.Cut(ref, "/")
+	window, tab, ok2 := strings.Cut(rest, "/")
+	if !ok1 || !ok2 || !Supported(app) || !ValidTabID(window) || !ValidTabID(tab) {
+		return "", "", "", false
+	}
+	return app, window, tab, true
+}
 
 func init() {
 	RegisterBrowser("Dia", Browser{List: diaList, Focus: diaFocus})
@@ -226,70 +302,105 @@ const safariFocus = `on run argv
 	return "missing"
 end run`
 
-// readTabs reads the browser's tabs. changed: the tabs or the error differ from the last read; refused: macOS refused.
-func (p *Poller) readTabs(ctx context.Context, inFront bool, now time.Time) (changed, refused bool) {
-	app := p.cfg.Browser
+// readTabs reads one browser's tabs, app as Browsers names it. changed: its tabs or its error differ from its last
+// read; refused: macOS refused. Each browser is read on its own (Poller.reads), so one that hangs, as a browser does
+// while macOS's "control it?" question waits, never holds up another's tabs.
+func (p *Poller) readTabs(ctx context.Context, app string, inFront bool, now time.Time) (changed, refused bool) {
 	b, ok := browsers[app]
-	if !ok {
+	if !ok { // not a browser the deck can read: none of its tabs and no read to report
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		changed = p.st.Browser.App != "" || p.st.Browser.Running
-		p.st.Browser = Tabs{At: now}
-		return changed, false
+		_, had := p.tabsOf[app]
+		delete(p.tabsOf, app)
+		p.st.Browser = p.allTabs()
+		return had, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	out, err := p.run(ctx, osascript, "-e", b.List)
-	d := Tabs{App: app, At: now}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	last := p.tabsOf[app]
+	d := browserTabs{read: BrowserRead{App: app, At: now}}
 	switch {
 	case err == nil && strings.TrimSpace(string(out)) == "NOTRUNNING":
 	case err != nil:
-		d = p.State().Browser
-		d.App, d.Err = app, refusal(out, err)
-		refused = d.Err == "ALLOW"
+		d.tabs = last.tabs
+		d.read.Running, d.read.Err = last.read.Running, refusal(out, err)
+		refused = d.read.Err == "ALLOW"
 	default:
-		d.Running = true
-		d.Tabs = parseTabs(string(out))
+		d.read.Running = true
+		d.tabs = parseTabs(string(out))
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if err == nil {
-		first := ""
-		for i := range d.Tabs {
-			t := &d.Tabs[i]
-			if first == "" {
-				first = t.Window
-			}
-			t.Window1 = t.Window == first
-			t.Front = inFront && t.Window1 && t.Active
-			if t.Front {
-				p.seenF[t.ID] = now
-			}
+		p.markTabs(app, d.tabs, inFront, now)
+	}
+	changed = last.read.App == "" || last.read.Running != d.read.Running || last.read.Err != d.read.Err || !sameTabs(last.tabs, d.tabs)
+	p.tabsOf[app] = d
+	p.st.Browser = p.allTabs()
+	return changed, refused
+}
+
+// browserTabs is one browser's last read and its tabs.
+type browserTabs struct {
+	read BrowserRead
+	tabs []Tab
+}
+
+// markTabs fills in what the deck knows of a fresh read of app's tabs: which window is in front, the tab you are
+// looking at, when each was last in front and first seen at its address. It forgets the tabs of app that closed.
+// Ids are a browser's own, so the memory is kept per browser (Safari names tabs 1, 2, 3). Under mu.
+func (p *Poller) markTabs(app string, tabs []Tab, inFront bool, now time.Time) {
+	key := func(id string) string { return app + unitSep + id }
+	first := ""
+	for i := range tabs {
+		t := &tabs[i]
+		t.App = app
+		if first == "" {
+			first = t.Window
 		}
-		live, here := map[string]bool{}, map[string]bool{}
-		for i := range d.Tabs {
-			live[d.Tabs[i].ID] = true
-			d.Tabs[i].Seen = p.seenF[d.Tabs[i].ID]
-			at := d.Tabs[i].ID + " " + pagePath(d.Tabs[i].URL)
-			if _, ok := p.openedF[at]; !ok {
-				p.openedF[at] = now
-			}
-			d.Tabs[i].Opened, here[at] = p.openedF[at], true
-		}
-		for id := range p.seenF {
-			if !live[id] {
-				delete(p.seenF, id)
-			}
-		}
-		for at := range p.openedF {
-			if !here[at] {
-				delete(p.openedF, at)
-			}
+		t.Window1 = t.Window == first
+		t.Front = inFront && t.Window1 && t.Active
+		if t.Front {
+			p.seenF[key(t.ID)] = now
 		}
 	}
-	changed = !sameTabs(p.st.Browser, d)
-	p.st.Browser = d
-	return changed, refused
+	live, here := map[string]bool{}, map[string]bool{}
+	for i := range tabs {
+		k := key(tabs[i].ID)
+		live[k] = true
+		tabs[i].Seen = p.seenF[k]
+		at := k + " " + pagePath(tabs[i].URL)
+		if _, ok := p.openedF[at]; !ok {
+			p.openedF[at] = now
+		}
+		tabs[i].Opened, here[at] = p.openedF[at], true
+	}
+	mine := app + unitSep
+	for k := range p.seenF {
+		if strings.HasPrefix(k, mine) && !live[k] {
+			delete(p.seenF, k)
+		}
+	}
+	for at := range p.openedF {
+		if strings.HasPrefix(at, mine) && !here[at] {
+			delete(p.openedF, at)
+		}
+	}
+}
+
+// allTabs is every browser's last read and tabs, in the settings' order. Under mu.
+func (p *Poller) allTabs() Tabs {
+	var d Tabs
+	for _, app := range TabBrowsers(p.cfg.TabBrowsers()) {
+		b, ok := p.tabsOf[app]
+		if !ok {
+			continue
+		}
+		d.Browsers = append(d.Browsers, b.read)
+		d.Tabs = append(d.Tabs, b.tabs...)
+	}
+	return d
 }
 
 func parseTabs(s string) []Tab {
@@ -309,12 +420,12 @@ func parseTabs(s string) []Tab {
 	return out
 }
 
-func sameTabs(a, b Tabs) bool {
-	if a.Running != b.Running || a.Err != b.Err || len(a.Tabs) != len(b.Tabs) {
+func sameTabs(a, b []Tab) bool {
+	if len(a) != len(b) {
 		return false
 	}
-	for i := range a.Tabs {
-		x, y := a.Tabs[i], b.Tabs[i]
+	for i := range a {
+		x, y := a[i], b[i]
 		if x.ID != y.ID || x.Title != y.Title || x.URL != y.URL || x.Front != y.Front || x.Active != y.Active || x.Pinned != y.Pinned {
 			return false
 		}
@@ -341,7 +452,8 @@ func FocusTab(ctx context.Context, run Runner, app, window, tab string) error {
 	return nil
 }
 
-// TabFor finds an open tab showing u (samePage). The front window's tabs win, then the one you looked at last.
+// TabFor finds a tab showing u (samePage) in any browser the deck reads. A browser's front window's tabs win, then
+// the one you looked at last.
 func TabFor(d Tabs, u string) (Tab, bool) {
 	want := samePage(u)
 	if want == "" {

@@ -267,3 +267,24 @@ func TestGatesRefuseUntilTurnedOn(t *testing.T) {
 		t.Fatalf("a merge ran with only applies on: %+v", out)
 	}
 }
+
+// A tab's press brings it forward in its own browser: Chrome's tab goes to Chrome's script, with the ids as arguments.
+// A browser the deck does not read gets nothing run.
+func TestATabComesForwardInItsOwnBrowser(t *testing.T) {
+	env, calls := testEnv(t)
+	if out := env.Perform(context.Background(), layout.Action{Kind: "tab", ID: "Google Chrome/7/1234"}, false); !out.OK {
+		t.Fatalf("focus: %+v", out)
+	}
+	c := (*calls)[0]
+	if n := len(c.args); c.name != "/usr/bin/osascript" || n < 3 || !strings.Contains(c.args[1], `tell application "Google Chrome"`) || c.args[n-2] != "7" || c.args[n-1] != "1234" {
+		t.Fatalf("ran %s %q", c.name, c.args)
+	}
+	for _, id := range []string{"Netscape/7/1", "7/1234"} {
+		if out := env.Perform(context.Background(), layout.Action{Kind: "tab", ID: id}, false); out.OK {
+			t.Errorf("focused %q", id)
+		}
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("ran more: %+v", *calls)
+	}
+}

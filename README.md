@@ -9,9 +9,9 @@ and makes the usual next step one press:
 - **Pull requests and Terraform plans**: checks, reviews, review-bot verdicts, Atlantis plans; merge or apply with a
   hold when they are ready.
 - **AWS**: sign-in state and a key per role, each opening the console in that role.
-- **Desktop apps**: browser tabs (Dia, Chrome, Brave, Edge, Vivaldi, Chromium and Safari), Slack's unread badge
-  and your channels, and calls: mute, camera, hand and leave for Zoom, and for Google Meet and Microsoft Teams in the
-  browser.
+- **Desktop apps**: browser tabs from one browser or several on one page (Dia, Chrome, Brave, Edge, Vivaldi, Chromium
+  and Safari), Slack's unread badge and your channels, and calls: mute, camera, hand and leave for Zoom, and for
+  Google Meet and Microsoft Teams in the browser.
 - **Your own keys**: a script or a small Go file can add a key or a page.
 
 deckd is not tied to Claude: Claude Code is its first and deepest integration, and each integration adds its own
@@ -70,6 +70,7 @@ invented):
 ```json
 {
   "browser": "Dia",
+  "browsers": ["Dia", "Google Chrome"],
   "ssoSession": "work",
   "awsPortal": "https://example.awsapps.com/start",
   "aws": {
@@ -89,14 +90,19 @@ invented):
 
 `bin/deckd doctor` reports any setting it could not use and why.
 
+`browser` is the app links open in. `browsers` lists the browsers whose tabs the deck shows, together on one page: the
+tab you were on last comes first, whichever browser it is in, and with two or more each tab's key names its browser
+(DIA · GITHUB). A tap brings the tab forward in its own browser. Without `browsers`, the deck shows the tabs of
+`browser`. Name a browser as its app does (`Google Chrome`) or in a word (`Chrome`, `Edge`, `Brave`).
+
 Keys for tools not every developer uses stay off until the settings turn them on: Atlantis, AWS, Slack, a browser's
 tabs, and docs and team-site links. A tool is on when `tools` names it (`"tools": ["atlantis", "aws"]`) or when its
-own settings are there (`atlantisUser` for Atlantis; `ssoSession`, `aws` or `awsPortal` for AWS; `slack`; `browser`;
-`docs`; `sites`). A tool that is off has no keys, on home or on MORE, and the deck does not check AWS, Slack or the
-browser for it. Atlantis's statuses on a pull request are still read, so the deck still refuses to merge one whose
-plan was not applied. With none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED and MORE. An
-`atlantis apply` a chat leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`; otherwise
-COMMANDS TO RUN lists it to copy. `bin/deckd doctor` lists which tools are on.
+own settings are there (`atlantisUser` for Atlantis; `ssoSession`, `aws` or `awsPortal` for AWS; `slack`; `browser` or
+`browsers`; `docs`; `sites`). A tool that is off has no keys, on home or on MORE, and the deck does not check AWS,
+Slack or the browser for it. Atlantis's statuses on a pull request are still read, so the deck still refuses to merge
+one whose plan was not applied. With none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED and
+MORE. An `atlantis apply` a chat leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`;
+otherwise COMMANDS TO RUN lists it to copy. `bin/deckd doctor` lists which tools are on.
 
 ## Commands a chat leaves you
 
@@ -143,7 +149,7 @@ deckd runs inside the Stream Deck app, so macOS asks on the app's behalf:
 
 | For | Permission | Why |
 | --- | --- | --- |
-| Terminal and browser tabs | Automation (Stream Deck controls Terminal and your browser) | to list tabs and bring one forward |
+| Terminal and browser tabs | Automation (Stream Deck controls Terminal and each browser it shows tabs from; macOS asks once for each) | to list tabs and bring one forward |
 | Zoom | Accessibility | Zoom has no scripting; its Meeting menu is read and pressed instead |
 | Google Meet, Teams on the web | none from macOS; you load the browser extension | see below |
 | Slack | none | the unread badge comes from the Dock; channels open through `slack://` links |

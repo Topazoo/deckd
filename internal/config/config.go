@@ -33,6 +33,9 @@ type Config struct {
 	ReviewBot string `json:"reviewBot,omitempty"`
 	// Browser is the app web links open in, such as "Dia" or "Safari". Empty: the system default.
 	Browser string `json:"browser,omitempty"`
+	// Browsers are the browsers whose tabs the deck lists, together on one page, such as ["Dia", "Google Chrome"].
+	// Empty: the one Browser names. Links still open in Browser.
+	Browsers []string `json:"browsers,omitempty"`
 	// BrowserSkip are URL patterns that open with the system default even when Browser is set (Slack links, which
 	// the Slack app handles).
 	BrowserSkip []string `json:"browserSkip,omitempty"`
@@ -145,7 +148,7 @@ func (c *Config) ToolOn(name string) bool {
 	case "slack":
 		return c.Slack.Team != "" || len(c.Slack.Channels) > 0
 	case "browser":
-		return c.Browser != ""
+		return len(c.TabBrowsers()) > 0
 	case "docs":
 		return len(c.Docs) > 0
 	case "sites":
@@ -304,6 +307,16 @@ func (c *Config) fill() {
 		c.problems = append(c.problems, fmt.Sprintf("browser %q is not an app name; links open in the system default", c.Browser))
 		c.Browser = ""
 	}
+	browsers := c.Browsers[:0:0]
+	for _, b := range c.Browsers {
+		switch {
+		case !appName.MatchString(b):
+			c.problems = append(c.problems, fmt.Sprintf("browsers: %q is not an app name and is left out", b))
+		case !slices.Contains(browsers, b):
+			browsers = append(browsers, b)
+		}
+	}
+	c.Browsers = browsers
 	apps := c.Apps[:0:0]
 	for _, a := range c.Apps {
 		if appName.MatchString(a) {
@@ -331,8 +344,8 @@ func (c *Config) fill() {
 		}
 	}
 	c.Tools = tools
-	if slices.Contains(c.Tools, "browser") && c.Browser == "" {
-		c.problems = append(c.problems, `tools: "browser" lists tabs only from the browser "browser" names (Dia, Chrome, Safari...)`)
+	if slices.Contains(c.Tools, "browser") && len(c.TabBrowsers()) == 0 {
+		c.problems = append(c.problems, `tools: "browser" lists tabs only from the browsers "browsers" or "browser" name (Dia, Chrome, Safari...)`)
 	}
 	if c.SSOSession != "" && !ssoName.MatchString(c.SSOSession) {
 		c.problems = append(c.problems, fmt.Sprintf("ssoSession %q is not a session name; SSO sign-in is off", c.SSOSession))
@@ -437,6 +450,17 @@ func (c *Config) Launcher(link string) *Launcher {
 		if c.Launchers[i].Matches(link) {
 			return &c.Launchers[i]
 		}
+	}
+	return nil
+}
+
+// TabBrowsers are the browsers whose tabs the deck lists: Browsers, else the one Browser names, else none.
+func (c *Config) TabBrowsers() []string {
+	if len(c.Browsers) > 0 {
+		return c.Browsers
+	}
+	if c.Browser != "" {
+		return []string{c.Browser}
 	}
 	return nil
 }
