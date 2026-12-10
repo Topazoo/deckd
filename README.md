@@ -9,7 +9,7 @@ and makes the usual next step one press:
 - **Pull requests and Terraform plans**: checks, reviews, review-bot verdicts, Atlantis plans; merge or apply with a
   hold when they are ready.
 - **AWS**: sign-in state and a key per role, each opening the console in that role.
-- **Desktop apps**: browser tabs from one browser or several on one page (Dia, Chrome, Brave, Edge, Vivaldi, Chromium
+- **Desktop apps**: browser tabs from one browser or several, a page each (Dia, Chrome, Brave, Edge, Vivaldi, Chromium
   and Safari), Slack's unread badge and your channels, and calls: mute, camera, hand and leave for Zoom, and for
   Google Meet and Microsoft Teams in the browser.
 - **Your own keys**: a script or a small Go file can add a key or a page.
@@ -90,10 +90,11 @@ invented):
 
 `bin/deckd doctor` reports any setting it could not use and why.
 
-`browser` is the app links open in. `browsers` lists the browsers whose tabs the deck shows, together on one page: the
-tab you were on last comes first, whichever browser it is in, and with two or more each tab's key names its browser
-(DIA · GITHUB). A tap brings the tab forward in its own browser. Without `browsers`, the deck shows the tabs of
-`browser`. Name a browser as its app does (`Google Chrome`) or in a word (`Chrome`, `Edge`, `Brave`).
+`browser` is the app links open in. `browsers` lists the browsers whose tabs the deck shows. With two or more, the
+home key is BROWSERS, and its page has a key for each one that is open, in the order `browsers` names them; that key
+opens the browser's own tabs, the one you were on last first. A tap brings the tab forward in its own browser. Without
+`browsers`, the deck shows the tabs of `browser`. Name a browser as its app does (`Google Chrome`) or in a word
+(`Chrome`, `Edge`, `Brave`).
 
 Keys for tools not every developer uses stay off until the settings turn them on: Atlantis, AWS, Slack, a browser's
 tabs, and docs and team-site links. A tool is on when `tools` names it (`"tools": ["atlantis", "aws"]`) or when its

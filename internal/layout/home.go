@@ -484,8 +484,10 @@ func sitesKey(in Input) Key {
 		Tap: &Action{Kind: "view", View: "sites", Label: "sites"}, Ident: "sites"}
 }
 
+// artifactsKey opens the artifacts page. Its icon is a page, not the browsers' windows: it sits on the BROWSERS
+// page beside the browsers, and is not one.
 func artifactsKey(in Input) Key {
-	return Key{Face: face.Key{Kind: face.Tile, Icon: "browsers", Name: "CLAUDE ARTIFACTS", Mark: face.MarkPage, Lane: face.Quiet},
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "file-text", Name: "CLAUDE ARTIFACTS", Mark: face.MarkPage, Lane: face.Quiet},
 		Tap: &Action{Kind: "view", View: "artifacts", Label: "artifacts"}, Ident: "artifacts"}
 }
 
