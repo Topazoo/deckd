@@ -295,6 +295,7 @@ func previewCmd(args []string) int {
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
 	desk.SetQuiet(quiet.Load)
+	desk.SetLog(logf) // Zoom's Meeting menu names, for the call keys
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
 	// The preview reads auto-approve but never acts on it: the deck's own process does.
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), nil, kick).ReadOnly()
@@ -932,6 +933,7 @@ func plugin(args []string) int {
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
 	desk.SetQuiet(quiet.Load)
+	desk.SetLog(logf) // Zoom's Meeting menu names, for the call keys
 	receipts := actions.NewReceipts(layout.ReceiptsPath)
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), approvalLog(receipts), func() {
 		if r := rt.Load(); r != nil {

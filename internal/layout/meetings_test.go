@@ -6,6 +6,7 @@ import (
 
 	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/calendar"
+	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/face"
 )
 
@@ -32,16 +33,22 @@ func TestMeetings(t *testing.T) {
 		t.Fatalf("five minutes in: %+v", k.Face)
 	}
 	x.Apps.MacMic = apps.MacMic{Known: true, Volume: 0}
-	if k := at(-2 * time.Minute)[14]; k.Face.Name != "JOIN STANDUP" || k.Face.State != "MAC MIC MUTED" {
-		t.Fatalf("JOIN covers MORE, so it says the Mac mic is muted: %+v", k.Face)
+	if k := at(-2 * time.Minute); k[14].Face.State != "STARTS IN 2M" || k[12].Face.Name != "MAC MIC MUTED" {
+		t.Fatalf("with MIC on home, MIC says the Mac is muted and JOIN keeps its time: %+v / %+v", k[12].Face, k[14].Face)
 	}
+	cfg := x.Cfg
+	x.Cfg = testCfg(t, config.Config{Grid: gridWithoutMic})
+	if k := at(-2 * time.Minute)[14]; k.Face.Name != "JOIN STANDUP" || k.Face.State != "MAC MIC MUTED" {
+		t.Fatalf("without MIC on home, JOIN covers MORE, so it says the Mac mic is muted: %+v", k.Face)
+	}
+	x.Cfg = cfg
 	x.Apps.MacMic = apps.MacMic{}
 	if k := at(11 * time.Minute)[14]; k.Ident != "more" {
 		t.Fatalf("eleven minutes in, not joined: MORE comes back: %+v", k.Face)
 	}
 	x.Apps.Call = apps.Call{App: "meet", Joined: true, Mic: "on", Cam: "on"}
-	if k := at(time.Minute)[14]; k.Ident != "call:front" {
-		t.Fatalf("in the call: GO TO MEET in the same place: %+v", k.Face)
+	if k := at(time.Minute)[14]; k.Ident != "call:page" || k.Face.Name != "MEET CALL" {
+		t.Fatalf("in the call: the call's key in the same place: %+v", k.Face)
 	}
 	x.Apps.Call = apps.Call{}
 

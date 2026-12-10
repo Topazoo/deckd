@@ -73,7 +73,7 @@ func joinKey(in Input) (Key, bool) {
 		default: // a minute or more to go: startWords says IN 3M (its own STARTS NOW is the case above)
 			state = "STARTS " + startWords(e, in.Now)
 		}
-		if macMuted(in) { // this key covers MORE, where a muted Mac mic shows: joining muted is what to know now
+		if macMuted(in) && !onHome(in, "mic") { // it covers MORE, where a muted Mac mic shows; MIC on home shows it itself
 			state = "MAC MIC MUTED"
 		}
 		return Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "JOIN " + meetingWords(e), State: state, Lane: face.Turn, Mark: face.MarkOut},

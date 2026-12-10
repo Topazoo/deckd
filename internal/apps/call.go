@@ -18,6 +18,7 @@ type Call struct {
 	Mic    string    `json:"mic"`           // "on", "off" or ""
 	Cam    string    `json:"cam"`
 	Hand   string    `json:"hand"`  // "up", "down" or "" (the app shows no such control)
+	Share  string    `json:"share"` // zoom: "on" while the screen is shared, "off", or "" (its menu shows no such item)
 	Leave  bool      `json:"leave"` // the deck can leave this call
 	Err    string    `json:"err,omitempty"`
 	Since  time.Time `json:"since"`
@@ -56,9 +57,16 @@ func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused 
 	}
 	p.mu.Lock()
 	changed = prev.App != c.App || prev.URL != c.URL || prev.Mic != c.Mic || prev.Cam != c.Cam || prev.Hand != c.Hand ||
-		prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave || st.Extension != ext || st.ExtensionRefused != unpaired
+		prev.Share != c.Share || prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave || st.Extension != ext ||
+		st.ExtensionRefused != unpaired
 	p.st.Call, p.st.Extension, p.st.ExtensionRefused = c, ext, unpaired
+	logf := p.logf
 	p.mu.Unlock()
+	// Zoom's Meeting menu names are what the keys click, and Zoom renames them between versions: the log keeps them,
+	// at the start of a call and when sharing starts or stops, so a key that finds no item can be put right.
+	if logf != nil && c.App == "zoom" && len(c.menu) > 0 && (prev.App != "zoom" || prev.Share != c.Share) {
+		logf("zoom: Meeting menu: %s", strings.Join(c.menu, ", "))
+	}
 	return changed, refused
 }
 
@@ -129,6 +137,12 @@ func (p *Poller) readZoom(ctx context.Context) Call {
 			c.Cam = "off"
 		case strings.HasPrefix(l, "stop video"):
 			c.Cam = "on"
+		case strings.HasPrefix(l, "stop share"):
+			c.Share = "on"
+		case strings.HasPrefix(l, "start share") || strings.HasPrefix(l, "share screen"):
+			if c.Share == "" { // "Stop Share" says sharing, whichever comes first
+				c.Share = "off"
+			}
 		case strings.HasPrefix(l, "lower hand"):
 			c.Hand = "up"
 		case strings.HasPrefix(l, "raise hand"):
@@ -140,13 +154,14 @@ func (p *Poller) readZoom(ctx context.Context) Call {
 	return c
 }
 
-// Control is a call control a key can press: mic, cam, hand or leave.
+// Control is a call control a key can press: mic, cam, hand, share or leave.
 type Control string
 
 const (
 	Mic   Control = "mic"
 	Cam   Control = "cam"
 	Hand  Control = "hand"
+	Share Control = "share" // zoom: starting opens Zoom's picker of what to show; stopping stops
 	Leave Control = "leave"
 )
 
@@ -187,6 +202,7 @@ func zoomItem(menu []string, ctl Control) string {
 		Mic:   {"mute audio", "unmute audio"},
 		Cam:   {"start video", "stop video"},
 		Hand:  {"raise hand", "lower hand"},
+		Share: {"stop share", "start share", "share screen"},
 		Leave: {"leave meeting", "end meeting"},
 	}[ctl]
 	for _, want := range names {
@@ -200,4 +216,6 @@ func zoomItem(menu []string, ctl Control) string {
 	return ""
 }
 
-var plainName = regexp.MustCompile(`^[A-Za-z][A-Za-z ./'-]{0,60}$`)
+// plainName is a menu name the deck will click: letters, spaces and a little punctuation, and the ellipsis Mac menus end
+// an item that opens a window with ("Share Screen…").
+var plainName = regexp.MustCompile(`^[A-Za-z][A-Za-z ./'-]{0,60}…?$`)

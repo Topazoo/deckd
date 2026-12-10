@@ -10,8 +10,8 @@ and makes the usual next step one press:
   hold when they are ready.
 - **AWS**: sign-in state and a key per role, each opening the console in that role.
 - **Desktop apps**: browser tabs from one browser or several, a page each (Dia, Chrome, Brave, Edge, Vivaldi, Chromium
-  and Safari), Slack's unread badge and your channels, and calls: mute, camera, hand and leave for Zoom, and for
-  Google Meet and Microsoft Teams in the browser.
+  and Safari), Slack's unread badge and your channels, and calls in Zoom, and in Google Meet and Microsoft Teams in the
+  browser: mute and camera on home, and a page for the call with the hand, leaving, and sharing the screen in Zoom.
 - **Your own keys**: a script or a small Go file can add a key or a page.
 
 deckd is not tied to Claude: Claude Code is its first and deepest integration, and each integration adds its own
@@ -101,8 +101,8 @@ tabs, and docs and team-site links. A tool is on when `tools` names it (`"tools"
 own settings are there (`atlantisUser` for Atlantis; `ssoSession`, `aws` or `awsPortal` for AWS; `slack`; `browser` or
 `browsers`; `docs`; `sites`). A tool that is off has no keys, on home or on MORE, and the deck does not check AWS,
 Slack or the browser for it. Atlantis's statuses on a pull request are still read, so the deck still refuses to merge
-one whose plan was not applied. With none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED and
-MORE. An `atlantis apply` a chat leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`;
+one whose plan was not applied. With none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED, MIC,
+CAMERA and MORE. Docs and team-site links, when on, are on the BROWSERS page and on MORE. An `atlantis apply` a chat leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`;
 otherwise COMMANDS TO RUN lists it to copy. `bin/deckd doctor` lists which tools are on.
 
 ## Commands a chat leaves you
@@ -177,7 +177,7 @@ feed is in the Keychain.
 | AWS | sign-in expiry, which roles answer now | the SSO cache's expiry time and `aws sts get-caller-identity` per role |
 | Browsers | open tabs; a link opens in the tab that already shows it | AppleScript (Dia, Chrome, Brave, Edge, Vivaldi, Chromium, Safari) |
 | Slack | unread badge | `lsappinfo` |
-| Zoom | mic, camera, hand, leave | the Meeting menu, through System Events |
+| Zoom | mic, camera, hand, leave, sharing the screen | the Meeting menu, through System Events |
 | Google Meet, Microsoft Teams (web) | mic, camera, hand, leave | the deckd calls browser extension, over a WebSocket on 127.0.0.1 |
 | Calendar | the next day's meetings and their Meet, Zoom or Teams links | the calendar's iCalendar feed, its address kept in the Keychain |
 
@@ -194,6 +194,21 @@ Claude Code gives those figures only to its status line command, so the deck rea
 `deckd statusline` keeps the two percentages and their reset times in `~/.deckd/statusline.json` and prints nothing,
 so the status line itself stays empty. Claude Code has one status line, so this replaces any you already have.
 
+### Calls
+
+Home has MIC and CAMERA. In a call the deck can read, they are the call's own mute and camera, so the call app shows
+the change too. Outside a call, MIC is the Mac's microphone (MAC MIC ON, MAC MIC MUTED), which mutes you in any app,
+including calls the deck cannot read, such as a Slack huddle; CAMERA says NO CALL and does nothing. If the Mac's
+microphone is muted while the call's mic is on, the call hears nothing, so MIC says MAC MIC MUTED and a tap unmutes the
+Mac.
+
+In a call, the last key of the call row (the bottom row) names the call and how long it has run (ZOOM CALL, IN CALL
+12M) and opens its page: the mic, the camera, SHARE SCREEN, the hand, LEAVE CALL (a hold) and GO TO ZOOM, with MORE in
+its usual corner. In Zoom, SHARE SCREEN opens Zoom's own picker of what to show, and while you share, the same key
+stops sharing. The deck cannot share in Meet or Teams, so their page has no SHARE SCREEN key; GO TO MEET brings the
+call forward to share there. A `grid` without `mic` gives a call the whole call row instead: mic, camera, hand, leave
+and the call.
+
 ### Calendar
 
 The deck reads your meetings from your calendar's private iCalendar address, so the calendar does not have to be in
@@ -207,7 +222,7 @@ security add-generic-password -U -s "deckd calendar" -a ics -w
 and paste the address when it asks. Set `calendarEmail` to your own address so meetings you declined stay off the
 deck. `bin/deckd doctor` reads the feed once and says how many meetings it found. MORE then has a MEETINGS key, and
 from five minutes before a meeting with a video link until ten minutes after it starts, the last key of the call row
-on the home page says JOIN; once you are in the call, the same key takes you back to it.
+on the home page says JOIN; once you are in the call, the same key opens the call's page.
 
 ## Extending deckd
 

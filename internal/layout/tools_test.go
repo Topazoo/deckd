@@ -12,14 +12,14 @@ import (
 )
 
 // A deck with no settings shows nothing about tools someone may not use: no AWS, PLANS, SLACK, browser, docs or
-// sites keys, only chats, commands, PRs, Claude use and MORE (2026-12-08: "Atlantis is not a feature every developer
-// uses").
+// sites keys, only chats, commands, PRs, Claude use, the microphone and camera, and MORE (2026-12-08: "Atlantis is
+// not a feature every developer uses").
 func TestADeckWithNoSettingsShowsNoToolKeys(t *testing.T) {
 	x := inp(t, snapOf(), NewMemory())
 	x.Cfg = bareCfg(t, config.Config{})
 	want := [][]string{
 		{"chats", "chats", "chats", "allchats", "newchat"},
-		{"commands", "prs", "usage", "blank", "blank"},
+		{"commands", "prs", "usage", "mic", "camera"},
 		{"blank", "blank", "blank", "blank", "more"},
 	}
 	if g := gridOf(x); !reflect.DeepEqual(g, want) {
