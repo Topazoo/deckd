@@ -57,6 +57,21 @@ func ShortRepo(r string) string {
 	return strings.Join(ws, " ")
 }
 
+// repoNumber names a PR or issue for a key as its repo and number, dropping the repo's last words while the name
+// does not pass fits, the key's own test (QUARTERLY LEDGER #32), down to the number alone.
+func repoNumber(repo, n string, fits func(string) bool) string {
+	words := strings.Fields(strings.ToUpper(repo))
+	for ; len(words) > 0; words = words[:len(words)-1] {
+		if s := strings.Join(words, " ") + " #" + n; fits(s) {
+			return s
+		}
+	}
+	return "#" + n
+}
+
+// stateFits is whether s fits a key's last line.
+func stateFits(s string) bool { return render.Fits(s, 19) }
+
 // Age is a short age: now, 4m, 3h, 2d.
 func Age(d time.Duration) string {
 	m := d.Minutes()
@@ -102,6 +117,8 @@ func labelItem(s live.SessionSnap) label.Item {
 	if !render.CanShow(it.Title) {
 		it.Title = ""
 	}
+	// Characters no font has (an emoji) are taken out, so the words are measured and centred as drawn.
+	it.Name, it.Title = render.Drawable(it.Name), render.Drawable(it.Title)
 	if it.Hint == "" && len(s.Jira) > 0 {
 		it.Hint = s.Jira[0]
 	}

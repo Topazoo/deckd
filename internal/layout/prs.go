@@ -98,6 +98,11 @@ func reason(refusal string, p github.PR) string {
 
 func prName(p github.PR) string { return strings.ToUpper(ShortRepo(p.Repo)) + " #" + itoa(p.Number) }
 
+// prNameFor is prName as a key with the fit test fits can show it: a long repo loses its last words.
+func prNameFor(p github.PR, fits func(string) bool) string {
+	return repoNumber(ShortRepo(p.Repo), itoa(p.Number), fits)
+}
+
 // prsPage lists your open PRs: ready first, then broken, then waiting on others; newest push first within each.
 func prsPage(in Input) [N]Key {
 	prs := myPRs(in)
@@ -133,7 +138,7 @@ func prsPage(in Input) [N]Key {
 	})
 	items := make([]Key, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "git-pull-request", Name: prName(r.p), State: r.word, Lane: r.lane, Mark: face.MarkPage},
+		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "git-pull-request", Name: prNameFor(r.p, render.TileNameFits), State: r.word, Lane: r.lane, Mark: face.MarkPage},
 			Tap: &Action{Kind: "view", View: "pr", ID: r.p.Key, Label: "PR " + r.p.Key}, Ident: "prs:" + r.p.Key})
 	}
 	state := fmt.Sprintf("%d OPEN", len(rows))
@@ -245,7 +250,7 @@ func prPage(in Input) [N]Key {
 	for i := range k {
 		k[i] = blank()
 	}
-	k[0], k[1] = backKey(), titleKey(prName(p), word)
+	k[0], k[1] = backKey(), titleKey(prNameFor(p, render.FlatFits), word)
 	k[2] = Key{Face: face.Key{Kind: face.Flat, Name: fitTitle(p.Title)}, Ident: "pr:title:" + p.Key}
 	if config.WebURL(p.URL) {
 		k[3] = urlKey("github-logo", "OPEN ON GITHUB", "", p.URL, "pr:open:"+p.Key)
@@ -477,7 +482,7 @@ func planPage(in Input) [N]Key {
 	k[0], k[1] = backKey(), titleKey("APPLY", fitWords(19, planWhere(g), planProject(g)))
 	k[2] = Key{Face: face.Key{Kind: face.Flat, Name: fitTitle(p.Title)}, Ident: "plan:title:" + g.Cmd}
 	if config.WebURL(p.URL) {
-		k[3] = urlKey("github-logo", "OPEN ON GITHUB", prName(p), p.URL, "plan:open:"+g.Cmd)
+		k[3] = urlKey("github-logo", "OPEN ON GITHUB", prNameFor(p, stateFits), p.URL, "plan:open:"+g.Cmd)
 	}
 	k[4] = itsChatKey(in, g.Key(), "PLAN")
 	k[5] = planKey(p, g)
