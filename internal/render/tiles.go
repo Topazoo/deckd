@@ -806,6 +806,13 @@ func Fits(s string, px float64) bool {
 	return Advance(strings.ToUpper(strings.TrimSpace(s)), px, fontLabel) <= stateW
 }
 
+// TileNameFits reports whether s fits a tile's name under its icon, above a state line: two lines at 19 px or larger,
+// as the tile fits it.
+func TileNameFits(s string) bool {
+	_, _, ok := fitLines(upperWords(s), nil, 24, []float64{21, 19}, fontLabel, wordsW)
+	return ok
+}
+
 // FlatFits reports whether words fit a flat key with no icon (up to three lines at 19 px or larger).
 func FlatFits(s string) bool {
 	lines, _, _ := flatLines(upperWords(s), nil)

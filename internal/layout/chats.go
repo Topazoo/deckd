@@ -101,6 +101,8 @@ func offerPage(in Input, s live.SessionSnap) (*Action, bool) {
 			if atlantisOn(in) {
 				return &Action{Kind: "view", View: "plan", ID: g.Gate.Cmd, Label: "plan " + g.Gate.Key()}, true
 			}
+		case gates.Batch: // a chain of merges and applies: this chat's commands, where the chain holds after its checks
+			return &Action{Kind: "view", View: "commands", ID: s.ID, Label: "commands of " + DisplayName(s)}, true
 		}
 		return nil, false
 	}
