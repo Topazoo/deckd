@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/topazoo/deckd/internal/engine/gates"
+	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/engine/model"
 	"github.com/topazoo/deckd/internal/layout"
@@ -142,5 +144,177 @@ func TestRunInChatDryRun(t *testing.T) {
 	env.DryRun = true
 	if out := env.Perform(context.Background(), runAct(offered), true); !out.OK || out.Word != "DRY RUN" || len(*calls) != 0 {
 		t.Fatalf("%+v, calls %+v", out, *calls)
+	}
+}
+
+const mergeOffered = "gh pr merge 11 -R acme/widgets --squash"
+
+// mergeChat is a chat idle at its prompt whose last reply asks you to merge acme/widgets#11.
+func mergeChat() live.SessionSnap {
+	g := gates.Parse(mergeOffered)
+	return live.SessionSnap{ID: "s1", Pid: 4242, Tty: "ttys004", Status: "idle", Version: "2.1.339",
+		Gates: []live.GateSnap{{Gate: g, Offer: model.Offer{Kind: g.Kind, Cmd: mergeOffered, Verb: "MERGE"}}}}
+}
+
+// widgetsPR is acme/widgets#11 in state, with every check passed.
+func widgetsPR(state string) github.PR {
+	return github.PR{Key: "acme/widgets#11", Repo: "acme/widgets", Number: 11, State: state, Author: "tester", Mergeable: "MERGEABLE",
+		Checks: "pass", Review: "APPROVED", Bot: "approved", MergeState: "CLEAN", HeadOid: strings.Repeat("c", 40), ReadAt: time.Now()}
+}
+
+// gateEnv is runEnv with merges, applies and running in chats on, as the invented GitHub user "tester". GitHub answers
+// each read with the next of answers (the last one repeats), the read back after a typed merge is quick, and the deck
+// running gh itself fails the test.
+func gateEnv(t *testing.T, s live.SessionSnap, answers ...github.PR) (*Env, *[]call, *int) {
+	t.Helper()
+	prev := gates.Login()
+	gates.SetMe("tester")
+	t.Cleanup(func() { gates.SetMe(prev) })
+	wait, n := MergeReadWait, MergeReads
+	MergeReadWait, MergeReads = time.Millisecond, 3
+	t.Cleanup(func() { MergeReadWait, MergeReads = wait, n })
+	env, calls := runEnv(t, s, "S+   ttys004\n", "ok\n")
+	env.Cfg.Gates = []string{"merge", "apply", "run"}
+	reads := 0
+	env.Fetch = func(ctx context.Context, keys []string) (map[string]github.PR, error) {
+		p := answers[len(answers)-1]
+		if reads < len(answers) {
+			p = answers[reads]
+		}
+		reads++
+		return map[string]github.PR{p.Key: p}, nil
+	}
+	env.Exec = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		t.Errorf("the deck ran %s %q itself", name, args)
+		return nil, nil
+	}
+	return env, calls, &reads
+}
+
+func mergeAct(head string) layout.Action {
+	g := gates.Parse(mergeOffered)
+	return layout.Action{Kind: "gateInChat", Gate: &g, Heads: map[string]string{"acme/widgets#11": head}, Session: "s1", Tty: "ttys004",
+		Text: mergeOffered, Label: "merge acme/widgets#11 in its chat"}
+}
+
+// A merge a chat asked for is typed into that chat once the deck's checks pass (note 88): the command the deck
+// checked, pinned to the head it read, so the chat runs it in its own shell and sees it done. GitHub is then read
+// until it says merged. A tap does nothing, and the deck never runs gh itself.
+func TestAMergeIsTypedIntoTheChatThatAskedForIt(t *testing.T) {
+	ctx := context.Background()
+	open, merged := widgetsPR("OPEN"), widgetsPR("MERGED")
+	env, calls, reads := gateEnv(t, mergeChat(), open, open, merged)
+	if out := env.Perform(ctx, mergeAct(open.HeadOid), false); out.OK || len(*calls) != 0 || *reads != 0 {
+		t.Fatalf("tap: %+v, calls %+v, reads %d", out, *calls, *reads)
+	}
+	out := env.Perform(ctx, mergeAct(open.HeadOid), true)
+	if !out.OK || out.Word != "MERGED" || strings.Join(out.Lines, " ") != "MERGED IN THE CHAT" {
+		t.Fatalf("hold: %+v, calls %+v", out, *calls)
+	}
+	line := "gh pr merge 11 --repo acme/widgets --squash --match-head-commit " + open.HeadOid
+	if len(*calls) != 2 || (*calls)[0].name != ps || (*calls)[1].name != osascript || (*calls)[1].args[3] != chatKeys(line) {
+		t.Fatalf("typed: %+v", *calls)
+	}
+	rs := receipts(t, env)
+	if len(rs) != 2 || rs[0].Kind != "gateInChat" || rs[1].OK == nil || !*rs[1].OK || rs[1].Word != "MERGED" ||
+		!strings.Contains(strings.Join(rs[1].Cmd, " "), "! "+line) {
+		t.Fatalf("receipts: %+v", rs)
+	}
+}
+
+// Before it types, the deck checks the PR as its own merge would and reads the chat again; any refusal types nothing.
+func TestAMergeInItsChatChecksFirst(t *testing.T) {
+	ctx := context.Background()
+	open := widgetsPR("OPEN")
+	review := open
+	review.Review, review.MergeState = "REVIEW_REQUIRED", "BLOCKED"
+	pushed := open
+	pushed.HeadOid = strings.Repeat("d", 40)
+	busy := mergeChat()
+	busy.Status = "busy"
+	done := mergeChat()
+	done.Gates = nil
+	all := []string{"merge", "apply", "run"}
+	cases := []struct {
+		name  string
+		s     live.SessionSnap
+		pr    github.PR
+		gates []string
+		want  string
+	}{
+		{"needs a review", mergeChat(), review, all, "NEEDS A REVIEW"},
+		{"a push since the key was drawn", mergeChat(), pushed, all, "NEW COMMITS"},
+		{"merged before the hold", mergeChat(), widgetsPR("MERGED"), all, "ALREADY MERGED"},
+		{"the chat is busy", busy, open, all, "CHAT IS BUSY"},
+		{"the chat no longer asks", done, open, all, "NOT ASKED NOW"},
+		{"running in chats is off", mergeChat(), open, []string{"merge"}, "RUNNING IS OFF"},
+		{"merging is off", mergeChat(), open, []string{"run"}, "GATES OFF"},
+	}
+	for _, c := range cases {
+		env, calls, _ := gateEnv(t, c.s, c.pr)
+		env.Cfg.Gates = c.gates
+		out := env.Perform(ctx, mergeAct(open.HeadOid), true)
+		if out.OK || out.Word != c.want {
+			t.Errorf("%s: %+v, want %s", c.name, out, c.want)
+		}
+		for _, cl := range *calls {
+			if cl.name == osascript {
+				t.Errorf("%s: typed %q", c.name, cl.args)
+			}
+		}
+	}
+}
+
+// Typed, but GitHub never says merged (gh failed in the chat, say): the key says to look at the chat, not MERGED.
+func TestAMergeTypedButNotMergedSaysSeeTheChat(t *testing.T) {
+	open := widgetsPR("OPEN")
+	env, calls, reads := gateEnv(t, mergeChat(), open)
+	out := env.Perform(context.Background(), mergeAct(open.HeadOid), true)
+	if out.OK || out.Word != "SEE THE CHAT" || len(*calls) != 2 || *reads != 1+MergeReads {
+		t.Fatalf("%+v, calls %+v, reads %d", out, *calls, *reads)
+	}
+}
+
+// An apply a chat asked for is typed into that chat the same way: its Atlantis comment, as the deck checked it. Its
+// result is read back from Atlantis's answer later, as the deck's own apply's is.
+func TestAnApplyIsTypedIntoTheChatThatAskedForIt(t *testing.T) {
+	cmd := `gh pr comment 7 -R acme/infra --body "atlantis apply -d prod"`
+	g := gates.Parse(cmd)
+	s := live.SessionSnap{ID: "s1", Pid: 4242, Tty: "ttys004", Status: "idle", Version: "2.1.339",
+		Gates: []live.GateSnap{{Gate: g, Offer: model.Offer{Kind: g.Kind, Cmd: cmd, Verb: "APPLY"}}}}
+	p := github.PR{Key: "acme/infra#7", Repo: "acme/infra", Number: 7, State: "OPEN", Author: "tester", Mergeable: "MERGEABLE",
+		Checks: "pass", Review: "APPROVED", Bot: "approved", MergeState: "CLEAN", HeadOid: strings.Repeat("e", 40), ReadAt: time.Now(),
+		Atlantis: &github.Atlantis{Projects: []github.AtlantisProject{{Dir: "prod", Workspace: "default", Plan: "planned", Changes: true}}}}
+	env, calls, _ := gateEnv(t, s, p)
+	env.Cfg.Tools = append(env.Cfg.Tools, "atlantis") // applies need Atlantis named in the settings
+	act := layout.Action{Kind: "gateInChat", Gate: &g, Heads: map[string]string{p.Key: p.HeadOid}, Session: "s1", Tty: "ttys004", Text: cmd}
+	out := env.Perform(context.Background(), act, true)
+	if !out.OK || out.Word != "APPLY SENT" || !out.Pending {
+		t.Fatalf("%+v, calls %+v", out, *calls)
+	}
+	if want := chatKeys(`gh pr comment 7 --repo acme/infra --body 'atlantis apply -d prod'`); len(*calls) != 2 || (*calls)[1].args[3] != want {
+		t.Fatalf("typed: %+v", *calls)
+	}
+}
+
+// A merge the deck ran itself says MERGED: ALREADY MERGED is for a PR merged before the hold. The deck said ALREADY
+// MERGED over a merge it had just done (2026-12-09).
+func TestAMergeTheDeckRanSaysMerged(t *testing.T) {
+	open, merged := widgetsPR("OPEN"), widgetsPR("MERGED")
+	env, _, _ := gateEnv(t, mergeChat(), open, merged)
+	ran := 0
+	env.Exec = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		ran++
+		return []byte("merged"), nil
+	}
+	g := gates.Parse(mergeOffered)
+	act := layout.Action{Kind: "gate", Gate: &g, Heads: map[string]string{open.Key: open.HeadOid}, Label: "merge acme/widgets#11"}
+	if out := env.Perform(context.Background(), act, true); !out.OK || out.Word != "MERGED" || ran != 1 {
+		t.Fatalf("a merge the deck ran: %+v, ran %d", out, ran)
+	}
+	env2, _, _ := gateEnv(t, mergeChat(), merged)
+	env2.Exec = env.Exec
+	if out := env2.Perform(context.Background(), act, true); out.OK || out.Word != "ALREADY MERGED" || ran != 1 {
+		t.Fatalf("merged before the hold: %+v, ran %d", out, ran)
 	}
 }

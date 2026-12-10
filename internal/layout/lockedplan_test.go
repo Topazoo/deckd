@@ -46,7 +46,7 @@ func TestALockedPlanSaysSoOnEveryKey(t *testing.T) {
 	g := x.Snap.Sessions[0].Gates[0]
 	g.Check = gates.Preflight(g.Gate, &p, p.ReadAt)
 	x.Snap.Sessions[0].Gates[0] = g
-	for name, k := range map[string]Key{"merge": mergeKey(x, p), "apply": applyKey(x, g)} {
+	for name, k := range map[string]Key{"merge": mergeKey(x, p), "apply": applyKey(x, g, x.Snap.Sessions[0])} {
 		if k.Face.State != "LOCKED BY #1157" {
 			t.Errorf("%s key: %q", name, k.Face.State)
 		}

@@ -243,50 +243,64 @@ func Run(ctx context.Context, g Gate, seen Seen, fetch Fetcher, exec Exec, dryRu
 	return runOne(ctx, g, seen, fetch, exec, dryRun)
 }
 
-func runOne(ctx context.Context, g Gate, seen Seen, fetch Fetcher, exec Exec, dryRun bool) Result {
+// Checked reads a merge's or an apply's PR again, checks it as a hold does (the head the key showed, then Preflight,
+// reading again while GitHub says CHECKING), and gives the gh arguments that do it, pinned to the head it checked.
+// word is why it may not run now, and args is nil then. The deck's own run and a run typed into the chat that asked
+// for it (actions' gateInChat) share it, so both make the same checks.
+func Checked(ctx context.Context, g Gate, seen Seen, fetch Fetcher) (args []string, word string) {
 	if g.Kind != Merge && g.Kind != Apply {
-		return Result{Word: "RUN BY HAND"}
+		return nil, "RUN BY HAND"
 	}
 	key := g.Key()
 	if key == "" {
-		return Result{Word: "NO PR"}
+		return nil, "NO PR"
 	}
-	prs, err := fetch(ctx, []string{key})
-	if err != nil {
-		return Result{Word: "NO GITHUB"}
+	read := func() (github.PR, string) {
+		prs, err := fetch(ctx, []string{key})
+		if err != nil {
+			return github.PR{}, "NO GITHUB"
+		}
+		p, ok := prs[key]
+		if !ok {
+			return github.PR{}, "NO PR DATA"
+		}
+		if h := seen[key]; h != "" && p.HeadOid != h {
+			return p, "NEW PUSH"
+		}
+		return p, ""
 	}
-	p, ok := prs[key]
-	if !ok {
-		return Result{Word: "NO PR DATA"}
-	}
-	if h := seen[key]; h != "" && p.HeadOid != h {
-		return Result{Word: "NEW PUSH"}
+	p, w := read()
+	if w != "" {
+		return nil, w
 	}
 	c := Preflight(g, &p, p.ReadAt)
 	for i := 0; c.Refusal == "CHECKING" && i < CheckReads; i++ {
 		select {
 		case <-ctx.Done():
-			return Result{Word: "CHECKING"}
+			return nil, "CHECKING"
 		case <-time.After(CheckWait):
 		}
-		if prs, err = fetch(ctx, []string{key}); err != nil {
-			return Result{Word: "NO GITHUB"}
-		}
-		if p, ok = prs[key]; !ok {
-			return Result{Word: "NO PR DATA"}
-		}
-		if h := seen[key]; h != "" && p.HeadOid != h {
-			return Result{Word: "NEW PUSH"}
+		if p, w = read(); w != "" {
+			return nil, w
 		}
 		c = Preflight(g, &p, p.ReadAt)
 	}
 	if c.Refusal != "" {
-		return Result{Word: c.Refusal}
+		return nil, c.Refusal
 	}
 	a := Argv(g, &p)
 	if a == nil {
-		return Result{Word: "CAN'T BUILD"}
+		return nil, "CAN'T BUILD"
 	}
+	return a, ""
+}
+
+func runOne(ctx context.Context, g Gate, seen Seen, fetch Fetcher, exec Exec, dryRun bool) Result {
+	a, word := Checked(ctx, g, seen, fetch)
+	if word != "" {
+		return Result{Word: word}
+	}
+	key := g.Key()
 	argv := append([]string{github.GH}, a...)
 	if dryRun {
 		return Result{OK: true, DryRun: true, Word: "DRY RUN", Argv: argv}

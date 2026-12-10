@@ -55,7 +55,7 @@ On top of that, each kind of Do is off until your settings turn it on:
 | sign-in | an SSO session in your settings or `~/.aws/config` | the approval in the browser stays yours |
 | new session | a launcher in your settings | the link must match your launcher's pattern and hold only letters, digits and `./_?=&%:+~#-` |
 | script hold | a `hold` command in your settings | the command comes from your settings only, never from what the script prints |
-| run in chat | `"gates": ["run"]` | read again before typing: the chat still offers that exact command; Claude Code reports it idle, and it is 2.1.333 or later; one line of at most 1,500 bytes with no control characters, line separators or broken UTF-8; no `~/.claude/keybindings.json`; the chat's process is in the foreground of its tab and not stopped. Never a merge or an apply |
+| run in chat | `"gates": ["run"]` | read again before typing: the chat still offers that exact command; Claude Code reports it idle, and it is 2.1.333 or later; one line of at most 1,500 bytes with no control characters, line separators or broken UTF-8; no `~/.claude/keybindings.json`; the chat's process is in the foreground of its tab and not stopped. A merge or an apply a chat asked for goes in only after the gate check below passes, and as the command the deck built and checked (pinned to the head with `--match-head-commit`, every word quoted for the shell), never the chat's own line |
 
 The gate check runs again on a fresh read of the PR when the hold completes, and refuses with the first thing to
 fix: merged or closed, not your PR (or an author you list in `trustedAuthors`), a newer push than the key showed, a

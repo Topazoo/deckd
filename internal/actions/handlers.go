@@ -283,7 +283,11 @@ func runGate(ctx context.Context, e *Env, a layout.Action) Result {
 		return Result{Word: "GATES OFF"} // the person has not turned this kind of gate on (config "gates")
 	}
 	res := gates.Run(ctx, *a.Gate, gates.Seen(a.Heads), e.Fetch, e.Exec, e.DryRun)
-	r := Result{OK: res.OK, Word: layout.Plain(res.Word), Out: res.Out, Cmd: res.Argv, Checks: map[string]any{"heads": a.Heads}}
+	word := res.Word
+	if !res.OK {
+		word = layout.Plain(word) // a refusal in plain words; MERGED from a merge that ran is not ALREADY MERGED
+	}
+	r := Result{OK: res.OK, Word: word, Out: res.Out, Cmd: res.Argv, Checks: map[string]any{"heads": a.Heads}}
 	for _, s := range res.Steps {
 		if len(s.Argv) > 0 {
 			r.Cmd = append(r.Cmd, strings.Join(s.Argv, " "))

@@ -115,8 +115,15 @@ Before it types, deckd reads the chat again, and types nothing unless all of the
 - the chat's Claude Code is the program in front on its Terminal tab.
 
 Anything you had typed at that chat's prompt is put aside first (Claude Code's ctrl+s) and comes back after the
-command runs. A command over several lines (a heredoc) is copied, not run. Merges and applies never go this way: on
-COMMANDS, their hold is the same checked merge or apply as on their PR or plan page.
+command runs. A command over several lines (a heredoc) is copied, not run.
+
+A merge or an apply a chat asked for goes into that chat too, so the chat sees it done, but only after the deck's own
+checks: the hold reads the PR again and checks it as the deck's own merge or apply would (CI, the review, the commit
+you saw, Atlantis's plan), then types the command it checked, pinned to that commit
+(`gh pr merge 11 --repo acme/widgets --squash --match-head-commit <sha>`), in place of the chat's own line. The key
+says MERGED once GitHub does. This holds on COMMANDS and on the PR or plan page, whose hold reads TO MERGE IN CHAT.
+While the chat is busy, the key says CHAT IS BUSY and waits. A merge no chat asked for, and one whose chat the deck
+cannot type into (no Terminal tab, an older Claude Code), is run by the deck itself, as it is with `run` off.
 
 A key whose command cannot run or merge right now says why when you hold it, and does nothing else: CAN'T RUN, CHAT
 IS BUSY; CAN'T MERGE, NOT YOUR PR. A quick tap still copies it.

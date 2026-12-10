@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/layout"
 )
@@ -16,7 +18,16 @@ import (
 func init() {
 	// A hold that types a command a chat left you into that chat, which runs it in its own shell and sees the result.
 	Register("runInChat", Handler{Effect: Do, Run: runInChat})
+	// A hold that does a merge or an apply a chat asked for in that chat, after the deck's own checks.
+	Register("gateInChat", Handler{Effect: Do, Run: gateInChat})
 }
+
+// MergeReadWait and MergeReads pace the read back after a merge is typed into its chat: GitHub is read every
+// MergeReadWait, at most MergeReads times, until it says the PR is merged. Tests shorten them.
+var (
+	MergeReadWait = 2 * time.Second
+	MergeReads    = 20
+)
 
 // chatKeys is what the hold types into the chat's tab, in one write. Ctrl+s puts aside anything typed at the prompt,
 // and Claude Code puts it back after the command runs. Backspace leaves the shell mode a lone "!" may have left on.
@@ -47,26 +58,96 @@ end run`
 
 // runInChat types a command a chat left you into that chat's tab, as you would paste it, so the chat runs it in its
 // own shell, sees the result and carries on; the deck runs nothing itself. It is off until the settings' gates name
-// "run". Before it types, it reads the chat again:
-// the chat still offers this very command; layout.RunRefusal passes (a tab, idle at its prompt, a Claude Code the
-// keys were tried on, one line); Claude Code's keys are its own (no keybindings.json); and the chat's process is the
-// one at its tab's prompt: alive, on that tty, in the foreground and not stopped. A Claude Code put in the background
-// with ctrl+z leaves its shell at the prompt, and the shell would run the line itself.
+// "run". Before it types, it reads the chat again (askingChat, then typeIntoChat).
 func runInChat(ctx context.Context, e *Env, a layout.Action) Result {
+	s, word := askingChat(e, a)
+	if word != "" {
+		return Result{Word: word}
+	}
+	return typeIntoChat(ctx, e, s, a.Text)
+}
+
+// gateInChat does a merge or an apply a chat asked for in that chat, so the chat runs it in its own shell and sees it
+// done: a merge the deck ran itself left the chat that asked for it unaware (note 88). The deck checks first, as its
+// own merge or apply would (gates.Checked: the head the key showed, CI, the review, Atlantis), then types gh with the
+// arguments it checked, pinned to the head it read, in place of the chat's own line. Nothing is typed unless the
+// chat still asks for this merge or apply and can take the keys now (askingChat, typeIntoChat). A merge is read back
+// from GitHub until it says merged; an apply is read back from Atlantis's answer, as the deck's own apply is.
+func gateInChat(ctx context.Context, e *Env, a layout.Action) Result {
+	if a.Gate == nil || (a.Gate.Kind != gates.Merge && a.Gate.Kind != gates.Apply) {
+		return Result{Word: "NO GATE"}
+	}
+	if !layout.GateOn(e.Cfg, *a.Gate) {
+		return Result{Word: "GATES OFF"}
+	}
+	s, word := askingChat(e, a)
+	if word != "" {
+		return Result{Word: word}
+	}
+	checks := map[string]any{"heads": a.Heads}
+	args, word := gates.Checked(ctx, *a.Gate, gates.Seen(a.Heads), e.Fetch)
+	if word != "" {
+		return Result{Word: layout.Plain(word), Checks: checks}
+	}
+	r := typeIntoChat(ctx, e, s, layout.ShellLine(append([]string{"gh"}, args...)))
+	r.Checks = checks
+	if !r.OK || e.DryRun {
+		return r
+	}
+	refresh := func() {
+		if e.Hub != nil {
+			e.Hub.Refresh("github")
+		}
+	}
+	if a.Gate.Kind == gates.Apply {
+		r.Word, r.Pending, r.Lines = "APPLY SENT", true, []string{"APPLYING IT", "IN THE CHAT"}
+		refresh()
+		return r
+	}
+	key := a.Gate.Key()
+	for i := 0; i < MergeReads && ctx.Err() == nil; i++ {
+		select {
+		case <-ctx.Done():
+		case <-time.After(MergeReadWait):
+			if prs, err := e.Fetch(ctx, []string{key}); err == nil && prs[key].State == "MERGED" {
+				r.Word, r.Lines = "MERGED", []string{"MERGED", "IN THE CHAT"}
+				refresh()
+				return r
+			}
+		}
+	}
+	// Typed, but GitHub has not said merged: the chat shows what gh printed.
+	r.OK, r.Word, r.Lines = false, "SEE THE CHAT", nil
+	refresh()
+	return r
+}
+
+// askingChat is the chat a hold types into, read again: running in chats is on, the chat is open, and its last reply
+// still asks for a.Text, the line it offered. word says why not.
+func askingChat(e *Env, a layout.Action) (live.SessionSnap, string) {
 	if !e.Cfg.GateOn("run") {
-		return Result{Word: "RUNNING IS OFF"}
+		return live.SessionSnap{}, "RUNNING IS OFF"
 	}
 	if e.Snap == nil {
-		return Result{Word: "NO CHAT"}
+		return live.SessionSnap{}, "NO CHAT"
 	}
 	s, ok := sessionIn(e.Snap(), a.Session)
 	if !ok {
-		return Result{Word: "CHAT CLOSED"}
+		return live.SessionSnap{}, "CHAT CLOSED"
 	}
 	if !offers(s, a.Text) {
-		return Result{Word: "NOT ASKED NOW"}
+		return live.SessionSnap{}, "NOT ASKED NOW"
 	}
-	if w := layout.RunRefusal(s, a.Text); w != "" {
+	return s, ""
+}
+
+// typeIntoChat types line into chat s's tab, as one paste with Claude Code's shell-mode "! " in front, when it can:
+// layout.RunRefusal passes (a tab, idle at its prompt, a Claude Code the keys were tried on, one line); Claude Code's
+// keys are its own (no keybindings.json); and the chat's process is the one at its tab's prompt: alive, on that tty,
+// in the foreground and not stopped. A Claude Code put in the background with ctrl+z leaves its shell at the prompt,
+// and the shell would run the line itself.
+func typeIntoChat(ctx context.Context, e *Env, s live.SessionSnap, line string) Result {
+	if w := layout.RunRefusal(s, line); w != "" {
 		return Result{Word: w}
 	}
 	if !ttyRx.MatchString(s.Tty) || s.Pid <= 0 {
@@ -75,7 +156,7 @@ func runInChat(ctx context.Context, e *Env, a layout.Action) Result {
 	if customKeys(e) {
 		return Result{Word: "CUSTOM KEYS"}
 	}
-	cmd := []string{osascript, "-e", "(type into " + s.Tty + ")", "! " + a.Text}
+	cmd := []string{osascript, "-e", "(type into " + s.Tty + ")", "! " + line}
 	if e.DryRun {
 		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
 	}
@@ -83,7 +164,7 @@ func runInChat(ctx context.Context, e *Env, a layout.Action) Result {
 	if err != nil || !atPrompt(string(out), s.Tty) {
 		return Result{Word: "NOT AT PROMPT", Cmd: cmd, Out: strings.TrimSpace(string(out))}
 	}
-	out, err = e.Run.Output(ctx, osascript, "-e", typeIntoTab, "/dev/"+s.Tty, chatKeys(a.Text))
+	out, err = e.Run.Output(ctx, osascript, "-e", typeIntoTab, "/dev/"+s.Tty, chatKeys(line))
 	if err != nil {
 		return Result{Word: "NO TERMINAL", Cmd: cmd, Out: string(out) + " " + err.Error()}
 	}
