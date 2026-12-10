@@ -2,10 +2,10 @@ package layout
 
 import (
 	"net/url"
-	"strings"
 
 	"github.com/topazoo/deckd/internal/auto"
 	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/render"
 )
 
 // Auto-approve on the deck: a key on the MORE page and its own page. The page lists their open pull requests and
@@ -68,7 +68,7 @@ func autoPage(in Input) (title, state string, keys []Key) {
 			continue
 		}
 		word, lane := autoWord(p.Status, a.On)
-		keys = append(keys, Key{Face: face.Key{Kind: face.Tile, Icon: "git-pull-request", Name: strings.ToUpper(ShortRepo(p.Repo)) + " #" + itoa(p.Number), State: word, Lane: lane, Mark: face.MarkOut},
+		keys = append(keys, Key{Face: face.Key{Kind: face.Tile, Icon: "git-pull-request", Name: repoNumber(ShortRepo(p.Repo), itoa(p.Number), render.TileNameFits), State: word, Lane: lane, Mark: face.MarkOut},
 			Tap: &Action{Kind: "url", URL: p.URL, Label: "open " + p.Key}, Ident: "auto:pr:" + p.Key})
 	}
 	if done > 0 {

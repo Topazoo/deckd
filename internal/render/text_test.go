@@ -135,3 +135,20 @@ func TestSplitLikeJS(t *testing.T) {
 		t.Errorf("splitSpace = %q", got)
 	}
 }
+
+// Drawable takes out what no font draws (an emoji and the marks that join or vary it) and closes up the spaces, and
+// leaves the words the deck draws as they are.
+func TestDrawableTakesOutWhatNoFontDraws(t *testing.T) {
+	for in, want := range map[string]string{
+		"\U0001F4AC Team notes":    "Team notes",
+		"Ship it \u2764\ufe0f now": "Ship it now",
+		"a\u200db":                 "ab",
+		"  Release   notes ":       "Release notes",
+		"Caf\u00e9 #12 (draft)":    "Caf\u00e9 #12 (draft)",
+		"\U0001F4AC":               "",
+	} {
+		if got := Drawable(in); got != want {
+			t.Errorf("Drawable(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

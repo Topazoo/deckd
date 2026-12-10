@@ -813,6 +813,13 @@ func TileNameFits(s string) bool {
 	return ok
 }
 
+// WordsTileFits reports whether s fits a tile with no icon above a state line, as a browser tab's key: one line at
+// 30 px, else two at 21 px or larger, as the tile fits it.
+func WordsTileFits(s string) bool {
+	_, _, ok := fitLines(upperWords(s), nil, 30, []float64{27, 24, 21}, fontLabel, wordsW)
+	return ok
+}
+
 // FlatFits reports whether words fit a flat key with no icon (up to three lines at 19 px or larger).
 func FlatFits(s string) bool {
 	lines, _, _ := flatLines(upperWords(s), nil)

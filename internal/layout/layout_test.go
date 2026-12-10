@@ -402,6 +402,35 @@ func TestFailingCountMatchesThePRsPage(t *testing.T) {
 	}
 }
 
+// A PR in a repo with a long name keeps its number and the repo's first words on the PRs page and on its own page,
+// and every word on the key is drawn (a PR in a long-named repo lost words on the deck, log 2026-12-09).
+func TestALongRepoNameFitsThePRKeys(t *testing.T) {
+	p := pr("acme/quarterly-ledger-reconciliation-engine#32")
+	s := snapOf(chat("aa01", "x", "work", "WORKING", time.Minute))
+	s.PRs[p.Key] = p
+	s.Sessions[0].PRs = []string{p.Key}
+	x := inp(t, s, NewMemory())
+	x.View = View{Name: "prs"}
+	list := Layout(x)[2]
+	x.View = View{Name: "pr", ID: p.Key}
+	title := Layout(x)[1]
+	for _, k := range []Key{list, title} {
+		if !strings.HasPrefix(k.Face.Name, "QUARTERLY") || !strings.HasSuffix(k.Face.Name, " #32") {
+			t.Errorf("named %q, want the repo's first words and #32", k.Face.Name)
+		}
+		if _, over := render.Draw(k.Face); len(over) > 0 {
+			t.Errorf("%q draws with words left out: %+v", k.Face.Name, over)
+		}
+	}
+}
+
+// A chat named with an emoji is named by its words: no font draws the emoji, and leaving it in put a gap before them.
+func TestAChatNameLosesItsEmoji(t *testing.T) {
+	if got := DisplayName(chat("aa01", "\U0001F4AC release notes", "work", "WORKING", time.Minute)); got != "release notes" && got != "RELEASE NOTES" {
+		t.Fatalf("named %q", got)
+	}
+}
+
 // A merge line a chat offered keeps its own method on the PR page.
 func TestPRPageUsesTheChatsOwnMergeLine(t *testing.T) {
 	p := pr("ledgerly/api#42")

@@ -9,6 +9,7 @@ import (
 
 	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/render"
 )
 
 // The desktop apps on the deck: the browser's tabs, Slack, a Zoom or Meet call, and the AWS roles (package apps reads
@@ -83,11 +84,70 @@ func fitsHeading(s string) bool { return len([]rune(s)) <= 20 }
 // browserTabKey brings one browser tab forward.
 func browserTabKey(t apps.Tab) Key {
 	name := tabName(t)
-	f := face.Key{Kind: face.Tile, Name: name, State: apps.Site(t.URL), Mark: face.MarkOut, Lane: face.Quiet}
+	f := face.Key{Kind: face.Tile, Name: name, State: siteLine(t.URL), Mark: face.MarkOut, Lane: face.Quiet}
 	if t.Front {
 		f.State = "IN FRONT"
 	}
 	return Key{Face: f, Tap: &Action{Kind: "tab", ID: t.Window + "/" + t.ID, Label: "tab " + name}, Ident: "tab:" + t.ID}
+}
+
+// siteLine is a tab's site for its key's last line: the site's own name, else its host, with leading parts dropped
+// while it does not fit (SEC.ACME.CO for broker.sec.acme.co), never past the name the host was registered under
+// (ACME.CO, ACME.CO.UK), then that name without its ending (ACME), cut with "…" when even that is too long.
+func siteLine(u string) string {
+	s := apps.Site(u)
+	if s == "" || render.Fits(s, 19) {
+		return s
+	}
+	parts := strings.Split(s, ".")
+	least := registered(parts)
+	for len(parts) > least {
+		parts = parts[1:]
+		if t := strings.Join(parts, "."); render.Fits(t, 19) {
+			return t
+		}
+	}
+	if len(parts) > 1 && render.Fits(parts[0], 19) {
+		return parts[0]
+	}
+	return cutToFit(parts[0], func(t string) bool { return render.Fits(t, 19) })
+}
+
+// registered is how many of a host's last parts make the name it was registered under: 2 (ACME.CO), or 3 where the
+// ending is two parts (ACME.CO.UK, ACME.COM.AU).
+func registered(parts []string) int {
+	if len(parts) >= 3 && len(parts[len(parts)-2]) <= 3 {
+		return 3
+	}
+	return 2
+}
+
+// hostName names a tab by its address when its title gives no name that fits: the site's own name, else the host
+// without www. and its last part (QUARTERLYREVIEW for www.quarterlyreview.com), else as much of that as fits, cut
+// with "…"; "" for a tab with no address.
+func hostName(u string) string {
+	s := apps.Site(u)
+	if s == "" || render.WordsTileFits(s) {
+		return s
+	}
+	if i := strings.LastIndex(s, "."); i > 0 {
+		s = s[:i]
+	}
+	if render.WordsTileFits(s) {
+		return s
+	}
+	return cutToFit(s, render.WordsTileFits)
+}
+
+// cutToFit is as much of s as fits, with "…" to show the rest was cut; "" when not even one letter does.
+func cutToFit(s string, fits func(string) bool) string {
+	r := []rune(s)
+	for n := len(r) - 1; n > 0; n-- {
+		if c := string(r[:n]) + "…"; fits(c) {
+			return c
+		}
+	}
+	return ""
 }
 
 // tabName names a tab in a few words: a GitHub PR or issue by repo and number, a Meet call as such, anything else
@@ -97,7 +157,7 @@ func tabName(t apps.Tab) string {
 		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 		switch {
 		case u.Host == "github.com" && len(parts) >= 4 && (parts[2] == "pull" || parts[2] == "issues"):
-			return strings.ToUpper(ShortRepo(parts[1])) + " #" + parts[3]
+			return repoNumber(ShortRepo(parts[1]), parts[3], render.WordsTileFits)
 		case u.Host == "meet.google.com" && len(parts) == 1 && len(parts[0]) == 12:
 			return "MEET CALL"
 		}
@@ -108,16 +168,18 @@ func tabName(t apps.Tab) string {
 			title = title[:i]
 		}
 	}
+	title = render.Drawable(title) // after the split: the separators above may be characters the fonts lack
 	words := strings.FieldsFunc(strings.ToUpper(title), func(r rune) bool { return unicode.IsSpace(r) })
 	out := ""
 	for _, w := range words {
-		if len([]rune(out))+len([]rune(w))+1 > 26 {
+		next := strings.TrimSpace(out + " " + w)
+		if len([]rune(next)) > 26 || !render.WordsTileFits(next) { // a few words, and all of them on the key
 			break
 		}
-		out = strings.TrimSpace(out + " " + w)
+		out = next
 	}
-	if out == "" {
-		out = apps.Site(t.URL)
+	if out == "" { // no title, or its first word alone is too long for the key (a bare address)
+		out = hostName(t.URL)
 	}
 	if out == "" {
 		out = "NEW TAB"

@@ -10,6 +10,7 @@ import (
 	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/render"
 )
 
 // awsConfig writes an AWS CLI config with two roles on one sign-in, and points the deck at it.
@@ -130,6 +131,60 @@ func TestBrowserPageListsRecentTabsFirst(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("refused: a key opens the Automation settings")
+	}
+}
+
+// A tab's key shows all of its words: a long host shows its last parts that fit, then the name it was registered
+// under, then that name without its ending; a PR tab with a long repo drops the repo's last words; a tab named only
+// by its address shows the address without its last part, cut with "…" when even that is too long; an emoji in a
+// title is taken out. Each of these lost words or characters on the deck (log, 2026-12-09).
+func TestTabKeysShowAllTheirWords(t *testing.T) {
+	tabs := []apps.Tab{
+		{ID: "1", Title: "Broker console", URL: "https://broker.sec.acmepayments.co/queues"},
+		{ID: "2", Title: "Sign in", URL: "https://auth.platform.acmepayments.co/login"},
+		{ID: "3", Title: "Reports", URL: "https://insights.reporting.quarterlyledger.co.uk/r/1"},
+		{ID: "4", Title: "feat: add totals · Pull Request #32 · acme/quarterly-ledger-reconciliation-engine",
+			URL: "https://github.com/acme/quarterly-ledger-reconciliation-engine/pull/32"},
+		{ID: "5", Title: "birdwatchingguides.com", URL: "https://www.birdwatchingguides.com/"},
+		{ID: "6", Title: "quarterlyledgerreviewandreconciliation.com", URL: "https://www.quarterlyledgerreviewandreconciliation.com/"},
+		{ID: "7", Title: "Inbox - Mail", URL: "https://mail.example.com/"},
+		{ID: "8", Title: "\U0001F4AC Team notes - Wiki", URL: "https://wiki.example.com/notes"},
+	}
+	for _, tab := range tabs {
+		k := browserTabKey(tab)
+		host := strings.ToUpper(strings.TrimPrefix(strings.Split(strings.TrimPrefix(tab.URL, "https://"), "/")[0], "www."))
+		if _, over := render.Draw(k.Face); len(over) > 0 {
+			t.Errorf("%s: the key draws with words left out: %+v (name %q, site %q)", tab.URL, over, k.Face.Name, k.Face.State)
+		}
+		if k.Face.Name == "" || k.Face.Name == "NEW TAB" {
+			t.Errorf("%s: named %q", tab.URL, k.Face.Name)
+		}
+		if host != "GITHUB.COM" && (k.Face.State == "" || !strings.Contains(host, strings.TrimSuffix(k.Face.State, "…"))) {
+			t.Errorf("%s: site %q is not part of %s", tab.URL, k.Face.State, host)
+		}
+	}
+	want := map[string][2]string{ // name, site
+		"1": {"BROKER CONSOLE", "SEC.ACMEPAYMENTS.CO"},
+		"2": {"SIGN IN", ""},
+		"3": {"REPORTS", "QUARTERLYLEDGER"},
+		"5": {"", "BIRDWATCHINGGUIDES"},
+		"7": {"INBOX", "MAIL.EXAMPLE.COM"},
+		"8": {"TEAM NOTES", "WIKI.EXAMPLE.COM"},
+	}
+	for _, tab := range tabs {
+		w, ok := want[tab.ID]
+		if !ok {
+			continue
+		}
+		if k := browserTabKey(tab); (w[0] != "" && k.Face.Name != w[0]) || (w[1] != "" && k.Face.State != w[1]) {
+			t.Errorf("%s: %q / %q, want %q / %q", tab.URL, k.Face.Name, k.Face.State, w[0], w[1])
+		}
+	}
+	if k := browserTabKey(tabs[3]); !strings.HasPrefix(k.Face.Name, "QUARTERLY") || !strings.HasSuffix(k.Face.Name, " #32") || k.Face.State != "GITHUB" {
+		t.Errorf("a PR tab keeps its repo's first words and its number: %q / %q", k.Face.Name, k.Face.State)
+	}
+	if k := browserTabKey(tabs[5]); !strings.HasSuffix(k.Face.Name, "…") || !strings.HasPrefix(k.Face.Name, "QUARTERLY") {
+		t.Errorf("an address too long for the key is cut, not lost: %q", k.Face.Name)
 	}
 }
 
