@@ -33,7 +33,8 @@ Every action has one of three reaches, enforced in `internal/actions`:
 - **Look** stays inside the deck: views, flashes, refreshes.
 - **Go** brings something forward or puts text on your clipboard: a Terminal tab, a web page, a file, an app. Its
   receipt is written when it can be; a Go still runs when it cannot (a full disk), unlike a Do.
-- **Do** changes something outside: a merge, an apply, a sign-in, a new session, a script's own command.
+- **Do** changes something outside: a merge, an apply, a sign-in, a new session, a script's own command, a command
+  typed into a chat.
 
 A tap can only Look or Go. A **Do** runs only from a completed hold, and these checks all apply:
 
@@ -54,6 +55,7 @@ On top of that, each kind of Do is off until your settings turn it on:
 | sign-in | an SSO session in your settings or `~/.aws/config` | the approval in the browser stays yours |
 | new session | a launcher in your settings | the link must match your launcher's pattern and hold only letters, digits and `./_?=&%:+~#-` |
 | script hold | a `hold` command in your settings | the command comes from your settings only, never from what the script prints |
+| run in chat | `"gates": ["run"]` | read again before typing: the chat still offers that exact command; Claude Code reports it idle, and it is 2.1.333 or later; one line of at most 1,500 bytes with no control characters, line separators or broken UTF-8; no `~/.claude/keybindings.json`; the chat's process is in the foreground of its tab and not stopped. Never a merge or an apply |
 
 The gate check runs again on a fresh read of the PR when the hold completes, and refuses with the first thing to
 fix: merged or closed, not your PR (or an author you list in `trustedAuthors`), a newer push than the key showed, a
@@ -64,6 +66,14 @@ Commands run without a shell, by absolute path, with checked arguments. The one 
 line into a new Terminal window: its folder and prompt are single-quoted, and the tests prove the line reaches
 `claude` unchanged in sh, zsh and bash, and through AppleScript, with folder names and prompts full of quotes,
 `$(...)`, backticks and semicolons.
+
+A hold that runs a command in its chat types into that chat's own Terminal tab, found by its tty: ctrl+s, which
+puts aside anything typed at the prompt; backspace, which leaves a shell mode left on; then `! ` and the command as one
+bracketed paste, and Return. Claude Code runs it as if you had pasted it, in the chat's shell, and the chat sees the
+result. The command can hold no control characters, so it cannot end the paste early or press other keys, and it
+reaches `osascript` as an argument, never inside the script's text. The check that the chat's process is in the
+foreground of its tab matters: a Claude Code put in the background with ctrl+z leaves its shell at the prompt, and the
+shell would run the line itself.
 
 Apart from your presses, the deck asks one thing of the Stream Deck app on its own: when a 5 x 3 Stream Deck shows
 none of its keys 30 seconds after it connects, deckd asks the app, once each time deckd starts, to show deckd's own
@@ -82,8 +92,9 @@ all of it as untrusted.
 - **Links.** Only `http` and `https` links open, in your browser.
 - **Offered commands.** A `gh pr merge` or `atlantis apply` that Claude offers becomes a gate only after every flag
   and argument is checked. The command that runs is rebuilt from those checked parts, never copied from the text.
-  The deck never runs any other command a chat leaves you: COMMANDS lists it, and a tap copies it with `! ` in front
-  and brings its chat forward, where you read it and press Return yourself.
+  The deck never runs any other command a chat leaves you itself: COMMANDS lists it, and a tap copies it with `! ` in
+  front and brings its chat forward, where you read it and press Return yourself. With `run` in `gates`, a hold types
+  it into that chat instead, and the chat runs it (above).
 - **Session ids.** An id that could name a path outside `~/.claude/projects` is refused.
 - **Script output** is JSON with a fixed set of fields, cut off at 64 KB while it is read, with a 10 second limit.
 - **A crash in reading or drawing** costs that one piece and the deck carries on: a transcript line that breaks the

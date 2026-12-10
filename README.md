@@ -4,7 +4,8 @@ deckd runs an Elgato Stream Deck MK.2 as a live panel for development work on a 
 and makes the usual next step one press:
 
 - **Coding-agent chats** (Claude Code today): which chat is asking you something, waiting on a permission, stopped
-  on a usage limit or error, finished, or still working; a press brings its Terminal tab forward.
+  on a usage limit or error, finished, or still working; a press brings its Terminal tab forward, and a hold runs a
+  command the chat left you in that chat.
 - **Pull requests and Terraform plans**: checks, reviews, review-bot verdicts, Atlantis plans; merge or apply with a
   hold when they are ready.
 - **AWS**: sign-in state and a key per role, each opening the console in that role.
@@ -82,7 +83,7 @@ invented):
   },
   "calendarEmail": "you@example.com",
   "tools": ["atlantis"],
-  "gates": ["merge", "apply"]
+  "gates": ["merge", "apply", "run"]
 }
 ```
 
@@ -95,7 +96,27 @@ own settings are there (`atlantisUser` for Atlantis; `ssoSession`, `aws` or `aws
 browser for it. Atlantis's statuses on a pull request are still read, so the deck still refuses to merge one whose
 plan was not applied. With none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED and MORE. An
 `atlantis apply` a chat leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`; otherwise
-COMMANDS TO RUN lists it to copy, like any other command. `bin/deckd doctor` lists which tools are on.
+COMMANDS TO RUN lists it to copy. `bin/deckd doctor` lists which tools are on.
+
+## Commands a chat leaves you
+
+When a chat's reply ends with a command for you to run (a line starting with `! `), COMMANDS TO RUN lists it. A tap
+copies it with `! ` in front and brings its chat forward, to paste there and run with Return. With `run` in `gates`, a
+hold types it into that chat for you: the chat runs it in its own shell, sees what it printed and carries on. On
+home, a chat that waits on one such command runs it on a hold of its key; a chat that left several opens its own list
+on a tap, where each runs on a hold.
+
+Before it types, deckd reads the chat again, and types nothing unless all of these hold:
+
+- the chat still asks for that exact command;
+- Claude Code says the chat is idle at its prompt, and the chat runs Claude Code 2.1.333 or later;
+- the command is one line of at most 1,500 characters, with no control characters;
+- Claude Code's own keys are in use (there is no `~/.claude/keybindings.json`);
+- the chat's Claude Code is the program in front on its Terminal tab.
+
+Anything you had typed at that chat's prompt is put aside first (Claude Code's ctrl+s) and comes back after the
+command runs. A command over several lines (a heredoc) is copied, not run. Merges and applies never go this way: on
+COMMANDS, their hold is the same checked merge or apply as on their PR or plan page.
 
 ## Permissions macOS will ask for
 

@@ -88,6 +88,7 @@ type SessionSnap struct {
 	NameSource string          `json:"nameSource"`
 	Kind       string          `json:"kind"`
 	Status     string          `json:"status"`
+	Version    string          `json:"version"` // the Claude Code it runs ("2.1.341"), from its registry entry
 	Repo       string          `json:"repo"`
 	Cwd        string          `json:"cwd"`
 	Title      string          `json:"title"`
@@ -181,7 +182,7 @@ func (h *Hub) sessionSnap(s *Session, now time.Time, signing bool) SessionSnap {
 	}
 	cwd := firstOf(s.Reg.Cwd, m.Cwd)
 	out := SessionSnap{ID: s.ID(), Pid: s.Reg.Pid, Tty: s.Tty, Name: s.Reg.Name, NameSource: s.Reg.NameSource, Kind: s.Reg.Kind,
-		Status: status, Repo: filepath.Base(cwd), Cwd: cwd, Title: m.Title, FirstSeen: s.FirstSeen, Lane: v.Lane,
+		Status: status, Version: s.Reg.Version, Repo: filepath.Base(cwd), Cwd: cwd, Title: m.Title, FirstSeen: s.FirstSeen, Lane: v.Lane,
 		State: v.State, Since: v.Since, Background: v.Background || s.Reg.Kind == "background", Question: m.Question,
 		Limit: m.Limit, Error: m.Error, Todo: m.Todo, Planning: m.Planning, CaseSlug: m.CaseSlug, Recap: m.Recap,
 		Activity: m.Activity, Context: m.ContextTokens, Model: m.Model, Signing: signing, ReadAt: s.ReadAt,

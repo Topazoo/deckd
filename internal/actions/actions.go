@@ -109,6 +109,9 @@ type Env struct {
 	Now      func() time.Time
 	// AwakePath is where the deck writes down the caffeinate KEEP AWAKE started, so a restart can still stop it.
 	AwakePath string
+	// ClaudeDir is Claude Code's settings folder, read for keybindings.json before a hold types into a chat; "" is
+	// ~/.claude.
+	ClaudeDir string
 	// Apps reads and works the desktop apps (Dia tabs, call controls); nil: those keys do nothing.
 	Apps *apps.Poller
 	// Auto approves a colleague's pull requests while on (package auto); nil: its keys do nothing.

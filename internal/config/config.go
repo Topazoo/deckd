@@ -56,7 +56,8 @@ type Config struct {
 	// Scripts are keys made by your own commands: put "script:<name>" in the grid. See package scripts.
 	Scripts map[string]Script `json:"scripts,omitempty"`
 	// Gates turns on the hold-to-run gates: "merge" runs gh pr merge, "apply" comments "atlantis apply" on the PR
-	// (only with the atlantis tool on). Empty: gate keys show their PR's status and nothing runs from them.
+	// (only with the atlantis tool on), "run" types any other command a chat left you into that chat, which runs it.
+	// Empty: gate keys show their PR's status, and nothing runs from them or from COMMANDS.
 	Gates []string `json:"gates,omitempty"`
 	// Tools turns on the keys of tools not every developer uses (KnownTools): "atlantis" (PLANS TO APPLY, plan pages
 	// and the apply gate), "aws", "slack", "browser", "docs" and "sites". A tool whose own settings are set is on
@@ -314,10 +315,10 @@ func (c *Config) fill() {
 	c.Apps = apps
 	kinds := c.Gates[:0:0]
 	for _, g := range c.Gates {
-		if g == "merge" || g == "apply" {
+		if g == "merge" || g == "apply" || g == "run" {
 			kinds = append(kinds, g)
 		} else {
-			c.problems = append(c.problems, fmt.Sprintf("gates: %q is not a kind of gate (merge, apply) and is left out", g))
+			c.problems = append(c.problems, fmt.Sprintf("gates: %q is not a kind of gate (merge, apply, run) and is left out", g))
 		}
 	}
 	c.Gates = kinds
