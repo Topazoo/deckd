@@ -53,10 +53,11 @@ window without the hardware.
 The deck draws only while the device shows a profile holding its keys: on any other profile the Stream Deck app never
 tells deckd its keys are there. When a 5 x 3 Stream Deck shows none of them 30 seconds after it connects, deckd asks
 the app for its profile, once each time deckd starts; a profile you pick yourself after that stays. If the keys stay
-dark, pick deckd in the profile menu at the top of the Stream Deck window. `bin/deckd doctor` says which profile the
-app has set for the device and names any profile linked to every app, which the app may show in place of deckd's, and
-`~/.deckd/deckd.log` says when deckd's keys appear and go. `dist/deckd.streamDeckProfile` is the same profile, to
-import by hand with a double-click.
+dark, pick deckd in the profile menu at the top of the Stream Deck window, and make it the default profile: the app
+goes back to its default profile whenever the app in front has no profile of its own, so another default takes the
+deck from deckd each time you change apps. `bin/deckd doctor` says which profile the app has set for the device and
+which profile is the default, and `~/.deckd/deckd.log` says when deckd's keys appear and go.
+`dist/deckd.streamDeckProfile` is the same profile, to import by hand with a double-click.
 
 ## Settings
 

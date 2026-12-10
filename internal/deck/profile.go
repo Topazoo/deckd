@@ -84,10 +84,18 @@ func DeviceProfiles(devices []byte, profilesDir, plugin string) ([]DeviceProfile
 	return out, nil
 }
 
-// EveryAppProfiles names the profiles in the app's profiles folder that are linked to every app (AppIdentifier "*").
-// The app switches a device to a profile linked to the app in front, so such a profile can take the device from
-// deckd's (seen 2026-12-08: "Switchboard", from another plugin). A profile whose manifest does not read is skipped.
-func EveryAppProfiles(profilesDir string) ([]string, error) {
+// DefaultProfile is a profile the app shows for every app: AppIdentifier "*", which the app writes for the profile you
+// make the default (seen 2026-12-09). The app switches a device to it whenever the app in front has no profile of
+// its own, so it must be deckd's: any other takes the device from deckd's keys at each change of app (seen 2026-12-08
+// and 12-09: "Switchboard", from another plugin).
+type DefaultProfile struct {
+	Name string
+	Keys int // the plugin's keys on the page it shows
+}
+
+// DefaultProfiles names the profiles in the app's profiles folder that the app shows for every app, each with the
+// plugin's keys on the page it shows. A profile whose manifest does not read is skipped.
+func DefaultProfiles(profilesDir, plugin string) ([]DefaultProfile, error) {
 	root, err := os.OpenRoot(profilesDir)
 	if err != nil {
 		return nil, fmt.Errorf("the app's profiles: %w", err)
@@ -102,7 +110,7 @@ func EveryAppProfiles(profilesDir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the app's profiles: %w", err)
 	}
-	var names []string
+	var out []DefaultProfile
 	for _, e := range entries {
 		if !e.IsDir() || !strings.HasSuffix(e.Name(), ".sdProfile") {
 			continue
@@ -115,10 +123,11 @@ func EveryAppProfiles(profilesDir string) ([]string, error) {
 		if m.Name == "" {
 			m.Name = strings.TrimSuffix(e.Name(), ".sdProfile")
 		}
-		names = append(names, m.Name)
+		_, keys, _ := profileKeys(root, e.Name(), plugin) // a page that does not read holds none of deckd's keys
+		out = append(out, DefaultProfile{Name: m.Name, Keys: keys})
 	}
-	sort.Strings(names)
-	return names, nil
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
 }
 
 // findDir finds the folder in parent with this name, whatever its case: the app writes ids in lower case and names
