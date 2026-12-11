@@ -22,7 +22,7 @@ func TestOnlyTheDeckLinkAndThePreviewCanReachTheNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := map[string]bool{"github.com/topazoo/deckd/cmd/deckd": true, "github.com/topazoo/deckd/internal/deck": true, "github.com/topazoo/deckd/internal/preview": true,
+	allowed := map[string]bool{"github.com/topazoo/deckd/cmd/deckd": true, "github.com/topazoo/deckd/internal/device": true, "github.com/topazoo/deckd/internal/preview": true,
 		"github.com/topazoo/deckd/internal/bridge": true, "github.com/topazoo/deckd/internal/media": true, "github.com/topazoo/deckd/cmd/deckd-media": true}
 	network := map[string]bool{"net": true, "net/http": true, "crypto/tls": true, "net/rpc": true, "net/smtp": true}
 	checked := 0
@@ -34,7 +34,7 @@ func TestOnlyTheDeckLinkAndThePreviewCanReachTheNetwork(t *testing.T) {
 		}
 		for _, d := range strings.Fields(deps) {
 			if network[d] {
-				t.Errorf("%s can reach the network (through %s); only %v may", pkg, d, []string{"internal/deck", "internal/preview", "internal/bridge"})
+				t.Errorf("%s can reach the network (through %s); only %v may", pkg, d, []string{"internal/device", "internal/preview", "internal/bridge"})
 			}
 		}
 	}

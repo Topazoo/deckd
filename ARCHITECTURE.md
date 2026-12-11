@@ -88,7 +88,7 @@ commit the key showed), and the result is read back from GitHub before the key s
 | `internal/layout` | what each key shows and what a press does, home and every page |
 | `internal/face` | what one key shows, as data: the contract between layout and render |
 | `internal/render` | draws a face as a picture, from the system's own fonts |
-| `internal/deck` | the press grammar and the link to the Stream Deck app |
+| `internal/device` | the press grammar and the link to the Stream Deck app |
 | `internal/actions` | everything a press can do outside the deck, with effects and receipts |
 | `internal/config` | your settings, checked when they load |
 | `internal/preview` | the deck without the device: `deckd preview` and `deckd frame` |
@@ -108,7 +108,7 @@ commit the key showed), and the result is read back from GitHub before the key s
 
 ## The network
 
-Only `cmd/deckd`, `internal/deck`, `internal/preview` and `internal/bridge` may import Go's network packages;
+Only `cmd/deckd`, `internal/device`, `internal/preview` and `internal/bridge` may import Go's network packages;
 `cmd/deckd/boundary_test.go` fails if any other package does, even through what it imports. All three of deckd's own
 connections are on 127.0.0.1 (the Stream Deck app, the calls extension, the preview page). Everything else goes
 through programs you already use (`gh`, `aws`, `curl`). SECURITY.md has the full account.

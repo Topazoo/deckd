@@ -5,7 +5,7 @@
 // has a hold, or any release on a key that has none. A hold fires once its time is reached, on the key that names
 // the action, with the fill visible; releasing early cancels. No double press, no chords. The first press after
 // the away face only wakes the deck.
-package deck
+package device
 
 import (
 	"context"

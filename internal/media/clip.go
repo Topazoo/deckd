@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/topazoo/deckd/internal/apps"
-	"github.com/topazoo/deckd/internal/deck"
+	"github.com/topazoo/deckd/internal/device"
 	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/layout"
@@ -24,7 +24,7 @@ import (
 )
 
 // Clip is a short animation of the deck: a scene, then presses and changes, drawn frame by frame by the real runtime
-// (package deck) on a fake clock, so the GIF shows what the device shows, hold fills and flashes included.
+// (package device) on a fake clock, so the GIF shows what the device shows, hold fills and flashes included.
 type Clip struct {
 	Name  string // the file's name, without .gif
 	Alt   string // what it shows, for the README
@@ -55,7 +55,7 @@ func Animate(c Clip) (*gif.GIF, error) {
 	now, scene := T0, c.Scene
 	var drawn []face.Key // every face the runtime drew; Draw returns its index as the "picture"
 	shown := map[int]face.Key{}
-	r := deck.New(deck.Config{
+	r := device.New(device.Config{
 		Send: func(msg any) error {
 			m, ok := msg.(map[string]any)
 			if !ok || m["event"] != "setImage" {
@@ -86,9 +86,9 @@ func Animate(c Clip) (*gif.GIF, error) {
 		},
 		Snap: func() live.Snapshot { mu.Lock(); defer mu.Unlock(); return scene.Snap },
 		Apps: func() apps.State { mu.Lock(); defer mu.Unlock(); return scene.Apps },
-		Perform: func(ctx context.Context, a layout.Action, hold bool) deck.Outcome {
+		Perform: func(ctx context.Context, a layout.Action, hold bool) device.Outcome {
 			if c.Result == nil {
-				return deck.Outcome{OK: true}
+				return device.Outcome{OK: true}
 			}
 			return c.Result(a, hold)
 		},
@@ -97,7 +97,7 @@ func Animate(c Clip) (*gif.GIF, error) {
 		Cfg:    in.Cfg,
 	})
 	for i := 0; i < layout.N; i++ {
-		ev := deck.Event{Event: "willAppear", Context: "k" + strconv.Itoa(i)}
+		ev := device.Event{Event: "willAppear", Context: "k" + strconv.Itoa(i)}
 		ev.Payload.Coordinates = &struct {
 			Column int `json:"column"`
 			Row    int `json:"row"`
@@ -119,7 +119,7 @@ func Animate(c Clip) (*gif.GIF, error) {
 	}
 	step := func() { // one runtime frame: the clock moves, an action's result lands, the deck draws
 		mu.Lock()
-		now = now.Add(deck.Frame)
+		now = now.Add(device.Frame)
 		mu.Unlock()
 		r.Settle() // an action the last frame started has its result now, on every machine
 		r.Frame()
@@ -128,7 +128,7 @@ func Animate(c Clip) (*gif.GIF, error) {
 	r.Frame()
 	snapshot()
 	for _, s := range c.Steps {
-		for d := time.Duration(0); d < s.Wait; d += deck.Frame {
+		for d := time.Duration(0); d < s.Wait; d += device.Frame {
 			step()
 		}
 		if s.Change != nil {
@@ -138,13 +138,13 @@ func Animate(c Clip) (*gif.GIF, error) {
 			r.Kick()
 		}
 		if s.Down > 0 {
-			r.Handle(deck.Event{Event: "keyDown", Context: "k" + strconv.Itoa(s.Down-1)})
+			r.Handle(device.Event{Event: "keyDown", Context: "k" + strconv.Itoa(s.Down-1)})
 		}
 		if s.Up > 0 {
-			r.Handle(deck.Event{Event: "keyUp", Context: "k" + strconv.Itoa(s.Up-1)})
+			r.Handle(device.Event{Event: "keyUp", Context: "k" + strconv.Itoa(s.Up-1)})
 		}
 	}
-	for d := time.Duration(0); d < clipEnd; d += deck.Frame {
+	for d := time.Duration(0); d < clipEnd; d += device.Frame {
 		step()
 	}
 	if len(over) > 0 {
@@ -161,13 +161,13 @@ func encode(frames []*image.RGBA) *gif.GIF {
 	var last *image.RGBA
 	for _, f := range frames {
 		if last != nil && bytes.Equal(last.Pix, f.Pix) {
-			g.Delay[len(g.Delay)-1] += int(deck.Frame / (10 * time.Millisecond))
+			g.Delay[len(g.Delay)-1] += int(device.Frame / (10 * time.Millisecond))
 			continue
 		}
 		p := image.NewPaletted(f.Bounds(), pal)
 		draw.Draw(p, p.Bounds(), f, image.Point{}, draw.Src)
 		g.Image = append(g.Image, p)
-		g.Delay = append(g.Delay, int(deck.Frame/(10*time.Millisecond)))
+		g.Delay = append(g.Delay, int(device.Frame/(10*time.Millisecond)))
 		last = f
 	}
 	if n := len(g.Delay); n > 0 {

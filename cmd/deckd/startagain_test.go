@@ -15,7 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/topazoo/deckd/internal/deck"
+	"github.com/topazoo/deckd/internal/device"
 	"github.com/topazoo/deckd/internal/engine/live"
 )
 
@@ -70,9 +70,9 @@ func TestThePluginStopsToBeStartedAgainWhenTheAppKeepsItsKeys(t *testing.T) {
 		b, _ := json.Marshal(v)
 		conn.Write(context.Background(), websocket.MessageText, b)
 	}
-	device := map[string]any{"event": "deviceDidConnect", "device": "D1",
+	connect := map[string]any{"event": "deviceDidConnect", "device": "D1",
 		"deviceInfo": map[string]any{"name": "Stream Deck", "type": 0, "size": map[string]int{"columns": 5, "rows": 3}}}
-	send(device)
+	send(connect)
 	for i := range 15 {
 		send(map[string]any{"event": "willAppear", "action": "com.topazoo.deckd.tile", "context": "k" + strconv.Itoa(i),
 			"device": "D1", "payload": map[string]any{"coordinates": map[string]int{"column": i % 5, "row": i / 5}, "controller": "Keypad"}})
@@ -88,13 +88,13 @@ func TestThePluginStopsToBeStartedAgainWhenTheAppKeepsItsKeys(t *testing.T) {
 		}
 	}
 	send(map[string]any{"event": "deviceDidDisconnect", "device": "D1"}) // the screen locks
-	send(device)                                                         // and unlocks: no key is handed back
+	send(connect)                                                        // and unlocks: no key is handed back
 	select {
 	case code := <-done:
 		if code != startAgainStatus {
 			t.Fatalf("plugin stopped with %d, want %d", code, startAgainStatus)
 		}
-	case <-time.After(deck.HandBack + 20*time.Second):
+	case <-time.After(device.HandBack + 20*time.Second):
 		t.Fatal("plugin kept running with none of its keys handed back")
 	}
 	b, _ := os.ReadFile(filepath.Join(home, ".deckd", "deckd.log"))
