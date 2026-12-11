@@ -236,6 +236,16 @@ func Expand(p string) string {
 	return p
 }
 
+// ExpandArgs is a command with ~/ at the start of the program or any argument as your home: what the settings say
+// for a command (script keys, a script's hold, extensions), which runs without a shell to do it.
+func ExpandArgs(argv []string) []string {
+	out := make([]string, len(argv))
+	for i, a := range argv {
+		out[i] = Expand(a)
+	}
+	return out
+}
+
 // Launcher starts a Claude Code session from a copied link.
 type Launcher struct {
 	Name   string `json:"name"`   // shown on START, such as "Support case"

@@ -105,6 +105,8 @@ func fake(mode string) int {
 				tile("SKY", "MERGE", map[string]any{"kind": "gate"})
 			case "asks":
 				send(map[string]any{"id": 99, "method": "deck/press", "params": map[string]any{}})
+			case "args":
+				tile("ARGS", strings.Join(os.Args[3:], " "), nil)
 			case "picture":
 				dot := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 				notify("tiles/set", map[string]any{"tile": "now", "keys": []any{map[string]any{
@@ -533,5 +535,24 @@ func TestAnExtensionsPictureReachesTheDeck(t *testing.T) {
 	})
 	if !strings.HasPrefix(k.Face.Image, "data:") || len(k.Face.Image) > 40 {
 		t.Fatalf("its picture's name: %q", k.Face.Image)
+	}
+}
+
+// ~/ in the program or an argument of an extension's command is your home, as the settings say.
+func TestAnExtensionsArgumentsUnderHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := settings(t, "fake-args", "args")
+	x := cfg.Extensions["fake-args"]
+	x.Command = append(x.Command, "~/deck/sky.txt", "not~/home")
+	cfg.Extensions["fake-args"] = x
+	run(t, cfg, &logs{})
+	var k layout.Key
+	waitFor(t, "its arguments", func() bool {
+		k = draw(cfg, layout.View{}, live.Snapshot{})[0]
+		return k.Face.Name == "ARGS"
+	})
+	if want := filepath.Join(home, "deck", "sky.txt") + " not~/home"; k.Face.State != want {
+		t.Fatalf("arguments %q, want %q", k.Face.State, want)
 	}
 }

@@ -112,7 +112,8 @@ func run(ctx context.Context, s config.Script) Result {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, config.Expand(s.Command[0]), s.Command[1:]...) // #nosec G204 -- the person's own command from their private settings file; no shell
+	argv := config.ExpandArgs(s.Command)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- the person's own command from their private settings file; no shell
 	out := &capped{max: maxOutput}
 	cmd.Stdout = out // stderr goes nowhere; the output is cut off at the cap while it is read, not after
 	if err := cmd.Run(); err != nil {

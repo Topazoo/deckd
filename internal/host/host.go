@@ -308,7 +308,8 @@ func (x *ext) launch() (*session, error) {
 		closeAll(inR, inW, outR, outW)
 		return nil, err
 	}
-	cmd := exec.Command(config.Expand(x.command[0]), x.command[1:]...) // #nosec G204 -- the person's own command from their private settings file; no shell
+	argv := config.ExpandArgs(x.command)
+	cmd := exec.Command(argv[0], argv[1:]...) // #nosec G204 -- the person's own command from their private settings file; no shell
 	cmd.Dir = home()
 	cmd.Env = append(os.Environ(), "DECKD_PROTOCOL="+strconv.Itoa(Protocol))
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW

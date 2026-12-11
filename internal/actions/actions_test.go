@@ -204,6 +204,15 @@ func TestScriptHoldRunsOnlyTheConfiguredCommand(t *testing.T) {
 	if len(*calls) != 1 || (*calls)[0].name != "/usr/local/bin/deploy" || strings.Join((*calls)[0].args, " ") != "--env prod" {
 		t.Fatalf("%+v", *calls)
 	}
+	// ~/ in the program or an argument is your home, as the settings say
+	t.Setenv("HOME", "/Users/you")
+	env.Cfg.Scripts["home"] = config.Script{Command: []string{"/bin/true"}, Hold: &config.ScriptHold{Run: []string{"~/bin/deploy", "~/env/prod.env"}}}
+	if out := env.Perform(context.Background(), layout.Action{Kind: "run", Text: "home"}, true); !out.OK {
+		t.Fatalf("%+v", out)
+	}
+	if c := (*calls)[1]; c.name != "/Users/you/bin/deploy" || strings.Join(c.args, " ") != "/Users/you/env/prod.env" {
+		t.Fatalf("%+v", c)
+	}
 }
 
 // A file key may only show a file. Paths come from transcripts, so a path to anything that runs (an app, a .command

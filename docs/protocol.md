@@ -44,8 +44,9 @@ In your settings (`~/.config/deckd/config.json`):
 - The name, here `counter`, is lower-case letters, digits and dashes, at most 32. `script` and `link` are taken:
   deckd's own script keys and links are named `script:<name>` and `link:<name>` in the grid. An extension's tiles
   are named after it the same way: `counter:count` is its tile `count`.
-- `command` is the program and its arguments, run without a shell; `~` is your home folder. Name the program by its
-  full path: the Stream Deck app starts deckd with a short PATH. `command -v python3` in Terminal prints the full path.
+- `command` is the program and its arguments, run without a shell; `~/` at the start of the program or of any
+  argument is your home folder. Name the program by its full path: the Stream Deck app starts deckd with a short
+  PATH. `command -v python3` in Terminal prints the full path.
 - `settings` is any JSON object. The extension gets it as it starts, in `initialize`.
 - deckd starts it in your home folder, with deckd's own environment and `DECKD_PROTOCOL=1`.
 - A change to the settings starts deckd again, and with it every extension.
