@@ -251,7 +251,7 @@ Mac reaches a key and how a press reaches an action.
 
 A fork you install on a Mac that also runs deckd needs its own plugin id: change `PluginUUID` in
 `internal/bundle/bundle.go`. Two builds under one id replace each other's plugin without a word, and both keep their
-state in `~/.deckd` (`stateDir` in `cmd/deckd/main.go`, `.deckd` in `internal/engine/live`). `deckd doctor` names
+state in `~/.deckd` (`stateDir` in `app/app.go`, `.deckd` in `internal/engine/live`). `deckd doctor` names
 the build the Stream Deck app runs, by commit and SHA-256, and `~/.deckd/deckd.log` names it at each start.
 
 ## Commands a chat leaves you

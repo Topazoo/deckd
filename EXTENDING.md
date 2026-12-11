@@ -10,7 +10,8 @@ JSON) and a **browser** (two AppleScript scripts).
 ## Where your file goes
 
 Put it in `internal/extensions`, in a file whose name does not end in `_test.go`, and register from its `init`
-function. `cmd/deckd` links that package in, so the file is part of the next build; nothing else needs editing.
+function. Package `app` (the program `cmd/deckd` runs) links that package in, so the file is part of the next build;
+nothing else needs editing.
 deckd's packages are internal to its Go module, so extensions live in your clone of this repository.
 
 Your test needs no registration call: Go runs the package's `init` functions before any test starts. (The example
@@ -268,8 +269,8 @@ The `browser` setting names the browser the deck reads tabs from and opens links
 
 ## Reaching the network
 
-Only `cmd/deckd`, `internal/device`, `internal/preview` and `internal/bridge` may import Go's network packages, and
-`cmd/deckd/boundary_test.go` fails the build if any other package does, even through what it imports. An extension
+Only `app` (the program), `internal/device`, `internal/preview` and `internal/bridge` may import Go's network packages,
+and `app/boundary_test.go` fails the build if any other package does, even through what it imports. An extension
 reaches the network through a program you already trust, run with `os/exec` (`gh`, `curl`, `aws`), the way the
 example uses `gh`.
 

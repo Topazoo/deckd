@@ -71,7 +71,8 @@ commit the key showed), and the result is read back from GitHub before the key s
 
 | Package | What it does |
 | --- | --- |
-| `cmd/deckd` | the program: the plugin, and the `doctor`, `frame`, `preview`, `bundle`, `install`, `replay`, `statusline` and `snap` commands |
+| `app` | the program: the plugin, and the `doctor`, `frame`, `preview`, `bundle`, `install`, `replay`, `statusline` and `snap` commands; `app.Main` runs it |
+| `cmd/deckd` | `main`, which calls `app.Main`: a module of your own builds a deckd with its extensions the same way |
 | `internal/engine/live` | the hub: watches Claude Code's sessions and the other event sources, keeps the snapshot |
 | `internal/engine/model` | one session's state, built line by line from its transcript |
 | `internal/engine/ask` | what a session needs from you, as a verb and a short object |
@@ -108,7 +109,7 @@ commit the key showed), and the result is read back from GitHub before the key s
 
 ## The network
 
-Only `cmd/deckd`, `internal/device`, `internal/preview` and `internal/bridge` may import Go's network packages;
-`cmd/deckd/boundary_test.go` fails if any other package does, even through what it imports. All three of deckd's own
+Only `app` (the program), `internal/device`, `internal/preview` and `internal/bridge` may import Go's network packages;
+`app/boundary_test.go` fails if any other package does, even through what it imports. All three of deckd's own
 connections are on 127.0.0.1 (the Stream Deck app, the calls extension, the preview page). Everything else goes
 through programs you already use (`gh`, `aws`, `curl`). SECURITY.md has the full account.

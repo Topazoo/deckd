@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"os/exec"
@@ -22,7 +22,7 @@ func TestOnlyTheDeckLinkAndThePreviewCanReachTheNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := map[string]bool{"github.com/topazoo/deckd/cmd/deckd": true, "github.com/topazoo/deckd/internal/device": true, "github.com/topazoo/deckd/internal/preview": true,
+	allowed := map[string]bool{"github.com/topazoo/deckd/cmd/deckd": true, "github.com/topazoo/deckd/app": true, "github.com/topazoo/deckd/internal/device": true, "github.com/topazoo/deckd/internal/preview": true,
 		"github.com/topazoo/deckd/internal/bridge": true, "github.com/topazoo/deckd/internal/media": true, "github.com/topazoo/deckd/cmd/deckd-media": true}
 	network := map[string]bool{"net": true, "net/http": true, "crypto/tls": true, "net/rpc": true, "net/smtp": true}
 	checked := 0

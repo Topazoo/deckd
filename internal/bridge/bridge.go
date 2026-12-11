@@ -9,7 +9,7 @@
 // the pairing key, after deckd has proved it first (pair.go). Every message is checked against fixed values and
 // dropped if it is anything else. Each browser
 // with the extension holds its own connection; the call the deck shows is the one a browser reports as joined.
-// This is one of the three packages allowed to reach the network (cmd/deckd's boundary test).
+// This is one of the three packages allowed to reach the network (package app's boundary test).
 package bridge
 
 import (

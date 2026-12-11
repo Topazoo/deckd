@@ -121,7 +121,7 @@ reached only by the `gh` and `aws` programs you already use. The calendar feed i
 five minutes. Its address works like a password, so it stays in the Keychain: deckd hands it to `curl` on its
 standard input, never on a command line (which other programs can read), and never writes it to the settings, the
 log or the receipts. Your gallery's https pictures are fetched by `curl` too, once each, only from the addresses your
-settings list. A test (`cmd/deckd/boundary_test.go`) fails if any
+settings list. A test (`app/boundary_test.go`) fails if any
 other package can reach the network, even through what it imports.
 
 The calls bridge (package `bridge`) listens on 127.0.0.1 only and takes a WebSocket only from the deckd calls
