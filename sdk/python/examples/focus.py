@@ -1,7 +1,7 @@
 """A focus timer on a key, drawn in plain Python with deckd.py: a ring that empties as the minutes pass, and a
-pulsing ring when the time is up, which deckd plays as an animation.
+pulsing ring when the time is up, which deckd plays as an animation. Tap the key to start; hold it to stop.
 
-Tap the key to start; hold it to stop. In deckd's settings, and "focus:timer" in the grid:
+In deckd's settings, and "focus:timer" in the grid:
 
     "extensions": {"focus": {"command": ["/usr/bin/python3", "/path/to/focus.py"], "settings": {"minutes": 25}}}
 """
@@ -15,9 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import deckd  # noqa: E402
 
 BLUE, GREEN, GREY = (90, 170, 255), (90, 210, 130), (70, 78, 92)
-minutes = 25
-ends = None  # when the timer ends, as time.time(); None when it is not running
-pulse = []  # the frames shown when the time is up
+ends = None  # when the timer ends, as time.time(); None while it is not running
 
 
 def ring(full, colour, width=10):
@@ -34,43 +32,35 @@ def ring(full, colour, width=10):
     return deckd.png(size, size, bytes(px))
 
 
-@deckd.on_start
-def begin():
-    global minutes, pulse
-    minutes = deckd.settings.get("minutes", 25)
-    pulse = [ring(1, GREEN, width=6 + 4 * abs(math.sin(i * math.pi / 12))) for i in range(12)]
+PULSE = [ring(1, GREEN, width=6 + 4 * abs(math.sin(i * math.pi / 12))) for i in range(12)]
 
 
-@deckd.tile(name="timer", every=1)
-def timer():
-    if ends is None:
-        return deckd.Key("FOCUS", icon="hourglass-medium", state=f"TAP FOR {minutes} MIN", tap=deckd.Run(start),
-                         id="timer")
-    left = ends - time.time()
-    if left <= 0:
-        return deckd.Key("DONE", frames=pulse, fps=12, lane="ok", state="HOLD TO CLEAR", hold=deckd.Run(stop),
-                         id="timer:done")
-    m, s = divmod(math.ceil(left), 60)
-    return deckd.Key(f"{m}:{s:02d}", image=ring(left / (minutes * 60), BLUE), lane="work", state="HOLD TO STOP",
-                     hold=deckd.Run(stop), id="timer:running")
+@deckd.tile  # on home, where the grid says "focus:timer"
+class Timer(deckd.Key):
+    refresh = 1  # drawn again every second
+
+    def look(self):  # what it shows, worked out together: it all changes with the time
+        minutes = deckd.settings.get("minutes", 25)
+        if ends is None:
+            return {"title": "FOCUS", "icon": "hourglass-medium", "subtitle": f"TAP FOR {minutes} MIN"}
+        left = ends - time.time()
+        if left > 0:
+            m, s = divmod(math.ceil(left), 60)
+            return {"title": f"{m}:{s:02d}", "image": ring(left / (minutes * 60), BLUE), "status": "busy",
+                    "subtitle": "HOLD TO STOP"}
+        return {"title": "DONE", "animation": deckd.Animation(PULSE, fps=12), "status": "done",
+                "subtitle": "HOLD TO CLEAR"}
+
+    def on_press(self):
+        global ends
+        if ends is None:
+            ends = time.time() + deckd.settings.get("minutes", 25) * 60
+            return "STARTED"
+
+    def on_hold(self):  # it throws the time away, so only a one-second hold runs it
+        global ends
+        ends = None
+        return "STOPPED"
 
 
-@deckd.action
-def start(press):
-    global ends
-    if press.dry_run:
-        return "DRY RUN"
-    ends = time.time() + minutes * 60
-    return "STARTED"
-
-
-@deckd.action(effect="do")  # it throws the time away, so only a completed hold runs it
-def stop(press):
-    global ends
-    if press.dry_run:
-        return "DRY RUN"
-    ends = None
-    return "STOPPED"
-
-
-deckd.serve(version="1.0.0")
+deckd.run(version="1.0.0")

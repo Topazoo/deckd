@@ -51,9 +51,9 @@ func pythonExtension(t *testing.T, name, script, tile, settings string) (*config
 // The counter, by hand and with deckd.py, as deckd runs it: its key counting from its settings, its page with the
 // chats that wait, ADD ONE from a tap, and RESET only from a hold.
 func TestThePythonCounters(t *testing.T) {
-	for _, c := range []struct{ name, script string }{
-		{"counter", "examples/protocol/counter.py"},
-		{"counter-lib", "sdk/python/examples/counter.py"},
+	for _, c := range []struct{ name, script, page string }{
+		{"counter", "examples/protocol/counter.py", "count"},
+		{"counter-lib", "sdk/python/examples/counter.py", "counter"},
 	} {
 		t.Run(c.script, func(t *testing.T) {
 			cfg, l := pythonExtension(t, c.name, c.script, "count", `{"start": 5}`)
@@ -63,10 +63,10 @@ func TestThePythonCounters(t *testing.T) {
 				home = draw(cfg, layout.View{}, snap)
 				return home[0].Face.Name == "5"
 			})
-			if home[0].Face.State != "COUNTED" || home[0].Tap == nil || home[0].Tap.View != c.name+":count" {
+			if home[0].Face.State != "COUNTED" || home[0].Tap == nil || home[0].Tap.View != c.name+":"+c.page {
 				t.Fatalf("its key: %+v / %+v", home[0].Face, home[0].Tap)
 			}
-			view := layout.View{Name: c.name + ":count", Entered: time.Now()}
+			view := layout.View{Name: c.name + ":" + c.page, Entered: time.Now()}
 			var page [layout.N]layout.Key
 			waitFor(t, "its page, with the chats that wait", func() bool {
 				page = draw(cfg, view, snap)

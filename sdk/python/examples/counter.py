@@ -1,5 +1,5 @@
-"""A count on a key, with deckd.py: tap the key for its page, ADD ONE with a tap, RESET with a one-second hold. The
-page's line says how many chats wait on you.
+"""A count on a key, written with deckd.py: tap the key for its page, ADD ONE with a tap, RESET with a one-second
+hold. The page's line says how many chats wait on you.
 
 In deckd's settings ("start" is where the count begins), and "counter:count" in the grid:
 
@@ -21,36 +21,40 @@ def begin():
     count = deckd.settings.get("start", 0)
 
 
-@deckd.tile(name="count")
-def count_tile():
-    return deckd.Key(str(count), kind="count", state="COUNTED", mark="page", tap=deckd.GoTo(count_page), id="count")
+@deckd.page
+class Counter(deckd.Page):  # BACK and the title come first, then these keys, in order
+    title = "COUNTER"
+
+    def subtitle(self, deck):
+        return f"{len(deck.waiting_chats)} CHATS WAIT"
+
+    class AddOne(deckd.Key):
+        title = "ADD ONE"
+        icon = "plus-circle"
+
+        def on_press(self):
+            global count
+            count += 1
+            return "ADDED"
+
+    class Reset(deckd.Key):
+        title = "RESET"
+        icon = "clock-counter-clockwise"
+
+        def on_hold(self):  # it throws the count away, so only a one-second hold runs it
+            global count
+            count = 0
+            return "RESET"
 
 
-@deckd.page(name="count")
-def count_page(state):
-    waiting = sum(1 for chat in state.chats if chat.lane in ("turn", "decide"))
-    return deckd.Page("COUNTER", f"{waiting} CHATS WAIT", [
-        deckd.Key("ADD ONE", icon="plus-circle", tap=deckd.Run(add), id="add"),
-        deckd.Key("RESET", icon="clock-counter-clockwise", state="HOLD 1 SECOND", hold=deckd.Run(reset), id="reset"),
-    ])
+@deckd.tile  # on home, where the grid says "counter:count"
+class Count(deckd.Key):
+    style = "number"
+    subtitle = "COUNTED"
+    opens = Counter
+
+    def title(self):
+        return str(count)
 
 
-@deckd.action
-def add(press):
-    global count
-    if press.dry_run:
-        return "DRY RUN"
-    count += 1
-    return "ADDED"
-
-
-@deckd.action(effect="do")  # it throws the count away, so only a completed hold runs it
-def reset(press):
-    global count
-    if press.dry_run:
-        return "DRY RUN"
-    count = 0
-    return "RESET"
-
-
-deckd.serve(version="1.0.0")
+deckd.run(version="1.0.0")

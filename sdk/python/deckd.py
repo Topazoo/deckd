@@ -1,22 +1,20 @@
-"""Keys for deckd, the Stream Deck program, written in Python.
+"""Keys for deckd, the Stream Deck program, written in Python as classes.
 
-A tile is a function that returns the keys for its place on the deck, a page a function that returns a page of
-keys, and an action a function deckd calls when a key is pressed, after its own checks. deckd runs your file and
-talks to it in JSON on its standard input and output (docs/protocol.md in the deckd repository); this module does
-that part, so you write the functions:
+A key is a class: what it shows are its attributes (title, subtitle, icon, image, animation...), and what a press
+does are its own: opens, link or copy for a tap that goes somewhere, on_press for a tap that runs your code, on_hold
+for a one-second hold. A page is a class that holds its keys, in the order the deck shows them after BACK and the
+page's title. deckd runs your file and talks to it in JSON on its standard input and output; this module does that.
 
     import deckd
 
-    @deckd.tile
-    def hello(state):
-        return deckd.Key("HELLO", state=f"{len(state.chats)} CHATS")
+    @deckd.tile                          # on home, where deckd's settings grid says "<extension>:hello"
+    class Hello(deckd.Key):
+        title = "HELLO"
+        icon = "sparkle"
+        def subtitle(self, deck):        # worked out each time the deck draws the key
+            return f"{len(deck.waiting_chats)} CHATS WAIT"
 
-    deckd.serve()
-
-deckd's settings name the file and the grid places its tile:
-
-    "extensions": {"hello": {"command": ["/usr/bin/python3", "/Users/you/deck/hello.py"]}},
-    "grid": [["hello:hello", ...], ...]
+    deckd.run()
 
 Python 3.9 or later, and nothing else. A picture may be a file, an https address, PNG bytes (png() makes them from
 pixels), or a Pillow image when Pillow is installed.
@@ -37,148 +35,112 @@ import threading
 import time
 import traceback
 import zlib
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Optional
 
-__all__ = [
-    "Key", "Open", "Copy", "GoTo", "Run", "Refusal", "Page", "Done", "State", "Chat", "PullRequest", "Extension",
-    "tile", "page", "action", "on_start", "serve", "refresh", "settings", "log", "png",
-]
+__all__ = ["Key", "Page", "Animation", "Deck", "Chat", "PullRequest", "tile", "page", "on_start", "run", "refresh",
+           "settings", "log", "png"]
 
 PROTOCOL = 1
-LANES = ("quiet", "turn", "decide", "work", "stall", "ok", "notice", "warn")
-KINDS = ("tile", "count", "label", "picture")
+
+# What a key may say about itself: how it looks, and what a press does.
+LOOKS = ("title", "subtitle", "icon", "image", "animation", "style", "status", "dim", "spin", "hold_for", "refresh", "id")
+DOES = ("opens", "link", "copy", "on_press", "on_hold")
+STYLES = {"button": "", "number": "count", "note": "label", "picture": "picture"}
+STATUSES = {"idle": "", "your-turn": "turn", "decide": "decide", "busy": "work", "stuck": "stall", "done": "ok",
+            "alert": "notice", "warning": "warn"}
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
-_INLINE = 48 << 10  # a picture this small or smaller goes in the message; a bigger one goes in a file
+_INLINE = 48 << 10  # a picture this small goes in the message; a bigger one goes in a file
 
 
 def log(*parts: Any) -> None:
-    """Writes a line to deckd's log (your standard error, which deckd keeps)."""
+    """Writes a line to deckd's log."""
     print(*parts, file=sys.stderr, flush=True)
 
 
-# What a key shows, and what a press does
+class Animation:
+    """Pictures shown in turn, fps a second (1 to 60), looping: deckd plays them, so they move smoothly however slow
+    the code that made them. Each picture is what a key's image may be."""
 
-
-class Open:
-    """Opens an https address in the browser deckd's settings name: a tap may do it."""
-
-    def __init__(self, link: str, label: str = "") -> None:
-        self.link, self.label = link, label
-
-    def _json(self, ext: "Extension") -> dict:
-        return _drop({"kind": "open", "link": self.link, "label": self.label})
-
-
-class Copy:
-    """Puts text on the clipboard: a tap may do it."""
-
-    def __init__(self, text: str, label: str = "") -> None:
-        self.text, self.label = text, label
-
-    def _json(self, ext: "Extension") -> dict:
-        return _drop({"kind": "copy", "text": self.text, "label": self.label})
-
-
-class GoTo:
-    """Opens a page: one of yours by its name, or one of deckd's ("home", "more"). id reaches your page as its id."""
-
-    def __init__(self, page: Any, id: str = "") -> None:
-        self.page, self.id = page, id
-
-    def _json(self, ext: "Extension") -> dict:
-        name = self.page if isinstance(self.page, str) else ext._name_of(self.page, ext.pages)
-        return _drop({"kind": "page", "page": name, "id": self.id, "label": name})
-
-
-class Run:
-    """Runs one of your actions (a function decorated with @action, or its name), with id and text for it to read."""
-
-    def __init__(self, action: Any, id: str = "", text: str = "", label: str = "") -> None:
-        self.action, self.id, self.text, self.label = action, id, text, label
-
-    def _json(self, ext: "Extension") -> dict:
-        name = self.action if isinstance(self.action, str) else ext._name_of(self.action, ext.actions)
-        return _drop({"kind": name, "id": self.id, "text": self.text, "label": self.label})
-
-
-class Refusal:
-    """Why a hold cannot go now: a word in red, and why under it."""
-
-    def __init__(self, word: str, why: str = "") -> None:
-        self.word, self.why = word, why
+    def __init__(self, frames: Any, fps: int = 10) -> None:
+        self.frames = list(frames)
+        if not self.frames:
+            raise ValueError("an animation needs frames")
+        if not 1 <= fps <= 60:
+            raise ValueError(f"fps {fps}: 1 to 60")
+        self.fps = fps
 
 
 class Key:
-    """One key: what it shows (words, a bottom line, an icon or a picture, a colour) and what a tap and a hold do.
+    """A key. Subclass it and give it attributes, each a value or a method that works the value out:
 
-    lane is the key's colour, which always means a state: quiet, turn (your move), decide, work (busy), stall (stuck,
-    and a press fixes it), ok (done), notice (worth knowing) or warn (close to a limit). kind is tile, count (a
-    number set large, with what it counts as the bottom line), label (information, not a button) or picture (a
-    picture across the whole key). image is a picture where the icon would go; frames are pictures shown in turn,
-    fps a second: an animation, which deckd plays. A hold takes hold_for seconds (one when not given); say so in the
-    bottom line.
+        title, subtitle      its words (two lines at most) and its bottom line
+        icon                 one of deckd's icons by name, such as "plus-circle"
+        image                a picture where the icon would go: a path, an https address, PNG bytes or a Pillow image
+        animation            Animation(frames, fps): pictures deckd plays where the icon would go
+        style                "button" (the default), "number" (title set large), "note" (no box) or "picture" (an
+                             image or animation across the whole key)
+        status               the key's colour, which means a state: "idle" (the default), "your-turn", "decide",
+                             "busy", "stuck", "done", "alert" or "warning"
+        dim, spin            drawn at half brightness; its icon turning (something is running)
+        opens                a tap opens a page: a Page class, or one called with arguments, Week(city="north")
+        link, copy           a tap opens an https address, or puts text on the clipboard
+        on_press(self)       a tap runs this; it may return a word for the key, such as "ADDED"
+        on_hold(self)        a one-second hold runs this: for anything that changes something
+        hold_for             how long the hold takes, in seconds (1 when not given, 5 at most)
+        refresh              draw the key again every so many seconds, for a key that shows time passing
+        look(self)           a dict of the attributes above, for ones that change together
+
+    A method may take deck as well as self, for what deckd sees: deck.chats, deck.waiting_chats, deck.pull_requests.
+    A key inside a page reads the page's arguments as self.page.city. Key(title=..., on_press=...) makes a key without
+    a class, for a page's keys() to return.
     """
 
-    def __init__(self, words: str = "", *, state: str = "", icon: str = "", image: Any = None,
-                 frames: Optional[Iterable[Any]] = None, fps: int = 0, kind: str = "tile", lane: str = "quiet",
-                 mark: str = "", dim: bool = False, spin: bool = False, tap: Any = None, hold: Any = None,
-                 hold_for: float = 0, no_hold: Optional[Refusal] = None, id: str = "") -> None:
-        if kind not in KINDS:
-            raise ValueError(f"kind {kind!r}: one of {', '.join(KINDS)}")
-        if lane not in LANES:
-            raise ValueError(f"lane {lane!r}: one of {', '.join(LANES)}")
-        if mark not in ("", "page", "out"):
-            raise ValueError(f"mark {mark!r}: page, out or none")
-        if not 0 <= hold_for <= 5:
-            raise ValueError(f"hold_for {hold_for}: 0 to 5 seconds (0 is one second)")
-        if not 0 <= fps <= 60:
-            raise ValueError(f"fps {fps}: 1 to 60 (0 is 10)")
-        self.words, self.state, self.icon, self.image = words, state, icon, image
-        self.frames = list(frames) if frames is not None else None
-        self.fps, self.kind, self.lane, self.mark, self.dim, self.spin = fps, kind, lane, mark, dim, spin
-        self.tap, self.hold, self.hold_for, self.no_hold, self.id = tap, hold, hold_for, no_hold, id
+    page: Any = None  # the page a key is on, set as the page is drawn
 
-    def _json(self, ext: "Extension") -> dict:
-        face = _drop({"kind": "" if self.kind == "tile" else self.kind, "icon": self.icon, "words": self.words,
-                      "state": self.state, "lane": "" if self.lane == "quiet" else self.lane, "mark": self.mark,
-                      "dim": self.dim, "spin": self.spin})
-        if self.frames:
-            face["frames"] = [ext._picture(f, inline=False) for f in self.frames]
-            if self.fps:
-                face["fps"] = self.fps
-        elif self.image is not None:
-            face["image"] = ext._picture(self.image, inline=True)
-        key: dict = {"face": face}
-        if self.tap is not None:
-            key["tap"] = self.tap._json(ext)
-        if self.hold is not None:
-            key["hold"] = self.hold._json(ext)
-            if self.hold_for:
-                key["holdMs"] = int(round(self.hold_for * 1000))
-        if self.no_hold is not None:
-            key["noHold"] = _drop({"word": self.no_hold.word, "why": self.no_hold.why})
-        if self.id:
-            key["id"] = self.id
-        return key
+    def __init__(self, **attrs: Any) -> None:
+        for name, value in attrs.items():
+            _check_attr(type(self).__name__, name, LOOKS + DOES + ("look",))
+            setattr(self, name, value)
+        taps = [n for n in ("opens", "link", "copy", "on_press") if n in attrs]
+        if len(taps) > 1:
+            raise TypeError(f"a tap does one thing, but this key has {' and '.join(taps)}")
+
+    def __init_subclass__(cls, **kw: Any) -> None:
+        super().__init_subclass__(**kw)
+        for name in vars(cls):
+            if not name.startswith("_"):
+                _check_attr(cls.__name__, name, LOOKS + DOES + ("look", "page"))
+        taps = [n for n in ("opens", "link", "copy", "on_press") if n in vars(cls)]
+        if len(taps) > 1:
+            raise TypeError(f"{cls.__name__}: a tap does one thing, but it has {' and '.join(taps)}")
 
 
 class Page:
-    """A page: its title, a line under it, and its keys. deckd puts BACK and the title first, and NEXT when they do
-    not fit."""
+    """A page of keys: its title, a line under it, and its keys, declared inside it as Key classes in the order the
+    deck shows them after BACK and the title (deckd adds NEXT when they do not fit). title and subtitle may be
+    methods; keys(self, deck) may return more keys, made with Key(...). Calling a page class with arguments,
+    Week(city="north"), is that page for one thing: its methods read self.city."""
 
-    def __init__(self, title: str, state: str = "", keys: Iterable[Key] = ()) -> None:
-        self.title, self.state, self.keys = title, state, list(keys)
+    def __init__(self, **params: Any) -> None:
+        for name, value in params.items():
+            if not isinstance(value, (str, int, float, bool)) or name.startswith("_"):
+                raise TypeError(f"{type(self).__name__}({name}=...): a page's arguments are words and numbers")
+            setattr(self, name, value)
+        self._params = dict(params)
+
+    def __init_subclass__(cls, **kw: Any) -> None:
+        super().__init_subclass__(**kw)
+        for name, value in vars(cls).items():
+            if not name.startswith("_") and not (isinstance(value, type) and issubclass(value, Key)):
+                _check_attr(cls.__name__, name, ("title", "subtitle", "keys"))
 
 
-class Done:
-    """What an action did: whether it worked, a word for the key (DONE, SENT, FAILED), and lines to show on it for a
-    moment."""
-
-    def __init__(self, word: str = "", ok: bool = True, lines: Iterable[str] = ()) -> None:
-        self.word, self.ok, self.lines = word, ok, list(lines)
+def _check_attr(owner: str, name: str, allowed: tuple) -> None:
+    if name not in allowed:
+        raise AttributeError(f"{owner}.{name}: not something it has. It may have {', '.join(allowed)}")
 
 
-# What a key may read
+# What deckd sees
 
 
 class Chat:
@@ -188,6 +150,7 @@ class Chat:
         self.name: str = d.get("name", "")
         self.state: str = d.get("state", "")  # what it waits for or does: ANSWER?, YOUR TURN, WORKING...
         self.lane: str = d.get("lane", "")
+        self.waiting: bool = self.lane in ("turn", "decide")  # it waits on you
         self.since: Optional[datetime.datetime] = _time(d.get("since"))
         self.folder: str = d.get("folder", "")
         self.repo: str = d.get("repo", "")
@@ -213,14 +176,14 @@ class PullRequest:
         return f"PullRequest({self.repo!r}, {self.number})"
 
 
-class State:
-    """What a key may read: the page on show, the chats and the pull requests."""
+class Deck:
+    """What a key may read of what deckd sees: the chats, the pull requests, and the page on show."""
 
     def __init__(self, d: Optional[dict] = None) -> None:
         d = d or {}
         self.page: str = d.get("page", "home")
-        self.id: str = d.get("id", "")
         self.chats = [Chat(c) for c in d.get("chats") or []]
+        self.waiting_chats = [c for c in self.chats if c.waiting]
         self.pull_requests = [PullRequest(p) for p in d.get("pullRequests") or []]
 
 
@@ -229,7 +192,7 @@ class State:
 
 def png(width: int, height: int, pixels: Any) -> bytes:
     """PNG bytes of a picture width x height from its pixels: bytes of R, G, B, A row by row, or a sequence of
-    (r, g, b, a) tuples. Enough to draw a frame in plain Python; Pillow images work too."""
+    (r, g, b, a) tuples. Enough to draw a picture in plain Python."""
     if not isinstance(pixels, (bytes, bytearray)):
         pixels = bytes(v for p in pixels for v in p)
     if len(pixels) != width * height * 4:
@@ -247,101 +210,90 @@ def png(width: int, height: int, pixels: Any) -> bytes:
 
 
 class Extension:
-    """An extension: its tiles, pages and actions. The module's tile, page, action and serve use one made for you."""
+    """The tiles and pages of one extension, and its conversation with deckd. The module's tile, page, on_start, run
+    and refresh use one made for you."""
 
     def __init__(self) -> None:
-        self.tiles: dict = {}  # name -> (function, takes the state, seconds between, or None)
-        self.pages: dict = {}  # name -> (function, how many arguments it takes)
-        self.actions: dict = {}  # name -> (function, effect)
-        self.settings: dict = {}  # the settings deckd's settings file gives this extension
+        self.tiles: dict = {}  # name -> Key class
+        self.pages: dict = {}  # name -> Page class
+        self.settings: dict = {}  # this extension's settings, from deckd's settings file
         self.name = ""  # its name in deckd's settings: the prefix of its tiles in the grid
+        self._starts: list = []
         self._lock = threading.RLock()
-        self._out = sys.stdout
-        self._state = State()
+        self._out: Any = sys.stdout
+        self._version = ""
+        self._deck = Deck()
         self._sent: dict = {}  # what was last sent for each tile and page
-        self._open: dict = {}  # pages on show, (page, id) -> True
-        self._due: dict = {}  # tile -> when it is next due
-        self._wake = threading.Event()
-        self._cache = ""  # where pictures given as bytes are written
+        self._open: dict = {}  # (page, id) -> True for the pages on show
+        self._made: dict = {}  # tile name -> its Key, made once
+        self._handlers: dict = {}  # key id -> (on press, on hold), from what was drawn last
+        self._due: dict = {}  # what to draw again -> when
+        self._cache = ""
         self._running = False
-        self._starts: list = []  # run once deckd has said who this is, before the first keys
+        self._stopped = threading.Event()
 
-    # Registering
+    # Declaring
 
-    def tile(self, fn: Optional[Callable] = None, *, name: str = "", every: float = 0) -> Any:
-        """Makes fn a tile: fn(state) returns a Key or a list of them. It runs again when the state changes, after
-        any action, and every `every` seconds when given."""
-        def add(f: Callable) -> Callable:
-            self.tiles[self._new_name(name or f.__name__, self.tiles)] = (f, _takes(f) >= 1, every or None)
-            return f
-        return add(fn) if fn is not None else add
+    def tile(self, cls: Any = None, *, name: str = "") -> Any:
+        """Makes a Key class a tile: a key on home, where deckd's settings grid names it "<extension>:<name>". Its
+        name is the class's, in lower case with dashes (FocusTimer is focus-timer), unless name says."""
+        def add(c: Any) -> Any:
+            if not (isinstance(c, type) and issubclass(c, Key)):
+                raise TypeError("@tile goes on a class made from deckd.Key")
+            self.tiles[self._new_name(name or c.__name__, self.tiles)] = c
+            return c
+        return add(cls) if cls is not None else add
 
-    def page(self, fn: Optional[Callable] = None, *, name: str = "") -> Any:
-        """Makes fn a page: fn(state, id) returns a Page (or a list of keys). A key opens it with GoTo(fn, id)."""
-        def add(f: Callable) -> Callable:
-            self.pages[self._new_name(name or f.__name__, self.pages)] = (f, _takes(f))
-            return f
-        return add(fn) if fn is not None else add
-
-    def action(self, fn: Optional[Callable] = None, *, name: str = "", effect: str = "go") -> Any:
-        """Makes fn an action: fn(press) runs when a key's Run names it, and returns Done, a word, or nothing.
-        effect is "go" (it opens, brings forward or copies: a tap may run it) or "do" (it changes something: only a
-        completed hold runs it, and deckd writes a receipt first). press.dry_run is true in deckd's preview: say what
-        you would do, and do nothing."""
-        if effect not in ("go", "do"):
-            raise ValueError(f"effect {effect!r}: go or do")
-
-        def add(f: Callable) -> Callable:
-            self.actions[self._new_name(name or f.__name__, self.actions)] = (f, effect)
-            return f
-        return add(fn) if fn is not None else add
+    def page(self, cls: Any = None, *, name: str = "") -> Any:
+        """Makes a Page class a page of this extension, which a key opens with opens = ThePage."""
+        def add(c: Any) -> Any:
+            if not (isinstance(c, type) and issubclass(c, Page)):
+                raise TypeError("@page goes on a class made from deckd.Page")
+            n = self._new_name(name or c.__name__, self.pages)
+            self.pages[n] = c
+            c._deckd_name = n
+            return c
+        return add(cls) if cls is not None else add
 
     def on_start(self, fn: Callable) -> Callable:
-        """Runs fn() once deckd has started the extension, with settings filled in, before the first keys are sent."""
+        """Runs fn() once deckd has started the extension and its settings are known, before any key is drawn."""
         self._starts.append(fn)
         return fn
 
     def _new_name(self, raw: str, taken: dict) -> str:
-        n = raw.strip("_").replace("_", "-").lower()
+        n = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", raw).replace("_", "-").lower()
         if not _NAME.match(n):
-            raise ValueError(f"{raw!r}: a name is lower-case letters, digits and dashes, 32 at most")
+            raise ValueError(f"{raw!r}: a name is letters, digits and dashes, 32 at most")
         if n in taken:
             raise ValueError(f"{n!r} is named twice")
         return n
 
-    def _name_of(self, fn: Callable, among: dict) -> str:
-        for n, entry in among.items():
-            if entry[0] is fn:
-                return n
-        raise ValueError(f"{getattr(fn, '__name__', fn)!r} is not one of this extension's")
-
     # Running
 
-    def serve(self, *, version: str = "", stdin: Any = None, stdout: Any = None) -> None:
-        """Runs the extension until deckd stops it: answers deckd, keeps the keys up to date, runs the actions.
-        Standard output is deckd's alone from here: print() writes to standard error, which deckd keeps in its log."""
+    def run(self, *, version: str = "", stdin: Any = None, stdout: Any = None) -> None:
+        """Runs the extension until deckd stops it. Standard output is deckd's alone from here: print() writes to
+        standard error, which deckd keeps in its log."""
         if stdout is None:
             stdout, sys.stdout = sys.stdout, sys.stderr
-        self._out = stdout
-        self._version = version
+        self._out, self._version = stdout, version
         threading.Thread(target=self._timer, daemon=True).start()
         for line in stdin or sys.stdin:
-            if not line.strip():
-                continue
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                log("deckd sent a line that is not JSON")
-                continue
-            self._handle(msg)
+            if line.strip():
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    log("deckd sent a line that is not JSON")
+                    continue
+                self._handle(msg)
         self._running = False
-        self._wake.set()
+        self._stopped.set()
 
     def refresh(self) -> None:
-        """Recomputes every tile and every page on show now: call it from your own threads when your data changes."""
+        """Draws every tile and every page on show again now: call it from a thread of your own when your data
+        changes."""
         if self._running:
             with self._lock:
-                self._show_all()
+                self._draw_all()
 
     def _handle(self, msg: dict) -> None:
         method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
@@ -350,7 +302,10 @@ class Extension:
             self.settings.clear()
             self.settings.update(params.get("settings") or {})
             self._cache = os.path.join(os.path.expanduser("~"), ".deckd", "extensions", self.name or "extension")
-            self._reply(mid, self._manifest())
+            self._reply(mid, _drop({"protocol": PROTOCOL, "version": self._version, "tiles": list(self.tiles),
+                                    "pages": list(self.pages),
+                                    "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"}],
+                                    "subscribe": ["chats", "pullRequests"]}))
         elif method == "initialized":
             with self._lock:
                 for fn in self._starts:
@@ -359,97 +314,163 @@ class Extension:
                     except Exception:
                         log(f"on_start {getattr(fn, '__name__', fn)} failed:\n{traceback.format_exc()}")
                 self._running = True
-                self._show_all()
+                self._draw_all()
         elif method == "state":
             with self._lock:
-                self._state = State(params)
-                self._show_all()
+                self._deck = Deck(params)
+                self._draw_all()
         elif method == "page/open":
             with self._lock:
-                self._open[(params.get("page", ""), params.get("id", ""))] = True
-                self._show_page(params.get("page", ""), params.get("id", ""), force=True)
+                where = (params.get("page", ""), params.get("id", ""))
+                self._open[where] = True
+                self._draw_page(*where, force=True)
         elif method == "page/close":
             with self._lock:
                 self._open.pop((params.get("page", ""), params.get("id", "")), None)
         elif method == "action/run":
-            threading.Thread(target=self._run_action, args=(mid, params), daemon=True).start()
+            threading.Thread(target=self._press, args=(mid, params), daemon=True).start()
         elif method == "shutdown":
             self._running = False
             self._reply(mid, None)
 
-    def _manifest(self) -> dict:
-        wants = any(t[1] for t in self.tiles.values()) or any(p[1] >= 1 for p in self.pages.values())
-        return _drop({"protocol": PROTOCOL, "version": self._version, "tiles": list(self.tiles),
-                      "pages": list(self.pages),
-                      "actions": [{"kind": k, "effect": e} for k, (_, e) in self.actions.items()],
-                      "subscribe": ["chats", "pullRequests"] if wants else []})
-
-    def _show_all(self) -> None:
-        for name in self.tiles:
-            self._show_tile(name)
-        for page_name, page_id in list(self._open):
-            self._show_page(page_name, page_id)
-
-    def _show_tile(self, name: str) -> None:
-        fn, takes_state, every = self.tiles[name]
-        if every:
-            self._due[name] = time.monotonic() + every
+    def _press(self, mid: Any, params: dict) -> None:
+        kind, key_id = params.get("kind", ""), params.get("id", "")
+        if params.get("dryRun"):
+            self._reply(mid, {"ok": True, "word": "DRY RUN"})  # deckd's preview: nothing of yours runs
+            return
+        with self._lock:
+            pair = self._handlers.get(key_id)
+        fn = pair[0 if kind == "press" else 1] if pair else None
+        if fn is None:
+            self._reply(mid, {"ok": False, "word": "GONE"})  # the key changed under the press
+            return
         try:
-            got = fn(self._state) if takes_state else fn()
-            keys = [k._json(self) for k in _keys(got)]
+            got = fn()
+            self._reply(mid, _drop({"ok": True, "word": got if isinstance(got, str) else ""}, keep=("ok",)))
+        except Exception:
+            log(f"{key_id}: the press failed:\n{traceback.format_exc()}")
+            self._reply(mid, {"ok": False, "word": "FAILED"})
+        with self._lock:
+            self._draw_all()  # what a press did may change what the keys show
+
+    def _timer(self) -> None:
+        while not self._stopped.wait(0.25):
+            now = time.monotonic()
+            with self._lock:
+                if self._running:
+                    for what, when in list(self._due.items()):
+                        if when <= now:
+                            if what[0] == "tile":
+                                self._draw_tile(what[1])
+                            elif (what[1], what[2]) in self._open:
+                                self._draw_page(what[1], what[2])
+                            else:
+                                self._due.pop(what, None)
+
+    # Drawing
+
+    def _draw_all(self) -> None:
+        for name in self.tiles:
+            self._draw_tile(name)
+        for page_name, page_id in list(self._open):
+            self._draw_page(page_name, page_id)
+
+    def _draw_tile(self, name: str) -> None:
+        self._due.pop(("tile", name), None)
+        try:
+            key = self._made.get(name) or self._made.setdefault(name, self.tiles[name]())
+            keys = [self._key_json(key, name, ("tile", name))]
         except Exception:
             log(f"tile {name} failed:\n{traceback.format_exc()}")
             keys = [{"face": {"kind": "label", "words": "TILE FAILED", "state": name.upper(), "lane": "notice"},
                      "id": f"{name}:failed"}]
         self._send_if_new(("tile", name), "tiles/set", {"tile": name, "keys": keys})
 
-    def _show_page(self, name: str, page_id: str, force: bool = False) -> None:
-        if name not in self.pages:
+    def _draw_page(self, name: str, page_id: str, force: bool = False) -> None:
+        cls = self.pages.get(name)
+        if cls is None:
             return
-        fn, takes = self.pages[name]
+        where = ("page", name, page_id)
+        self._due.pop(where, None)
         try:
-            got = fn(self._state, page_id) if takes >= 2 else fn(self._state) if takes == 1 else fn()
-            if isinstance(got, Page):
-                title, line, keys = got.title, got.state, got.keys
-            else:
-                title, line, keys = name.upper(), "", _keys(got)
-            params = _drop({"page": name, "id": page_id, "title": title, "state": line})
-            params["keys"] = [k._json(self) for k in keys]
+            pg = cls(**(json.loads(page_id) if page_id else {}))
+            keys = []
+            for member in vars(cls).values():
+                if isinstance(member, type) and issubclass(member, Key):
+                    k = member()
+                    k.page = pg
+                    keys.append((k, f"{name}/{self._new_name(member.__name__, {})}"))
+            extra = _call(getattr(pg, "keys"), self._deck) if hasattr(pg, "keys") else []
+            for i, k in enumerate(extra or []):
+                if not isinstance(k, Key):
+                    raise TypeError(f"{name}.keys() returned {type(k).__name__}: keys are made with deckd.Key(...)")
+                k.page = pg
+                keys.append((k, f"{name}/{_value(k, 'id', self._deck) or i}"))
+            params = _drop({"page": name, "id": page_id, "title": _text(pg, "title", self._deck) or name.upper(),
+                            "state": _text(pg, "subtitle", self._deck)})
+            params["keys"] = [self._key_json(k, key_id, where) for k, key_id in keys]
         except Exception:
             log(f"page {name} failed:\n{traceback.format_exc()}")
             params = _drop({"page": name, "id": page_id, "title": "PAGE FAILED", "state": name.upper()})
             params["keys"] = []
-        self._send_if_new(("page", name, page_id), "page/set", params, force)
+        self._send_if_new(where, "page/set", params, force)
 
-    def _run_action(self, mid: Any, params: dict) -> None:
-        kind = params.get("kind", "")
-        entry = self.actions.get(kind)
-        press = _Press(params)
-        if entry is None:
-            self._reply(mid, {"ok": False, "word": "UNKNOWN"})
-            return
-        try:
-            got = entry[0](press) if _takes(entry[0]) >= 1 else entry[0]()
-            done = got if isinstance(got, Done) else Done(got) if isinstance(got, str) else Done()
-            self._reply(mid, _drop({"ok": done.ok, "word": done.word, "lines": done.lines}, keep=("ok",)))
-        except Exception:
-            log(f"action {kind} failed:\n{traceback.format_exc()}")
-            self._reply(mid, {"ok": False, "word": "FAILED"})
-        with self._lock:
-            self._show_all()  # an action may change what the keys show
-
-    def _timer(self) -> None:
-        while True:
-            self._wake.wait(0.25)
-            if not self._running and self._wake.is_set():
-                return
-            self._wake.clear()
-            now = time.monotonic()
-            with self._lock:
-                if self._running:
-                    for name, when in list(self._due.items()):
-                        if when <= now:
-                            self._show_tile(name)
+    def _key_json(self, k: Key, key_id: str, where: tuple) -> dict:
+        look = {n: _value(k, n, self._deck) for n in LOOKS}
+        acts = {"opens": getattr(k, "opens", None), "link": _value(k, "link", self._deck),
+                "copy": _value(k, "copy", self._deck)}
+        if hasattr(k, "look"):
+            for n, v in (_call(getattr(k, "look"), self._deck) or {}).items():
+                _check_attr(type(k).__name__ + ".look()", n, LOOKS + ("opens", "link", "copy"))
+                (acts if n in acts else look)[n] = v
+        style, status = look["style"] or "button", look["status"] or "idle"
+        if style not in STYLES:
+            raise ValueError(f"{key_id}: style {style!r} is one of {', '.join(STYLES)}")
+        if status not in STATUSES:
+            raise ValueError(f"{key_id}: status {status!r} is one of {', '.join(STATUSES)}")
+        hold_for = look["hold_for"] or 0
+        if not 0 <= hold_for <= 5:
+            raise ValueError(f"{key_id}: hold_for {hold_for}: 0 to 5 seconds")
+        on_press, on_hold = _handler(k, "on_press"), _handler(k, "on_hold")
+        face = _drop({"kind": STYLES[style], "icon": look["icon"] or "", "words": _str(look["title"]),
+                      "state": _str(look["subtitle"]), "lane": STATUSES[status], "dim": bool(look["dim"]),
+                      "spin": bool(look["spin"])})
+        anim = look["animation"]
+        if anim is not None:
+            if not isinstance(anim, Animation):
+                raise TypeError(f"{key_id}: animation is made with deckd.Animation(frames, fps)")
+            face["frames"] = [self._picture(f, inline=False) for f in anim.frames]
+            face["fps"] = anim.fps
+        elif look["image"] is not None:
+            face["image"] = self._picture(look["image"], inline=True)
+        key: dict = {"face": face, "id": str(look["id"] or key_id)}
+        opens = acts["opens"]
+        if opens is not None:
+            if isinstance(opens, type) and issubclass(opens, Page):
+                opens = opens()
+            if not isinstance(opens, Page) or not hasattr(type(opens), "_deckd_name"):
+                raise TypeError(f"{key_id}: opens is a page made with @deckd.page, or one called with arguments")
+            key["tap"] = _drop({"kind": "page", "page": type(opens)._deckd_name,
+                                "id": json.dumps(opens._params, sort_keys=True) if opens._params else ""})
+            face["mark"] = "page"
+        elif acts["link"]:
+            key["tap"] = {"kind": "open", "link": str(acts["link"])}
+            face["mark"] = "out"
+        elif acts["copy"]:
+            key["tap"] = {"kind": "copy", "text": str(acts["copy"])}
+        elif on_press is not None:
+            key["tap"] = {"kind": "press", "id": key_id}
+        if on_hold is not None:
+            key["hold"] = {"kind": "hold", "id": key_id}
+            if hold_for:
+                key["holdMs"] = int(round(hold_for * 1000))
+            if not face.get("state"):
+                secs = hold_for or 1
+                face["state"] = f"HOLD {secs:g} SECOND" + ("" if secs == 1 else "S")
+        self._handlers[key_id] = (on_press, on_hold)
+        if look["refresh"]:
+            self._due[where] = min(self._due.get(where, float("inf")), time.monotonic() + float(look["refresh"]))
+        return key
 
     def _send_if_new(self, what: tuple, method: str, params: dict, force: bool = False) -> None:
         text = json.dumps(params, sort_keys=True)
@@ -468,8 +489,8 @@ class Extension:
             self._out.flush()
 
     def _picture(self, p: Any, inline: bool) -> str:
-        """The address deckd reads a picture from: a string as it is; bytes and Pillow images as a data: address
-        when small and inline, else as a file in this extension's own folder, named by what is in it."""
+        """The address deckd reads a picture from: a string as it is; bytes and Pillow images as a data: address when
+        small and inline, else as a file in this extension's own folder, named by what is in it."""
         if isinstance(p, str):
             return p
         if hasattr(p, "save") and hasattr(p, "size"):  # a Pillow image
@@ -493,34 +514,34 @@ class Extension:
         return path
 
 
-class _Press:
-    """What an action gets: the id and text its key's Run gave, and whether this is a dry run."""
-
-    def __init__(self, d: dict) -> None:
-        self.id: str = d.get("id", "")
-        self.text: str = d.get("text", "")
-        self.label: str = d.get("label", "")
-        self.dry_run: bool = bool(d.get("dryRun"))
+def _handler(k: Key, name: str) -> Optional[Callable]:
+    fn = getattr(k, name, None)
+    return fn if callable(fn) else None
 
 
-def _keys(got: Any) -> list:
-    if got is None:
-        return []
-    if isinstance(got, Key):
-        return [got]
-    keys = list(got)
-    for k in keys:
-        if not isinstance(k, Key):
-            raise TypeError(f"a tile returns keys, not {type(k).__name__}")
-    return keys
+def _value(k: Any, name: str, deck: Deck) -> Any:
+    """An attribute's value: as it is, or what its method works out (given deck when it takes it)."""
+    v = getattr(k, name, None)
+    if inspect.ismethod(v):
+        return _call(v, deck)
+    return v
 
 
-def _takes(fn: Callable) -> int:
+def _text(k: Any, name: str, deck: Deck) -> str:
+    return _str(_value(k, name, deck))
+
+
+def _str(v: Any) -> str:
+    return "" if v is None else str(v)
+
+
+def _call(fn: Callable, deck: Deck) -> Any:
     try:
-        ps = inspect.signature(fn).parameters.values()
+        params = [p for p in inspect.signature(fn).parameters.values()
+                  if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
     except (TypeError, ValueError):
-        return 1
-    return sum(1 for p in ps if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD))
+        params = []
+    return fn(deck) if params else fn()
 
 
 def _drop(d: dict, keep: tuple = ()) -> dict:
@@ -529,7 +550,7 @@ def _drop(d: dict, keep: tuple = ()) -> dict:
 
 
 def _time(s: Any) -> Optional[datetime.datetime]:
-    """An RFC 3339 time as deckd writes it, to the microsecond: Python 3.9 reads no finer, and no Z."""
+    """An RFC 3339 time as deckd writes it, to the microsecond: Python 3.9 reads six digits and no Z."""
     if not s:
         return None
     text = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], str(s)).replace("Z", "+00:00")
@@ -542,8 +563,7 @@ def _time(s: Any) -> Optional[datetime.datetime]:
 _default = Extension()
 tile = _default.tile
 page = _default.page
-action = _default.action
-serve = _default.serve
-refresh = _default.refresh
 on_start = _default.on_start
+run = _default.run
+refresh = _default.refresh
 settings = _default.settings

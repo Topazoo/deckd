@@ -6,6 +6,7 @@ import json
 import os
 import queue
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -25,13 +26,14 @@ class Deck:
         r_in, w_in = os.pipe()
         r_out, w_out = os.pipe()
         self.to_ext = os.fdopen(w_in, "w", buffering=1)
-        from_ext = os.fdopen(r_out, "r")
         ext_in, ext_out = os.fdopen(r_in, "r"), os.fdopen(w_out, "w", buffering=1)
+        self.ends = [ext_in, ext_out]  # the extension's ends, closed once it stops
         self.got: "queue.Queue[dict]" = queue.Queue()
-        self.thread = threading.Thread(target=ext.serve, kwargs={"version": "1.0", "stdin": ext_in, "stdout": ext_out},
+        self.thread = threading.Thread(target=ext.run, kwargs={"version": "1.0", "stdin": ext_in, "stdout": ext_out},
                                        daemon=True)
         self.thread.start()
-        threading.Thread(target=self._read, args=(from_ext,), daemon=True).start()
+        self.from_ext = os.fdopen(r_out, "r")
+        threading.Thread(target=self._read, args=(self.from_ext,), daemon=True).start()
         self.next_id = 0
 
     def _read(self, f: io.TextIOBase) -> None:
@@ -60,29 +62,60 @@ class Deck:
                 return m
         raise AssertionError(f"no {want} within {timeout} s")
 
-    def quiet(self, seconds: float = 0.3) -> list:
-        """What the extension sends in the next moment."""
-        out = []
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            try:
-                out.append(self.got.get(timeout=max(0.01, end - time.monotonic())))
-            except queue.Empty:
-                break
-        return out
-
-    def start(self, name: str = "sky", settings: object = None) -> dict:
-        i = self.send("initialize", {"protocol": 1, "deckd": "test", "name": name, "settings": settings or {},
-                                     "tiles": [{"tile": "now", "places": 1}]}, request=True)
+    def start(self, settings: object = None) -> dict:
+        i = self.send("initialize", {"protocol": 1, "deckd": "test", "name": "sky", "settings": settings or {},
+                                     "tiles": [{"tile": "count", "places": 1}]}, request=True)
         manifest = self.expect(str(i))["result"]
         self.send("initialized", {})
         return manifest
+
+    def press(self, key_id: str, hold: bool = False, dry_run: bool = False) -> dict:
+        i = self.send("action/run", {"kind": "hold" if hold else "press", "id": key_id, "dryRun": dry_run},
+                      request=True)
+        return self.expect(str(i))["result"]
 
     def stop(self) -> None:
         i = self.send("shutdown", request=True)
         self.expect(str(i))
         self.to_ext.close()
         self.thread.join(timeout=5)
+        for f in self.ends:
+            f.close()
+
+
+def counter_extension(ext: deckd.Extension, box: dict) -> None:
+    """The counter, declared on ext: a tile that opens a page with ADD ONE and RESET."""
+
+    @ext.page
+    class Counter(deckd.Page):
+        title = "COUNTER"
+
+        def subtitle(self, deck):
+            return f"{len(deck.waiting_chats)} CHATS WAIT"
+
+        class AddOne(deckd.Key):
+            title = "ADD ONE"
+            icon = "plus-circle"
+
+            def on_press(self):
+                box["n"] += 1
+                return "ADDED"
+
+        class Reset(deckd.Key):
+            title = "RESET"
+            icon = "clock-counter-clockwise"
+
+            def on_hold(self):
+                box["n"] = 0
+
+    @ext.tile
+    class Count(deckd.Key):
+        style = "number"
+        subtitle = "COUNTED"
+        opens = Counter
+
+        def title(self):
+            return str(box["n"])
 
 
 class ExtensionTest(unittest.TestCase):
@@ -96,183 +129,174 @@ class ExtensionTest(unittest.TestCase):
             os.environ["HOME"] = self.old_home
         self.home.cleanup()
 
-    def test_manifest_names_what_it_adds(self) -> None:
-        ext = deckd.Extension()
-
-        @ext.tile
-        def now(state):
-            return deckd.Key("SKY")
-
-        @ext.page
-        def week(state, id):
-            return deckd.Page("WEEK")
-
-        @ext.action(effect="do")
-        def clear_all(press):
-            return None
-
+    def test_a_counter_declared_as_classes(self) -> None:
+        ext, box = deckd.Extension(), {"n": 5}
+        counter_extension(ext, box)
         started = []
-
-        @ext.on_start
-        def begin():
-            started.append(dict(ext.settings))
-
+        ext.on_start(lambda: started.append(dict(ext.settings)))
         deck = Deck(ext)
-        m = deck.start(settings={"city": "north"})
-        deck.expect("tiles/set")
-        self.assertEqual(started, [{"city": "north"}], "on_start runs once, with the settings, before the first keys")
-        self.assertEqual(m, {"protocol": 1, "version": "1.0", "tiles": ["now"], "pages": ["week"],
-                             "actions": [{"kind": "clear-all", "effect": "do"}], "subscribe": ["chats", "pullRequests"]})
-        self.assertEqual(ext.settings, {"city": "north"})
-        self.assertEqual(ext.name, "sky")
+        m = deck.start(settings={"start": 5})
+        self.assertEqual(m, {"protocol": 1, "version": "1.0", "tiles": ["count"], "pages": ["counter"],
+                             "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"}],
+                             "subscribe": ["chats", "pullRequests"]})
+        tile = deck.expect("tiles/set")["params"]
+        self.assertEqual(started, [{"start": 5}])
+        self.assertEqual(tile, {"tile": "count", "keys": [{
+            "face": {"kind": "count", "words": "5", "state": "COUNTED", "mark": "page"},
+            "tap": {"kind": "page", "page": "counter"}, "id": "count"}]})
+
+        deck.send("state", {"page": "home", "chats": [{"name": "a", "lane": "decide"}, {"name": "b", "lane": "work"}]})
+        deck.send("page/open", {"page": "counter"})
+        page = deck.expect("page/set")["params"]
+        self.assertEqual((page["page"], page["title"], page["state"]), ("counter", "COUNTER", "1 CHATS WAIT"))
+        self.assertEqual(page["keys"], [
+            {"face": {"icon": "plus-circle", "words": "ADD ONE"}, "tap": {"kind": "press", "id": "counter/add-one"},
+             "id": "counter/add-one"},
+            {"face": {"icon": "clock-counter-clockwise", "words": "RESET", "state": "HOLD 1 SECOND"},
+             "hold": {"kind": "hold", "id": "counter/reset"}, "id": "counter/reset"},
+        ])
+
+        self.assertEqual(deck.press("counter/add-one"), {"ok": True, "word": "ADDED"})
+        self.assertEqual(deck.expect("tiles/set")["params"]["keys"][0]["face"]["words"], "6")
+        self.assertEqual(deck.press("counter/reset", hold=True), {"ok": True})
+        self.assertEqual(box["n"], 0)
+        self.assertEqual(deck.press("counter/add-one", dry_run=True), {"ok": True, "word": "DRY RUN"})
+        self.assertEqual(box["n"], 0, "a dry run reached the code")
+        self.assertEqual(deck.press("nobody"), {"ok": False, "word": "GONE"})
         deck.stop()
 
-    def test_tiles_are_sent_when_they_change(self) -> None:
-        ext = deckd.Extension()
-
-        @ext.tile
-        def now(state):
-            return deckd.Key("SKY", state=f"{len(state.chats)} CHATS", lane="turn" if state.chats else "quiet",
-                             tap=deckd.GoTo(week, "north"), id="now")
-
-        @ext.page
-        def week(state, id):
-            return deckd.Page("WEEK", id.upper())
-
-        deck = Deck(ext)
-        deck.start()
-        first = deck.expect("tiles/set")["params"]
-        self.assertEqual(first, {"tile": "now", "keys": [{"face": {"words": "SKY", "state": "0 CHATS"},
-                                 "tap": {"kind": "page", "page": "week", "id": "north", "label": "week"}, "id": "now"}]})
-        deck.send("state", {"page": "home", "chats": []})
-        self.assertEqual([m for m in deck.quiet() if m.get("method") == "tiles/set"], [], "an unchanged tile was sent")
-        deck.send("state", {"page": "home", "chats": [{"name": "a", "state": "ANSWER?", "lane": "decide",
-                                                         "since": "2026-03-04T10:30:00.123456789Z"}]})
-        face = deck.expect("tiles/set")["params"]["keys"][0]["face"]
-        self.assertEqual((face["state"], face["lane"]), ("1 CHATS", "turn"))
-        deck.stop()
-
-    def test_a_page_is_sent_when_it_opens(self) -> None:
+    def test_a_page_for_one_thing_and_keys_made_in_code(self) -> None:
         ext = deckd.Extension()
 
         @ext.page
-        def week(state, id):
-            return deckd.Page("WEEK", f"FOR {id.upper()}", [
-                deckd.Key("CLEAR", state="HOLD 1 SECOND", hold=deckd.Run(clear, id="7"), hold_for=1.5, id="clear"),
-                deckd.Key("COPY", tap=deckd.Copy("text"), id="copy"),
-                deckd.Key("SITE", tap=deckd.Open("https://example.com"), mark="out", id="site"),
-            ])
+        class Week(deckd.Page):
+            title = "WEEK"
 
-        @ext.action(effect="do")
-        def clear(press):
-            return deckd.Done("CLEARED")
+            def subtitle(self):
+                return f"FOR {self.city.upper()}"
 
-        deck = Deck(ext)
-        deck.start()
-        deck.send("page/open", {"page": "week", "id": "north"})
-        p = deck.expect("page/set")["params"]
-        self.assertEqual((p["page"], p["id"], p["title"], p["state"]), ("week", "north", "WEEK", "FOR NORTH"))
-        self.assertEqual(p["keys"][0], {"face": {"words": "CLEAR", "state": "HOLD 1 SECOND"},
-                                        "hold": {"kind": "clear", "id": "7"}, "holdMs": 1500, "id": "clear"})
-        self.assertEqual(p["keys"][1]["tap"], {"kind": "copy", "text": "text"})
-        self.assertEqual(p["keys"][2]["tap"], {"kind": "open", "link": "https://example.com"})
-        self.assertEqual(p["keys"][2]["face"]["mark"], "out")
-        deck.stop()
+            def keys(self, deck):
+                return [deckd.Key(title=day, subtitle=self.city.upper(), on_press=lambda d=day: d)
+                        for day in ("MONDAY", "TUESDAY")]
 
-    def test_actions_answer(self) -> None:
-        ext = deckd.Extension()
-        ran = []
-
-        @ext.action
-        def ping(press):
-            return "PONG"
-
-        @ext.action(effect="do")
-        def clear(press):
-            if press.dry_run:
-                return deckd.Done("DRY RUN")
-            ran.append(press.id)
-            return deckd.Done("CLEARED", lines=["CLEARED", press.id])
-
-        @ext.action
-        def broken(press):
-            raise RuntimeError("a bug")
-
-        @ext.action
-        def refuse(press):
-            return deckd.Done("NOPE", ok=False)
+        @ext.tile
+        class North(deckd.Key):
+            title = "NORTH"
+            opens = Week(city="north")
 
         deck = Deck(ext)
         deck.start()
-        for params, want in [
-            ({"kind": "ping"}, {"ok": True, "word": "PONG"}),
-            ({"kind": "clear", "id": "7", "dryRun": True}, {"ok": True, "word": "DRY RUN"}),
-            ({"kind": "clear", "id": "7"}, {"ok": True, "word": "CLEARED", "lines": ["CLEARED", "7"]}),
-            ({"kind": "broken"}, {"ok": False, "word": "FAILED"}),
-            ({"kind": "refuse"}, {"ok": False, "word": "NOPE"}),
-            ({"kind": "nobody"}, {"ok": False, "word": "UNKNOWN"}),
-        ]:
-            i = deck.send("action/run", params, request=True)
-            self.assertEqual(deck.expect(str(i))["result"], want, params)
-        self.assertEqual(ran, ["7"])
+        tap = deck.expect("tiles/set")["params"]["keys"][0]["tap"]
+        self.assertEqual(tap, {"kind": "page", "page": "week", "id": '{"city": "north"}'})
+        deck.send("page/open", {"page": "week", "id": tap["id"]})
+        page = deck.expect("page/set")["params"]
+        self.assertEqual((page["title"], page["state"]), ("WEEK", "FOR NORTH"))
+        self.assertEqual([(k["face"]["words"], k["face"]["state"], k["id"]) for k in page["keys"]],
+                         [("MONDAY", "NORTH", "week/0"), ("TUESDAY", "NORTH", "week/1")])
+        self.assertEqual(deck.press("week/1"), {"ok": True, "word": "TUESDAY"})
         deck.stop()
 
-    def test_a_tile_that_fails_says_so_on_its_key(self) -> None:
+    def test_presses_that_fail_and_keys_that_cannot_draw(self) -> None:
         ext = deckd.Extension()
 
         @ext.tile
-        def now(state):
-            return deckd.Key("SKY", lane="purple")
+        class Broken(deckd.Key):
+            title = "BROKEN"
+
+            def on_press(self):
+                raise RuntimeError("a bug")
+
+        @ext.tile
+        class Purple(deckd.Key):
+            title = "SKY"
+            status = "purple"
 
         deck = Deck(ext)
         deck.start()
-        face = deck.expect("tiles/set")["params"]["keys"][0]["face"]
-        self.assertEqual((face["words"], face["state"], face["lane"]), ("TILE FAILED", "NOW", "notice"))
+        faces = {}
+        for _ in range(2):
+            p = deck.expect("tiles/set")["params"]
+            faces[p["tile"]] = p["keys"][0]["face"]
+        self.assertEqual(faces["purple"], {"kind": "label", "words": "TILE FAILED", "state": "PURPLE", "lane": "notice"})
+        self.assertEqual(deck.press("broken"), {"ok": False, "word": "FAILED"})
         deck.stop()
 
-    def test_a_tile_runs_again_every_so_often_and_on_refresh(self) -> None:
+    def test_look_refresh_and_pictures(self) -> None:
         ext = deckd.Extension()
-        count = [0]
-
-        @ext.tile(every=0.3)
-        def now():
-            count[0] += 1
-            return deckd.Key(str(count[0]), kind="count", state="TICKS")
-
-        deck = Deck(ext)
-        deck.start()
-        self.assertEqual(deck.expect("tiles/set")["params"]["keys"][0]["face"]["words"], "1")
-        self.assertEqual(deck.expect("tiles/set", timeout=2)["params"]["keys"][0]["face"]["words"], "2")
-        ext.refresh()
-        self.assertEqual(deck.expect("tiles/set")["params"]["keys"][0]["face"]["words"], "3")
-        deck.stop()
-
-    def test_pictures(self) -> None:
-        ext = deckd.Extension()
+        ticks = [0]
         small = deckd.png(2, 2, bytes([255, 0, 0, 255] * 4))
         frames = [deckd.png(4, 4, bytes([0, 0, v, 255] * 16)) for v in (60, 120, 180)]
 
         @ext.tile
-        def now():
-            return [deckd.Key("SUN", image=small), deckd.Key("SPIN", frames=frames, fps=12),
-                    deckd.Key("FILE", image="~/deck/sun.gif"), deckd.Key(kind="picture", image="https://example.com/a.png")]
+        class Clock(deckd.Key):
+            refresh = 0.3
+
+            def look(self):
+                ticks[0] += 1
+                return {"title": str(ticks[0]), "image": small, "status": "busy"}
+
+        @ext.tile
+        class Spinner(deckd.Key):
+            style = "picture"
+            animation = deckd.Animation(frames, fps=12)
+
+        @ext.tile
+        class Sun(deckd.Key):
+            title = "SUN"
+            image = "~/deck/sun.gif"
+            link = "https://example.com/sun"
 
         deck = Deck(ext)
         deck.start()
-        faces = [k["face"] for k in deck.expect("tiles/set")["params"]["keys"]]
-        self.assertEqual(faces[0]["image"], "data:image/png;base64," + base64.b64encode(small).decode())
-        self.assertEqual(faces[1]["fps"], 12)
-        self.assertEqual(len(faces[1]["frames"]), 3)
-        for path, data in zip(faces[1]["frames"], frames):
+        got = {}
+        for _ in range(3):
+            p = deck.expect("tiles/set")["params"]
+            got[p["tile"]] = p["keys"][0]
+        self.assertEqual(got["clock"]["face"], {"words": "1", "lane": "work",
+                                                "image": "data:image/png;base64," + base64.b64encode(small).decode()})
+        self.assertEqual(got["spinner"]["face"]["kind"], "picture")
+        self.assertEqual(got["spinner"]["face"]["fps"], 12)
+        for path, data in zip(got["spinner"]["face"]["frames"], frames):
             self.assertTrue(path.startswith(os.path.join(self.home.name, ".deckd", "extensions", "sky")), path)
             with open(path, "rb") as f:
                 self.assertEqual(f.read(), data)
-        self.assertEqual(faces[2]["image"], "~/deck/sun.gif")
-        self.assertEqual((faces[3]["kind"], faces[3]["image"]), ("picture", "https://example.com/a.png"))
+        self.assertEqual(got["sun"]["face"]["image"], "~/deck/sun.gif")
+        self.assertEqual((got["sun"]["tap"], got["sun"]["face"]["mark"]),
+                         ({"kind": "open", "link": "https://example.com/sun"}, "out"))
+        self.assertEqual(deck.expect("tiles/set", timeout=2)["params"]["keys"][0]["face"]["words"], "2", "refresh")
         deck.stop()
 
 
-class PieceTest(unittest.TestCase):
+class DeclaringTest(unittest.TestCase):
+    def test_a_misspelt_attribute_says_what_a_key_has(self) -> None:
+        with self.assertRaises(AttributeError) as e:
+            class Sky(deckd.Key):
+                subtitel = "CLEAR"
+        self.assertIn("subtitle", str(e.exception))
+        with self.assertRaises(AttributeError):
+            class Week(deckd.Page):
+                colour = "blue"
+        with self.assertRaises(TypeError):
+            class Both(deckd.Key):
+                link = "https://example.com"
+
+                def on_press(self):
+                    pass
+        with self.assertRaises(TypeError):
+            deckd.Key(title="X", link="https://example.com", copy="text")
+
+    def test_names(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.tile
+        class FocusTimer(deckd.Key):
+            title = "X"
+        self.assertIn("focus-timer", ext.tiles)
+        with self.assertRaises(ValueError):
+            ext.tile(FocusTimer)
+        with self.assertRaises(TypeError):
+            ext.tile(type("NotAKey", (), {}))
+
     def test_png_holds_the_pixels(self) -> None:
         data = deckd.png(2, 1, [(255, 0, 0, 255), (0, 0, 255, 128)])
         self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
@@ -284,47 +308,33 @@ class PieceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             deckd.png(2, 2, bytes(4))
 
-    def test_a_key_says_what_it_cannot_be(self) -> None:
-        for bad in [dict(lane="purple"), dict(kind="meter"), dict(mark="star"), dict(hold_for=6), dict(fps=90)]:
-            with self.assertRaises(ValueError, msg=bad):
-                deckd.Key("X", **bad)
-
-    def test_names(self) -> None:
-        ext = deckd.Extension()
-        ext.tile(lambda: None, name="Big_Sky")
-        self.assertIn("big-sky", ext.tiles)
-        for bad in ["", "a:b", "x" * 33]:
-            with self.assertRaises(ValueError, msg=bad):
-                ext.tile(lambda: None, name=bad)
-        with self.assertRaises(ValueError):
-            ext.tile(lambda: None, name="big-sky")
-
-    def test_state_reads_deckds_json(self) -> None:
-        s = deckd.State({"page": "sky:week", "id": "north", "chats": [{"name": "a", "lane": "decide",
-                         "since": "2026-03-04T10:30:00.5Z"}], "pullRequests": [{"repo": "acme/a", "number": 3, "open": True}]})
-        self.assertEqual((s.page, s.id, s.chats[0].lane, s.pull_requests[0].number), ("sky:week", "north", "decide", 3))
-        self.assertEqual(s.chats[0].since.microsecond, 500000)
-        self.assertEqual(deckd.State().page, "home")
+    def test_what_deckd_sees(self) -> None:
+        d = deckd.Deck({"page": "sky:week", "chats": [{"name": "a", "lane": "decide", "since": "2026-03-04T10:30:00.5Z"},
+                                                       {"name": "b", "lane": "work"}],
+                        "pullRequests": [{"repo": "acme/a", "number": 3, "open": True}]})
+        self.assertEqual((d.page, len(d.chats), len(d.waiting_chats), d.pull_requests[0].number), ("sky:week", 2, 1, 3))
+        self.assertEqual(d.chats[0].since.microsecond, 500000)
+        self.assertEqual(deckd.Deck().page, "home")
 
 
 class StdoutTest(unittest.TestCase):
     def test_print_goes_to_the_log_not_to_deckd(self) -> None:
-        """A program that prints while it serves, run as deckd runs it: deckd sees only JSON."""
-        import subprocess
+        """A program that prints while it runs, run as deckd runs it: deckd sees only JSON."""
         here = os.path.dirname(os.path.abspath(__file__))
         prog = (f"import sys; sys.path.insert(0, {here!r}); import deckd\n"
-                "@deckd.tile\ndef now():\n    print('a stray print')\n    return deckd.Key('SKY')\n"
-                "print('before serve goes to stdout, as it would')\n"
-                "deckd.serve()\n")
+                "@deckd.tile\nclass Now(deckd.Key):\n    def title(self):\n        print('a stray print')\n"
+                "        return 'SKY'\n"
+                "print('before run goes to stdout, as it would')\n"
+                "deckd.run()\n")
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocol": 1, "name": "sky"}},
                 {"jsonrpc": "2.0", "method": "initialized", "params": {}},
                 {"jsonrpc": "2.0", "id": 2, "method": "shutdown"}]
         done = subprocess.run([sys.executable, "-I", "-c", prog], input="\n".join(json.dumps(m) for m in msgs) + "\n",
                               capture_output=True, text=True, timeout=30)
         lines = done.stdout.splitlines()
-        self.assertEqual(lines[0], "before serve goes to stdout, as it would")
+        self.assertEqual(lines[0], "before run goes to stdout, as it would")
         for line in lines[1:]:
-            json.loads(line)  # every line after serve() starts is a message
+            json.loads(line)
         self.assertIn("a stray print", done.stderr)
 
 
