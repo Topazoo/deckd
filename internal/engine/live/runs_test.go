@@ -41,6 +41,14 @@ func TestALinkedRunLightsTheChatOnlyWhenItWaitsForYou(t *testing.T) {
 	if s = viewAt(t, r, "idle", 2*time.Minute); s.Lane == model.LaneDecide || s.Gates[0].Check.Refusal != "NOT YOUR REVIEW" {
 		t.Fatalf("someone else's review: %s %s, gates %+v", s.Lane, s.State, s.Gates)
 	}
+	run.Waiting[0].Bypass = true // you started it: as an admin you may start it on GitHub's page
+	r.h.runs[run.Key] = run
+	if s = viewAt(t, r, "idle", 2*time.Minute); s.Lane != model.LaneDecide || s.Gates[0].Check.Refusal != "" {
+		t.Fatalf("yours to start on GitHub: %s %s, gates %+v", s.Lane, s.State, s.Gates)
+	}
+	if _, waiting := r.h.runKeys(); !slices.Equal(waiting, []string{"acme/widgets/runs/77"}) {
+		t.Fatalf("a run yours to start on GitHub is not read as often as a gate's PR: %v", waiting)
+	}
 	run.Status, run.Waiting = "completed", nil
 	r.h.runs[run.Key] = run
 	if s = viewAt(t, r, "idle", 2*time.Minute); s.Lane == model.LaneDecide || s.Gates[0].Check.Refusal != "NOT WAITING" {

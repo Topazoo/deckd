@@ -25,14 +25,14 @@ func (g Gate) RunKey() string {
 	return github.RunKey(g.Repo, g.RunID)
 }
 
-// PreflightDeploy checks a run a chat linked to against what GitHub last said: "" when an environment you may
-// approve waits on it. Anything else keeps it off the deck: NOT READ YET, NOT YOUR REVIEW (it waits on someone else),
-// NOT WAITING (most run links are CI runs, which wait on nobody).
+// PreflightDeploy checks a run a chat linked to against what GitHub last said: "" when an environment waits on you,
+// one you may approve or one you may start on GitHub as an admin. Anything else keeps it off the deck: NOT READ YET,
+// NOT YOUR REVIEW (it waits on someone else), NOT WAITING (most run links are CI runs, which wait on nobody).
 func PreflightDeploy(r *github.WorkflowRun) Check {
 	switch {
 	case r == nil:
 		return Check{Refusal: "NOT READ YET", Pips: []Pip{}}
-	case len(r.Approvable()) > 0:
+	case len(r.Yours()) > 0:
 		return Check{Pips: []Pip{}}
 	case len(r.Waiting) > 0:
 		return Check{Refusal: "NOT YOUR REVIEW", Pips: []Pip{}}

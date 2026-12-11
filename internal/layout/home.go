@@ -555,7 +555,7 @@ type command struct {
 // keysOf is how many keys a command takes on COMMANDS: one, or one for each environment a run waits for you to approve.
 func keysOf(c command) int {
 	if c.g.Gate.Kind == gates.Deploy && c.g.Run != nil {
-		return len(c.g.Run.Approvable())
+		return len(c.g.Run.Yours())
 	}
 	return 1
 }

@@ -17,16 +17,18 @@ import (
 // reads the run again before it approves, but a key drawn from an old read may show an approval that is gone.
 const runStale = 3 * time.Minute
 
-// approveKeys are the keys of a run a chat linked to that waits for your approval (note 96): one per environment
-// GitHub says you may approve, usually one. A tap opens the run on GitHub, to see what it would deploy; a hold
-// approves it (approveHold). None for a run that waits on nobody, or on someone else.
+// approveKeys are the keys of a run a chat linked to that waits for your approval: one per environment that waits on
+// you, usually one. A tap opens the run on GitHub, to see what it would deploy; a hold approves it (approveHold). An
+// environment you may only start on GitHub's page as an admin (Bypass: you started the run, and it prevents
+// self-review) gets a key too, whose tap opens that page: GitHub's API takes no approval there, so its hold says so.
+// None for a run that waits on nobody, or on someone else.
 func approveKeys(in Input, c command, name string) []Key {
 	r := c.g.Run
 	if c.g.Gate.Kind != gates.Deploy || r == nil {
 		return nil
 	}
 	var out []Key
-	for _, w := range r.Approvable() {
+	for _, w := range r.Yours() {
 		out = append(out, approveKey(in, c, *r, w, name))
 	}
 	return out
@@ -39,6 +41,14 @@ func approveKey(in Input, c command, r github.WorkflowRun, w github.Waiting, nam
 		Tap:   &Action{Kind: "url", URL: firstNonEmpty(r.URL, c.g.Gate.Cmd), Label: "open run " + r.Key},
 		Ident: "approve:" + r.Key + ":" + strconv.FormatInt(w.EnvID, 10) + ":" + r.HeadSha,
 	}
+	if !w.CanApprove { // Bypass: only GitHub's page ("Start all waiting jobs") takes it
+		k.Face.State = onGitHubLine
+		if in.Cfg.GateOn(gates.Deploy) {
+			no := onGitHubNoHold
+			k.NoHold = &no
+		}
+		return k
+	}
 	var chat string
 	k.Hold, k.HoldMs, k.Face.HoldWord, k.NoHold, chat = approveHold(in, c, r, w, name)
 	if chat != "" {
@@ -46,6 +56,15 @@ func approveKey(in Input, c command, r github.WorkflowRun, w github.Waiting, nam
 	}
 	return k
 }
+
+// onGitHubLine is the line of an approval only GitHub's page takes, and onGitHubNoHold what a hold of its key says.
+// On a chat's key, whose tap goes to the chat, the hold points to COMMANDS instead (onGitHubChatNoHold).
+const onGitHubLine = "APPROVE ON GITHUB" // with the key's mark for a link: a tap opens the run
+
+var (
+	onGitHubNoHold     = Refusal{Word: "ON GITHUB ONLY", Why: "TAP TO OPEN IT"}
+	onGitHubChatNoHold = Refusal{Word: "ON GITHUB ONLY", Why: "OPEN IT ON COMMANDS"}
+)
 
 // approveName names an approval by its repo and environment, as short as it must be to fit:
 // APPROVE WIDGETS PRODUCTION, else APPROVE PRODUCTION.

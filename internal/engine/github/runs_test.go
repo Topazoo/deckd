@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -42,13 +43,15 @@ const (
 )
 
 func TestARunWaitingForReviewIsReadWithItsEnvironments(t *testing.T) {
-	gh := &fakeGH{answers: map[string]string{runPath: waitingRun, pendingPath: pending}}
+	resetAdminSeen()
+	gh := &fakeGH{answers: map[string]string{runPath: waitingRun, pendingPath: pending, repoPath: notAdmin}}
 	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	r, err := FetchRun(context.Background(), gh.run, "acme/widgets", 123, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(gh.calls, " ") != runPath+" "+pendingPath {
+	// staging waits on a review GitHub will not take from you: one read says you are not an admin who could start it.
+	if strings.Join(gh.calls, " ") != runPath+" "+pendingPath+" "+repoPath {
 		t.Fatalf("calls %v", gh.calls)
 	}
 	if r.Key != "acme/widgets/runs/123" || r.Status != "waiting" || r.HeadSha != "abc1234def" || r.Name != "publish" ||
@@ -139,5 +142,91 @@ func TestAnApprovalIsFoundInTheReviewHistory(t *testing.T) {
 	}
 	if ApprovedBy(rv, 78, "octo") || ApprovedBy(rv, 77, "hubot") || ApprovedBy(nil, 77, "octo") {
 		t.Fatal("a rejection, another reviewer or no history read as an approval")
+	}
+}
+
+func resetAdminSeen() {
+	adminSeen.Lock()
+	adminSeen.m = map[string]adminRead{}
+	adminSeen.Unlock()
+}
+
+const (
+	repoPath  = "repos/acme/widgets"
+	envPath   = repoPath + "/environments/public%20registry"
+	notAdmin  = `{"full_name":"acme/widgets","permissions":{"admin":false,"push":true}}`
+	isAdmin   = `{"full_name":"acme/widgets","permissions":{"admin":true,"push":true}}`
+	adminsMay = `{"name":"public registry","can_admins_bypass":true}`
+	// selfStarted waits on a review you may not give: you started the run, and the environment prevents self-review.
+	selfStarted = `[{"environment":{"id":91,"name":"public registry"},"wait_timer":0,"current_user_can_approve":false,
+		"reviewers":[{"type":"User","reviewer":{"login":"octo"}}]}]`
+)
+
+// A run you started, where the environment prevents self-review, is no review of yours to give, and GitHub's API takes
+// none from you. As an admin of the repository, where the environment lets admins past its rules, you may start it on
+// GitHub's page: it waits on you (Yours), and the deck does not approve it (Approvable).
+func TestARunYouStartedIsYoursAsAnAdmin(t *testing.T) {
+	resetAdminSeen()
+	gh := &fakeGH{answers: map[string]string{runPath: waitingRun, pendingPath: selfStarted, repoPath: isAdmin, envPath: adminsMay}}
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	r, err := FetchRun(context.Background(), gh.run, "acme/widgets", 123, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(gh.calls, " ") != runPath+" "+pendingPath+" "+repoPath+" "+envPath {
+		t.Fatalf("calls %v", gh.calls)
+	}
+	if len(r.Waiting) != 1 || r.Waiting[0] != (Waiting{EnvID: 91, Env: "public registry", Bypass: true}) {
+		t.Fatalf("waiting %+v", r.Waiting)
+	}
+	if len(r.Approvable()) != 0 || len(r.Yours()) != 1 {
+		t.Fatalf("approvable %+v yours %+v: shown, and never approved by the deck", r.Approvable(), r.Yours())
+	}
+	// What it read of the repository and the environment is kept: the run's next read costs its own two reads.
+	gh.calls = nil
+	if r, _ = FetchRun(context.Background(), gh.run, "acme/widgets", 123, now.Add(15*time.Second)); len(r.Waiting) != 1 ||
+		!r.Waiting[0].Bypass || strings.Join(gh.calls, " ") != runPath+" "+pendingPath {
+		t.Fatalf("second read: calls %v waiting %+v", gh.calls, r.Waiting)
+	}
+	// ...for adminFor, then it is read again.
+	gh.calls = nil
+	if _, err := FetchRun(context.Background(), gh.run, "acme/widgets", 123, now.Add(adminFor)); err != nil || len(gh.calls) != 4 {
+		t.Fatalf("after %v: %v, calls %v: want the repository and the environment read again", adminFor, err, gh.calls)
+	}
+}
+
+// Not an admin, an environment that holds admins to its rules, or an answer without the field: not yours. A read
+// that fails is not kept, so the run's next read asks again.
+func TestNoBypassWithoutAdminRights(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		answers map[string]string
+		fail    map[string]bool
+		calls   int
+	}{
+		"not an admin":             {map[string]string{repoPath: notAdmin}, nil, 3},
+		"admins held to the rules": {map[string]string{repoPath: isAdmin, envPath: `{"can_admins_bypass":false}`}, nil, 4},
+		"no permissions answered":  {map[string]string{repoPath: `{"full_name":"acme/widgets"}`}, nil, 3},
+		"no bypass field answered": {map[string]string{repoPath: isAdmin, envPath: `{"name":"public registry"}`}, nil, 4},
+		"repository read fails":    {map[string]string{repoPath: isAdmin, envPath: adminsMay}, map[string]bool{repoPath: true}, 3},
+		"environment read fails":   {map[string]string{repoPath: isAdmin, envPath: adminsMay}, map[string]bool{envPath: true}, 4},
+	} {
+		resetAdminSeen()
+		answers := map[string]string{runPath: waitingRun, pendingPath: selfStarted}
+		maps.Copy(answers, c.answers)
+		gh := &fakeGH{answers: answers, fail: c.fail}
+		r, err := FetchRun(context.Background(), gh.run, "acme/widgets", 123, now)
+		if err != nil || len(r.Waiting) != 1 || r.Waiting[0].Bypass || len(r.Yours()) != 0 {
+			t.Errorf("%s: err %v waiting %+v", name, err, r.Waiting)
+		}
+		if len(gh.calls) != c.calls {
+			t.Errorf("%s: calls %v, want %d", name, gh.calls, c.calls)
+		}
+		if c.fail != nil {
+			gh.fail = nil
+			if r, _ = FetchRun(context.Background(), gh.run, "acme/widgets", 123, now.Add(time.Second)); len(r.Waiting) != 1 || !r.Waiting[0].Bypass {
+				t.Errorf("%s: read again after the failure, waiting %+v", name, r.Waiting)
+			}
+		}
 	}
 }

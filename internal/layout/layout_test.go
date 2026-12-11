@@ -539,7 +539,7 @@ func TestAwayDisarmsEveryHold(t *testing.T) {
 var tapKinds = map[string]bool{"view": true, "back": true, "home": true, "page": true, "flash": true, "say": true, "clipstart": true,
 	"raise": true, "app": true, "url": true, "file": true, "copy": true, "handoff": true, "newchat": true, "resume": true, "sso": true, "refresh": true}
 var holdKinds = map[string]bool{"later": true, "leave": true, "gate": true, "awake": true, "awakeStop": true, "run": true, "runInChat": true,
-	"autoApprove": true, "autoApproveStop": true}
+	"autoApprove": true, "autoApproveStop": true, "approveRun": true}
 
 // Random snapshots on every page: layout never panics, every key draws without text that does not fit, a tap only
 // goes, opens or copies, and a hold is one of the three that change something, with its time.
@@ -550,7 +550,7 @@ func TestLayoutHoldsUpOnRandomSnapshots(t *testing.T) {
 		"turn": {"YOUR TURN", "RESUME"}, "work": {"WORKING", "STEP 2/9", "BACKGROUND"}, "quiet": {"IDLE", "UPDATED", "QUIET"}, "": {""}}
 	names := []string{"docs refresh", "receipt upload single card", "a", "investigate-support-case-for-the-invoice-parser-portal", "ABC-7763", "ü ñ 中文"}
 	views := []string{"home", "chats", "closed", "prs", "pr", "plans", "plan", "commands", "newchat", "docs", "sites", "artifacts", "more", "nope"}
-	cfg := testCfg(t, config.Config{Gates: []string{"merge", "apply"}, SSOSession: "work", AWSPortal: "https://example.awsapps.com/start",
+	cfg := testCfg(t, config.Config{Gates: []string{"merge", "apply", "deploy"}, SSOSession: "work", AWSPortal: "https://example.awsapps.com/start",
 		Docs:    []config.Link{{Name: "Card enrollment", URL: "https://docs.example.com/docs/card-enrollment"}, {Name: "Error states and remediation", URL: "https://docs.example.com/docs/errors"}},
 		Folders: []config.Folder{{Name: "All repos", Dir: "/tmp"}}, Apps: []string{"1Password", "Granola"},
 		Launchers: []config.Launcher{{Name: "Support ticket", Match: `https://cases\.example\.com/c/\d+`, Dir: "/tmp", Prompt: "/investigate {link}"}}})
@@ -584,6 +584,13 @@ func TestLayoutHoldsUpOnRandomSnapshots(t *testing.T) {
 				cmd := []string{fmt.Sprintf("gh pr merge %d --repo %s --squash", p.Number, p.Repo), fmt.Sprintf("gh pr comment %d --repo %s --body 'atlantis apply -p prod'", p.Number, p.Repo),
 					"gh workflow run deploy.yml --repo Org/r1", "bash scripts/publish.sh --release"}[r.Intn(4)]
 				s = withGate(s, cmd, &p)
+			}
+			if r.Intn(5) == 0 { // a reply that linked a run: waiting on you, on someone else, or yours to start on GitHub
+				run := waitingFor([]string{"production", "pypi", "public registry", "customer-facing-production-eu-west"}[r.Intn(4)])
+				run.Waiting[0].CanApprove = r.Intn(2) == 0
+				run.Waiting[0].Bypass = !run.Waiting[0].CanApprove && r.Intn(2) == 0
+				run.ReadAt = t0.Add(-time.Duration(r.Intn(600)) * time.Second)
+				s = withRun(s, run)
 			}
 			if r.Intn(4) == 0 {
 				s.Links = append(s.Links, live.LinkSnap{URL: fmt.Sprintf("https://sites.example.com/x/%d/index.html", r.Intn(30)), Kind: []string{"site", "artifact"}[r.Intn(2)], At: t0})

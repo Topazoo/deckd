@@ -153,8 +153,9 @@ IS BUSY; CAN'T MERGE, NOT YOUR PR. A quick tap still copies it.
 
 A GitHub Actions run can stop and wait for someone to approve a deployment to an environment, such as `production`
 with required reviewers. When a chat's reply links a run (`https://github.com/acme/widgets/actions/runs/123`), the
-deck asks GitHub whether that run waits for you. Only an environment GitHub says you may approve gets a key. Most runs
-a chat links to are CI runs that wait on nobody: those get no key and do not light the chat.
+deck asks GitHub whether that run waits for you. Only an environment GitHub says you may approve gets a key, or one
+you may start as an admin (below). Most runs a chat links to are CI runs that wait on nobody: those get no key and do
+not light the chat.
 
 The key is on COMMANDS and names the repository and the environment: APPROVE WIDGETS PRODUCTION. A tap opens the run
 on GitHub, to see what it would deploy. With `deploy` in `gates`, a hold approves it. The hold reads the run again
@@ -176,9 +177,18 @@ The key says APPROVED once the run's review history shows your approval, and NOT
 stopped waiting for another reason (someone rejected the run, or it was cancelled). On home, a chat that waits only on
 that approval reads APPROVE?, and with `deploy` on a hold of its key approves it the same way.
 
+GitHub takes no approval from the person who started the run when the environment has "Prevent self-review" on, and
+its API has no call for the way an admin goes past that rule: the "Start all waiting jobs" button on the run's page.
+So when you started the run yourself, are an admin of the repository, and the environment lets admins past its rules
+(GitHub's "Allow administrators to bypass configured protection rules", on unless turned off), the key still shows,
+reading APPROVE ON GITHUB: a tap opens the run, where that button takes it, and a hold says ON GITHUB ONLY and
+approves nothing. On home the chat's key reads APPROVE PYPI? as for any approval, and its hold says to open the run
+from COMMANDS.
+
 While a linked run waits for you, the deck reads it every 15 seconds when the deck is in view; other linked runs once
-a minute; a finished run not again. A run leaves the deck when the chat no longer offers it: when you next prompt that
-chat, or 24 hours after the reply.
+a minute; a finished run not again. Whether you are an admin of a repository, and whether an environment lets admins
+past its rules, it reads at most every 30 minutes. A run leaves the deck when the chat no longer offers it: when you
+next prompt that chat, or 24 hours after the reply.
 
 ## Permissions macOS will ask for
 
