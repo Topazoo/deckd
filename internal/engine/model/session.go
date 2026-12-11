@@ -104,9 +104,10 @@ type APIError struct {
 	Kind string // Claude Code's error field: "server_error", "authentication_failed", "invalid_request"...
 }
 
-// Offer is a "! " command line Claude left for you at the end of a turn.
+// Offer is a "! " command line Claude left for you at the end of a turn, or a link to a GitHub Actions run (kind
+// deployment: the deck asks GitHub whether the run waits for your approval).
 type Offer struct {
-	Kind  string // merge, apply, approve, deploy, release, sso, script
+	Kind  string // merge, apply, approve, deploy, release, sso, script, command, deployment
 	Verb  string // MERGE, APPLY, APPROVE, RUN, RELEASE, SIGN IN
 	Ref   string // PR number, workflow, tag or profile, as the line gave it
 	Repo  string
@@ -769,7 +770,7 @@ func (s *Session) endTurn(at time.Time, reason string) {
 		// Claude Code writes a final reply as two records, the thinking and then the text, and both end the turn:
 		// the commands are in the second (86 of 296 offered commands in 7 days were lost reading only the first).
 		if !s.Answered() {
-			s.addOffers(OffersIn(s.LastText), at)
+			s.addOffers(offersIn(s.LastText), at)
 			s.noteAsk(at)
 		}
 		s.EndedAt = at
@@ -782,7 +783,7 @@ func (s *Session) endTurn(at time.Time, reason string) {
 	s.EndedAt = at
 	s.EndReason = reason
 	if reason == "done" && fresh {
-		s.addOffers(OffersIn(s.LastText), at)
+		s.addOffers(offersIn(s.LastText), at)
 		s.noteAsk(at)
 	}
 	s.noteWait(t, reason)
@@ -910,8 +911,9 @@ func (s *Session) addOffers(more []Offer, at time.Time) {
 	s.Offers = kept
 }
 
-// offerKinds are the "! " lines the deck offers on a key. Only merge and apply run from the deck (gates package);
-// the others open the session or run a fixed local action.
+// offerKinds are the "! " lines the deck offers on a key. Merges and applies hold through the deck's own checks (gates
+// package); the others are copied, or typed into their chat on a hold. A run a reply links to is offered too
+// (RunLinksIn).
 var offerKinds = []struct {
 	kind, verb string
 	rx         *regexp.Regexp

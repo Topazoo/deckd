@@ -6,8 +6,8 @@ and makes the usual next step one press:
 - **Coding-agent chats** (Claude Code today): which chat is asking you something, waiting on a permission, stopped
   on a usage limit or error, finished, or still working; a press brings its Terminal tab forward, and a hold runs a
   command the chat left you in that chat.
-- **Pull requests and Terraform plans**: checks, reviews, review-bot verdicts, Atlantis plans; merge or apply with a
-  hold when they are ready.
+- **Pull requests, Terraform plans and deployments**: checks, reviews, review-bot verdicts, Atlantis plans, and GitHub
+  Actions runs waiting for your approval; merge, apply or approve with a hold when they are ready.
 - **AWS**: sign-in state and a key per role, each opening the console in that role.
 - **Desktop apps**: browser tabs from one browser or several, a page each (Dia, Chrome, Brave, Edge, Vivaldi, Chromium
   and Safari), Slack's unread badge and your channels, and calls in Zoom, and in Google Meet and Microsoft Teams in the
@@ -34,7 +34,7 @@ keys and pages. It is early software, used daily by its author, macOS only, and 
 ## Requirements
 
 - macOS 13 or later, the Stream Deck app 7.1 or later, and a Stream Deck MK.2.
-- Go 1.27.4 or later to build.
+- Go 1.27.5 or later to build.
 - For pull requests and plans: the GitHub CLI (`gh`), signed in.
 - For AWS: the AWS CLI with single sign-on profiles in `~/.aws/config`.
 
@@ -84,7 +84,7 @@ invented):
   },
   "calendarEmail": "you@example.com",
   "tools": ["atlantis"],
-  "gates": ["merge", "apply", "run"]
+  "gates": ["merge", "apply", "run", "deploy"]
 }
 ```
 
@@ -102,8 +102,13 @@ own settings are there (`atlantisUser` for Atlantis; `ssoSession`, `aws` or `aws
 `browsers`; `docs`; `sites`). A tool that is off has no keys, on home or on MORE, and the deck does not check AWS,
 Slack or the browser for it. Atlantis's statuses on a pull request are still read, so the deck still refuses to merge
 one whose plan was not applied. With none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED, MIC,
-CAMERA and MORE. Docs and team-site links, when on, are on the BROWSERS page and on MORE. An `atlantis apply` a chat leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`;
-otherwise COMMANDS TO RUN lists it to copy. `bin/deckd doctor` lists which tools are on.
+CAMERA and MORE. Docs and team-site links, when on, are on the BROWSERS page and on MORE. An `atlantis apply` a chat
+leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`; otherwise COMMANDS TO RUN lists it to
+copy. `bin/deckd doctor` lists which tools are on.
+
+`gates` turns on the holds that change something: `merge` and `apply` for pull requests and plans, `run` for commands
+a chat leaves you, and `deploy` for approving a deployment a chat links to (below). Without them, those keys show
+status and copy commands, and run nothing.
 
 ## Commands a chat leaves you
 
@@ -143,6 +148,37 @@ merge.
 
 A key whose command cannot run or merge right now says why when you hold it, and does nothing else: CAN'T RUN, CHAT
 IS BUSY; CAN'T MERGE, NOT YOUR PR. A quick tap still copies it.
+
+### A deployment waiting for your approval
+
+A GitHub Actions run can stop and wait for someone to approve a deployment to an environment, such as `production`
+with required reviewers. When a chat's reply links a run (`https://github.com/acme/widgets/actions/runs/123`), the
+deck asks GitHub whether that run waits for you. Only an environment GitHub says you may approve gets a key. Most runs
+a chat links to are CI runs that wait on nobody: those get no key and do not light the chat.
+
+The key is on COMMANDS and names the repository and the environment: APPROVE WIDGETS PRODUCTION. A tap opens the run
+on GitHub, to see what it would deploy. With `deploy` in `gates`, a hold approves it. The hold reads the run again
+first, and approves nothing unless the run is still at the commit the key showed, the environment still waits, and
+GitHub still says you may approve it; otherwise the key says why (RUN CHANGED, NOT WAITING, NOT YOUR REVIEW). A key
+drawn from a read of GitHub more than 3 minutes old does not approve (CAN'T APPROVE, GITHUB 4M OLD).
+
+With `run` in `gates` too, the hold types the approval into the chat that linked the run, so the chat sees it done,
+and while that chat is busy the key says CHAT IS BUSY and waits. Without `run`, or when the deck cannot type into the
+chat (no Terminal tab, an older Claude Code), the deck approves it itself. Either way the approval is one call to
+GitHub's API, with the environment's id from GitHub's answer:
+
+```
+gh api --method POST repos/acme/widgets/actions/runs/123/pending_deployments \
+  -F 'environment_ids[]=456' -f 'state=approved' -f 'comment=Approved from the Stream Deck (deckd)'
+```
+
+The key says APPROVED once the run's review history shows your approval, and NOT APPROVED when the environment
+stopped waiting for another reason (someone rejected the run, or it was cancelled). On home, a chat that waits only on
+that approval reads APPROVE?, and with `deploy` on a hold of its key approves it the same way.
+
+While a linked run waits for you, the deck reads it every 15 seconds when the deck is in view; other linked runs once
+a minute; a finished run not again. A run leaves the deck when the chat no longer offers it: when you next prompt that
+chat, or 24 hours after the reply.
 
 ## Permissions macOS will ask for
 

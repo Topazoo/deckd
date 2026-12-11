@@ -104,6 +104,7 @@ type Hub struct {
 	byPath   map[string]string // transcript path -> session id
 	pending  map[string]bool   // sessions whose transcript does not exist yet
 	prs      map[string]github.PR
+	runs     map[string]github.WorkflowRun // the runs chats linked to (note 96), as GitHub last said
 	sources  map[string]*Source
 	desk     Desk
 	usage    *Usage
@@ -142,7 +143,7 @@ func New(cfg Config) (*Hub, error) {
 	}
 	h := &Hub{cfg: cfg, sessDir: filepath.Join(cfg.Home, ".claude", "sessions"), projects: filepath.Join(cfg.Home, ".claude", "projects"),
 		sessions: map[string]*Session{}, pidOf: map[string]int{}, byPath: map[string]string{}, pending: map[string]bool{},
-		prs: map[string]github.PR{}, sources: map[string]*Source{}, gone: map[string]time.Time{}, kick: make(chan string, 16),
+		prs: map[string]github.PR{}, runs: map[string]github.WorkflowRun{}, sources: map[string]*Source{}, gone: map[string]time.Time{}, kick: make(chan string, 16),
 		earlier: make(chan earlierJob, earlierQueue), merges: make(chan func(*Hub), 4)}
 	for _, k := range sourceNames {
 		h.sources[k] = &Source{}

@@ -187,6 +187,11 @@ func offerObject(s live.SessionSnap, verb string) string {
 		if g.Gate.Kind == gates.Merge && g.Gate.Number > 0 {
 			return fmt.Sprintf("#%d", g.Gate.Number)
 		}
+		if g.Gate.Kind == gates.Deploy && g.Run != nil { // APPROVE PRODUCTION? when it fits
+			if ws := g.Run.Approvable(); len(ws) > 0 {
+				return strings.ToUpper(ws[0].Env)
+			}
+		}
 		return ""
 	}
 	return ""

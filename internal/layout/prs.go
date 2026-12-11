@@ -627,6 +627,10 @@ func commandsPage(in Input) [N]Key {
 	}
 	items := make([]Key, 0, len(cs))
 	for _, c := range cs {
+		if c.g.Gate.Kind == gates.Deploy { // a run that waits for your approval: a tap opens it, a hold approves it
+			items = append(items, approveKeys(in, c, names[c.s.ID])...)
+			continue
+		}
 		verb := firstNonEmpty(c.g.Offer.Verb, "RUN") // MERGE, APPLY, APPROVE, RUN, RELEASE, SIGN IN
 		f := face.Key{Kind: face.Tile, Icon: "copy", Name: verb + " " + strings.ToUpper(commandObject(c.g)), State: strings.ToUpper(names[c.s.ID]), Lane: face.Decide, Mark: face.MarkOut}
 		if !render.Fits(f.State, 19) { // its first words, so three chats' commands still say whose they are

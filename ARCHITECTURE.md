@@ -63,9 +63,9 @@ it over a WebSocket on 127.0.0.1. Everything below happens inside that one proce
  the result's word flashes on the key (OPENED, COPIED, MERGED, FAILED ...); the next redraw shows the new state
 ```
 
-Merges and Atlantis applies (`internal/engine/gates`) add their own checks at the hold: the PR or plan is read again,
-the head commit is pinned in the command, and the result is read back from GitHub before the key says MERGED or
-APPLIED.
+Merges, Atlantis applies and deployment approvals (`internal/engine/gates`) add their own checks at the hold: the PR,
+plan or run is read again, the head commit is pinned in the command (for an approval, the run must still be at the
+commit the key showed), and the result is read back from GitHub before the key says MERGED, APPLIED or APPROVED.
 
 ## Packages
 
@@ -75,8 +75,8 @@ APPLIED.
 | `internal/engine/live` | the hub: watches Claude Code's sessions and the other event sources, keeps the snapshot |
 | `internal/engine/model` | one session's state, built line by line from its transcript |
 | `internal/engine/ask` | what a session needs from you, as a verb and a short object |
-| `internal/engine/github` | the pull requests the sessions mention, through `gh`, 15 to a GraphQL query: a PR a chat just named at once, offered gates' PRs every 15 s, the rest each minute (merged ones are read once); out of view, gates' PRs wait for the minute |
-| `internal/engine/gates` | merging a PR and posting an Atlantis apply, with their checks and read-back |
+| `internal/engine/github` | the pull requests the sessions mention, through `gh`, 15 to a GraphQL query: a PR a chat just named at once, offered gates' PRs every 15 s, the rest each minute (merged ones are read once); out of view, gates' PRs wait for the minute. The GitHub Actions runs chats link to, on the same plan (a run waiting for your approval counts as a gate; a finished run is read once) |
+| `internal/engine/gates` | merging a PR, posting an Atlantis apply and approving a deployment a run waits on, with their checks and read-back |
 | `internal/apps` | the desktop apps: browser tabs, Zoom, Meet and Teams calls, Slack's badge, AWS roles, the Mac's mic |
 | `internal/bridge` | deckd's end of the calls browser extension for Meet and Teams on the web |
 | `internal/pairing` | the key deckd and the calls browser extension share, and the proofs each makes with it |

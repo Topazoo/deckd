@@ -61,6 +61,9 @@ const (
 	Apply = "apply"
 	Batch = "batch"
 	Raw   = "raw" // shown, never run: you run it by hand
+	// Deploy approves an environment a GitHub Actions run waits on, from a link to the run a chat left you (note 96).
+	// It acts on a run, not a PR, so it has no PR key.
+	Deploy = "deploy"
 )
 
 // Gate is one offered command, read.
@@ -80,6 +83,10 @@ type Gate struct {
 	Workspace string `json:"workspace,omitempty"`
 	// batch
 	Steps []Gate `json:"steps,omitempty"`
+	// deploy: the run, and the environment a key offers to approve; MatchHead is the run's head commit the key drew
+	RunID int64  `json:"runId,omitempty"`
+	EnvID int64  `json:"envId,omitempty"`
+	Env   string `json:"env,omitempty"`
 
 	Cmd string `json:"cmd"`
 	Why string `json:"why,omitempty"` // for raw: why it is not run from the deck

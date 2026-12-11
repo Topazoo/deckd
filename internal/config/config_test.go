@@ -48,17 +48,17 @@ func TestSettingsOthersCanWriteAreRefused(t *testing.T) {
 
 func TestNamesThatCouldBeOptionsAreRefused(t *testing.T) {
 	dir := t.TempDir()
-	c, _ := Load(write(t, dir, `{"browser":"-n","apps":["1Password","--args"],"ssoSession":"-x","gates":["merge","deploy"]}`, 0o600))
+	c, _ := Load(write(t, dir, `{"browser":"-n","apps":["1Password","--args"],"ssoSession":"-x","gates":["merge","release","deploy"]}`, 0o600))
 	if c.Browser != "" || len(c.Apps) != 1 || c.SSO() != "" {
 		t.Fatalf("browser %q apps %v sso %q", c.Browser, c.Apps, c.SSO())
 	}
 	p := strings.Join(c.Check(), "\n")
-	for _, want := range []string{`browser "-n"`, `"--args"`, `ssoSession "-x"`, `"deploy" is not a kind of gate`} {
+	for _, want := range []string{`browser "-n"`, `"--args"`, `ssoSession "-x"`, `"release" is not a kind of gate`} {
 		if !strings.Contains(p, want) {
 			t.Errorf("Check misses %s in:\n%s", want, p)
 		}
 	}
-	if !c.GateOn("merge") || c.GateOn("deploy") || c.GateOn("apply") {
+	if !c.GateOn("merge") || c.GateOn("release") || c.GateOn("apply") || !c.GateOn("deploy") { // deploy: note 96
 		t.Fatalf("gates %v", c.Gates)
 	}
 	var none *Config

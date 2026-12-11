@@ -339,7 +339,10 @@ func count(n int, label []string, view, ident string) Key {
 }
 
 func commandsKey(in Input) Key {
-	n := len(commandsOf(in))
+	n := 0
+	for _, c := range commandsOf(in) {
+		n += keysOf(c)
+	}
 	// Named like PRS TO MERGE and PLANS TO APPLY: what you do with them. FROM CHATS left readers unsure what a
 	// command from a chat was until they opened the page.
 	return count(n, []string{plural(n, "COMMAND TO RUN", "COMMANDS TO RUN")}, "commands", "commands")
@@ -547,6 +550,14 @@ func linkTile(name string) Tile {
 type command struct {
 	s live.SessionSnap
 	g live.GateSnap
+}
+
+// keysOf is how many keys a command takes on COMMANDS: one, or one for each environment a run waits for you to approve.
+func keysOf(c command) int {
+	if c.g.Gate.Kind == gates.Deploy && c.g.Run != nil {
+		return len(c.g.Run.Approvable())
+	}
+	return 1
 }
 
 // commandsOf is every command a chat's last reply left you, of every kind: a merge or an apply counts here as well as

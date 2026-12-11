@@ -12,14 +12,20 @@ import (
 	"github.com/topazoo/deckd/internal/engine/model"
 )
 
-// gatesOf parses the offered lines of a finished turn. Offers of other kinds (workflow runs, releases, SSO) come back
-// raw, so the deck shows them and never runs them.
+// gatesOf parses the offered lines of a finished turn. A run a reply linked to is a deploy gate, which the deck reads
+// from GitHub. Offers of other kinds (workflow runs, releases, SSO) come back raw: the deck checks nothing of them, and
+// a hold types them into their chat as the chat wrote them.
 func gatesOf(s *Session) []gates.Gate {
 	var out []gates.Gate
 	for _, o := range s.Model.Offers {
-		if o.Kind == "merge" || o.Kind == "apply" {
+		switch o.Kind {
+		case "merge", "apply":
 			out = append(out, gates.Parse(o.Cmd))
-		} else {
+		case "deployment":
+			if g, ok := gates.RunGate(o.Repo, o.Ref, o.Cmd); ok {
+				out = append(out, g)
+			}
+		default:
 			out = append(out, gates.Gate{Kind: gates.Raw, Cmd: o.Cmd, Why: o.Kind})
 		}
 	}
@@ -57,12 +63,13 @@ var staleAfter = map[string]time.Duration{
 
 // GateSnap is one offered command with its PR state and checks.
 type GateSnap struct {
-	Offer model.Offer       `json:"offer"`
-	Gate  gates.Gate        `json:"gate"`
-	PRs   []*github.PR      `json:"prs"` // one per key; nil when not read yet
-	Check gates.Check       `json:"check"`
-	Steps []gates.Check     `json:"steps,omitempty"`
-	Heads map[string]string `json:"heads,omitempty"` // the heads this picture showed, for gates.Run's Seen
+	Offer model.Offer         `json:"offer"`
+	Gate  gates.Gate          `json:"gate"`
+	PRs   []*github.PR        `json:"prs"` // one per key; nil when not read yet
+	Check gates.Check         `json:"check"`
+	Steps []gates.Check       `json:"steps,omitempty"`
+	Heads map[string]string   `json:"heads,omitempty"` // the heads this picture showed, for gates.Run's Seen
+	Run   *github.WorkflowRun `json:"run,omitempty"`   // a deploy gate's run, as GitHub last said; nil when not read yet
 }
 
 // LinkSnap is a link a session touched.
@@ -274,6 +281,15 @@ func (h *Hub) gateSnaps(s *Session, now time.Time) []GateSnap {
 				break
 			}
 		}
+		if g.Kind == gates.Deploy {
+			if r, ok := h.runs[g.RunKey()]; ok {
+				rr := r
+				gs.Run = &rr
+			}
+			gs.Check = gates.PreflightDeploy(gs.Run)
+			out = append(out, gs)
+			continue
+		}
 		prs := map[string]github.PR{}
 		for _, k := range g.Keys() {
 			if p, ok := h.prs[k]; ok {
@@ -302,6 +318,9 @@ func (h *Hub) gateSnaps(s *Session, now time.Time) []GateSnap {
 // moot reports whether an offered command asks nothing of you any more: its PR is already merged or closed, or
 // Atlantis has already applied it (for a batch, every step).
 func moot(g GateSnap) bool {
+	if g.Gate.Kind == gates.Deploy { // a run asks nothing of you unless GitHub says it waits for your approval
+		return g.Check.Refusal != ""
+	}
 	done := func(word string) bool { return word == "MERGED" || word == "CLOSED" || word == "APPLIED" }
 	if g.Gate.Kind == gates.Batch {
 		if len(g.Steps) == 0 {
