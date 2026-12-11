@@ -10,6 +10,16 @@ There are also two ways to add things without Go: a **script key** (any program 
 
 Package `deck` is at v0: its names may still change while deckd's own keys move onto it.
 
+Words used here:
+
+- A **key** is one of the Stream Deck's 15 buttons, each a small screen. **Home** is the screen of keys deckd shows
+  first; a **page** is another screen of keys, which a key opens.
+- A **tile** puts keys on home, in the places the settings' grid gives it.
+- A **source** reads something now and then (a count, a status) for keys to show.
+- An **action** is what a press does. A **tap** is a short press; a **hold** is a press kept down for a set time,
+  one second unless the key says otherwise. Only a hold may change something.
+- A **receipt** is a line deckd writes to `~/.deckd/receipts.jsonl` before an action runs, and another after.
+
 ## Your own deckd
 
 Go builds one program from your code and deckd's, so an extension lives in a module of your own with a short `main`:
@@ -54,7 +64,8 @@ a message naming it. `deckd doctor` lists the tiles and actions already taken.
 3. A tap on it opens a **page** with OPEN ON GITHUB and MARK ALL READ.
 4. MARK ALL READ is an **action** that runs only from a one-second hold.
 
-It registers the four from its `init` function:
+It registers the four from its `init` function. `Source`, `Tile`, `Page` and `Clear` are the example's own
+functions, shown below:
 
 ```go
 func init() {
@@ -65,8 +76,19 @@ func init() {
 }
 ```
 
-Then put `"unread"` in the `grid` of your settings (`~/.config/deckd/config.json`, three rows of five tile names;
-`deckd doctor` lists the tile names).
+Then place it on home: the `grid` in your settings (`~/.config/deckd/config.json`) is three rows of five tile names.
+A grid replaces the default whole, so start from the default. This is the default with UNREAD in place of PLANS (a
+name repeated gets more places; `deckd doctor` lists the tile names):
+
+```json
+{
+  "grid": [
+    ["chats", "chats", "chats", "allchats", "newchat"],
+    ["aws", "commands", "unread", "prs", "usage"],
+    ["slack", "browser", "mic", "camera", "more"]
+  ]
+}
+```
 
 ### 1. A data source
 
@@ -97,8 +119,9 @@ func Source(run func(ctx context.Context, name string, args ...string) ([]byte, 
 }
 ```
 
-A source only reads. It runs programs with `deck.RunProgram` (without a shell; what the program printed on standard
-error goes into the error), passed in so a test can answer for the program. Name programs by their full path: the
+A source only reads. `Source` takes the function that runs programs as its first argument: the extension passes
+`deck.RunProgram` (it runs a program without a shell; what the program printed on standard error goes into the
+error), and a test passes a stand-in that answers as `gh` would. Name programs by their full path: the
 Stream Deck app starts deckd with a short PATH, not your shell's. `deck.Program("gh")` finds one in
 `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` or `/bin`.
 
@@ -124,7 +147,7 @@ What a key shows (`deck.Face`):
 
 | Field | What it is |
 | --- | --- |
-| `Kind` | `Tile` (an icon, words and a bottom line: a button), `Count` (a number set large, with what it counts as the bottom line) or `Label` (words on black with no box: information, not a button) |
+| `Kind` | `Tile` (the default: an icon, words and a bottom line, a button), `Count` (a number set large, with what it counts as the bottom line) or `Label` (words on black with no box: information, not a button) |
 | `Words` | the key's words, at most two lines; deckd picks the size and never cuts a word, so shorten text you do not control (a volume or branch name) |
 | `State` | the bottom line |
 | `Icon` | an icon's name; `deck.Icons()` lists the 58 there are, so check before you plan a key around one |
@@ -162,8 +185,8 @@ read them and leave them as they are.
 
 A page returns its title, a line under the title, and its keys. It gets the same `State` as a tile, with `Page` and
 `ID` naming it. deckd puts BACK and the title first and adds NEXT when the keys do not fit on one page. A key opens it
-with `Tap: deck.GoTo("unread", "")`; the second argument names one of many things, for a page that shows one item
-(`s.ID`).
+with `Tap: deck.GoTo("unread", "")`. The second argument reaches the page as `s.ID`, for a page that shows one item
+of many (one pull request, say); leave it empty for a page with one view.
 
 ```go
 func Page(s deck.State) (title, state string, keys []deck.Key) {
@@ -206,7 +229,8 @@ func Clear(ctx context.Context, env deck.Env, a deck.Action) deck.Outcome {
 ```
 
 - The kind is any name not taken, such as `unread:clear`. A kind nobody registered answers UNKNOWN.
-- A key's hold takes `HoldFor`, one second unless you set it; the key's words should say so (HOLD 1 SECOND).
+- A key's hold takes `HoldFor`, one second unless you set it. Put it in the key's bottom line (HOLD 1 SECOND), as
+  deckd's own keys do: it is how a reader knows a tap is not enough.
 - `Word` replaces the key's words for 3 seconds after the action: a word or two in capitals, such as ALL READ.
   `Lines` shows a few lines on the key for a moment instead.
 - Run programs through `env.Run`, so tests and `deckd preview` can stand in for them, and honour `env.DryRun`.
@@ -234,7 +258,8 @@ What deckd does around every action, whatever the action says:
 - **The action**, pressed the way deckd presses it: `deck.Press(ctx, key, held, env, receipts)` runs the key's tap,
   or its hold when `held` is true, through deckd's rules, with a `deck.Env` whose `Run` records what it was asked to
   run. Check that a tap on an action that changes something is refused (HOLD IT), that a dry run runs nothing, and
-  that a real hold runs the command you expect; set `env.DryRun` for each case. Open, Copy and GoTo answer OK without
+  that a real hold runs the command you expect; set `env.DryRun` for each case. To check the tap, press a key with
+  the action on its tap: `deck.Press(ctx, deck.Key{Tap: clear.Hold}, false, env, receipts)` answers HOLD IT. Open, Copy and GoTo answer OK without
   running: what they do is in the key.
 
 deckd's own tests check that its rules hold for every key; `deck.Press` checks that your keys ask for the right ones.
