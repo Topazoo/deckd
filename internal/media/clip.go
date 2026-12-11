@@ -20,7 +20,9 @@ import (
 	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/layout"
+	"github.com/topazoo/deckd/internal/pictures"
 	"github.com/topazoo/deckd/internal/preview"
+	"github.com/topazoo/deckd/internal/render"
 )
 
 // Clip is a short animation of the deck: a scene, then presses and changes, drawn frame by frame by the real runtime
@@ -53,7 +55,10 @@ func Animate(c Clip) (*gif.GIF, error) {
 	}
 	var mu sync.Mutex
 	now, scene := T0, c.Scene
-	var drawn []face.Key // every face the runtime drew; Draw returns its index as the "picture"
+	var drawn []face.Key                     // every face the runtime drew; Draw returns its index as the "picture"
+	store := pictures.New("", nil, nil, nil) // the clips' pictures are sent as data: nothing is fetched or kept
+	render.SetPictures(store.Part)
+	defer render.SetPictures(nil)
 	shown := map[int]face.Key{}
 	r := device.New(device.Config{
 		Send: func(msg any) error {
@@ -92,9 +97,10 @@ func Animate(c Clip) (*gif.GIF, error) {
 			}
 			return c.Result(a, hold)
 		},
-		Now:    func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
-		Memory: in.Mem,
-		Cfg:    in.Cfg,
+		Now:          func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
+		Memory:       in.Mem,
+		Cfg:          in.Cfg,
+		PictureClock: store.Clock,
 	})
 	for i := 0; i < layout.N; i++ {
 		ev := device.Event{Event: "willAppear", Context: "k" + strconv.Itoa(i)}
@@ -126,6 +132,11 @@ func Animate(c Clip) (*gif.GIF, error) {
 		snapshot()
 	}
 	r.Frame()
+	mu.Lock()
+	first := append([]face.Key(nil), drawn...)
+	mu.Unlock()
+	loadPictures(store, first)
+	r.Frame() // the keys whose pictures arrived
 	snapshot()
 	for _, s := range c.Steps {
 		for d := time.Duration(0); d < s.Wait; d += device.Frame {
@@ -154,19 +165,29 @@ func Animate(c Clip) (*gif.GIF, error) {
 }
 
 // encode makes a looping GIF of frames 100 ms apart: one palette for every frame (the 256 colours the frames use
-// most), and a frame that repeats the one before only lengthens it.
+// most), a frame that repeats the one before only lengthening it, and each later frame only the rectangle that
+// changed, drawn over the one before: what a browser shows is every frame whole, at a fraction of the size.
 func encode(frames []*image.RGBA) *gif.GIF {
 	pal := paletteOf(frames)
 	g := &gif.GIF{LoopCount: 0}
+	if len(frames) > 0 {
+		b := frames[0].Bounds()
+		g.Config = image.Config{ColorModel: pal, Width: b.Dx(), Height: b.Dy()}
+	}
 	var last *image.RGBA
 	for _, f := range frames {
 		if last != nil && bytes.Equal(last.Pix, f.Pix) {
 			g.Delay[len(g.Delay)-1] += int(device.Frame / (10 * time.Millisecond))
 			continue
 		}
-		p := image.NewPaletted(f.Bounds(), pal)
-		draw.Draw(p, p.Bounds(), f, image.Point{}, draw.Src)
+		r := f.Bounds()
+		if last != nil {
+			r = changedRect(last, f)
+		}
+		p := image.NewPaletted(r, pal)
+		draw.Draw(p, r, f, r.Min, draw.Src)
 		g.Image = append(g.Image, p)
+		g.Disposal = append(g.Disposal, gif.DisposalNone)
 		g.Delay = append(g.Delay, int(device.Frame/(10*time.Millisecond)))
 		last = f
 	}
@@ -222,4 +243,26 @@ func paletteOf(frames []*image.RGBA) color.Palette {
 // meanByte is the mean of n byte values that add up to sum.
 func meanByte(sum, n int) uint8 {
 	return uint8(sum / n) // #nosec G115 -- the mean of byte values is a byte
+}
+
+// changedRect is the smallest rectangle holding every pixel that differs between two frames of one size.
+func changedRect(a, b *image.RGBA) image.Rectangle {
+	w, h := b.Bounds().Dx(), b.Bounds().Dy()
+	minX, minY, maxX, maxY := w, h, -1, -1
+	for y := range h {
+		ra, rb := a.Pix[y*a.Stride:y*a.Stride+w*4], b.Pix[y*b.Stride:y*b.Stride+w*4]
+		if bytes.Equal(ra, rb) {
+			continue
+		}
+		minY, maxY = min(minY, y), y
+		for x := range w {
+			if !bytes.Equal(ra[x*4:x*4+4], rb[x*4:x*4+4]) {
+				minX, maxX = min(minX, x), max(maxX, x)
+			}
+		}
+	}
+	if maxX < 0 {
+		return image.Rect(0, 0, 1, 1)
+	}
+	return image.Rect(minX, minY, maxX+1, maxY+1).Add(b.Bounds().Min)
 }

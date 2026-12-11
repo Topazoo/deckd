@@ -271,5 +271,6 @@ func Clips() []Clip {
 				{Wait: 3 * time.Second},
 			},
 		},
+		picturesClip(),
 	}
 }

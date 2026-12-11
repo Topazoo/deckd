@@ -9,7 +9,7 @@ import (
 // maxHold is the longest hold a key may ask for.
 const maxHold = 5 * time.Second
 
-var kindNames = map[Kind]string{Tile: "tile", Count: "count", Label: "label"}
+var kindNames = map[Kind]string{Tile: "tile", Count: "count", Label: "label", Picture: "picture"}
 
 // MarshalText writes a kind as its name: tile, count or label.
 func (k Kind) MarshalText() ([]byte, error) {
@@ -27,7 +27,7 @@ func (k *Kind) UnmarshalText(b []byte) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("deck: %q is not a kind (tile, count or label)", b)
+	return fmt.Errorf("deck: %q is not a kind (tile, count, label or picture)", b)
 }
 
 // MarshalText writes an effect as go or do.

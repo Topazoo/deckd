@@ -172,10 +172,12 @@ What a key shows (`deck.Face`):
 
 | Field | What it is |
 | --- | --- |
-| `Kind` | `Tile` (the default: an icon, words and a bottom line, a button), `Count` (a number set large, with what it counts as the bottom line) or `Label` (words on black with no box: information, not a button) |
+| `Kind` | `Tile` (the default: an icon or a picture, words and a bottom line, a button), `Count` (a number set large, with what it counts as the bottom line), `Label` (words on black with no box: information, not a button) or `Picture` (a picture across the whole key, and nothing else) |
 | `Words` | the key's words, at most two lines; deckd picks the size and never cuts a word, so shorten text you do not control (a volume or branch name) |
 | `State` | the bottom line |
 | `Icon` | an icon's name; `deck.Icons()` lists the 58 there are, so check before you plan a key around one |
+| `Image` | a picture where the icon would go (or across a `Picture` key): a file, an https address or a `data:` picture; an animated GIF plays at its own speed |
+| `Frames`, `Fps` | an animation made in code: pictures shown in turn, `Fps` a second (1 to 60, 10 when 0). deckd plays it, and sends a key to the device only when its frame changes |
 | `Lane` | the key's colour, which always means a state (below) |
 | `Mark` | `MarkPage` (a chevron: opens a page of keys) or `MarkOut` (an arrow: opens something on the Mac) |
 | `Dim` | seen, or not for now: drawn at about half brightness |

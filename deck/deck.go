@@ -39,9 +39,10 @@ type Kind int
 
 // The kinds of key.
 const (
-	Tile  Kind = iota // an icon, words and a bottom line: a button
-	Count             // a number set large (Words), with what it counts as the bottom line (State)
-	Label             // words on black with no box: information, not a button
+	Tile    Kind = iota // an icon or a picture, words and a bottom line: a button
+	Count               // a number set large (Words), with what it counts as the bottom line (State)
+	Label               // words on black with no box: information, not a button
+	Picture             // a picture across the whole key (Image or Frames), and nothing else
 )
 
 // Mark is what a key's corner says a tap opens.
@@ -56,14 +57,22 @@ const (
 
 // Face is what a key shows.
 type Face struct {
-	Kind  Kind   `json:"kind,omitempty"`
-	Icon  string `json:"icon,omitempty"`  // an icon's name (Icons lists them); "" for none
-	Words string `json:"words,omitempty"` // the key's words: two lines at most; the deck picks the size and never cuts a word
-	State string `json:"state,omitempty"` // the bottom line
-	Lane  Lane   `json:"lane,omitempty"`  // the key's colour, which always means a state; "" is Quiet
-	Mark  Mark   `json:"mark,omitempty"`
-	Dim   bool   `json:"dim,omitempty"`  // seen, or not for now: drawn at about half brightness
-	Spin  bool   `json:"spin,omitempty"` // the icon turns once a second: something is running
+	Kind Kind   `json:"kind,omitempty"`
+	Icon string `json:"icon,omitempty"` // an icon's name (Icons lists them); "" for none
+	// Image is a picture: a file (~ is your home), an https address (fetched once with curl, and kept), or a data:
+	// address with the picture in it (data:image/png;base64,...), best kept small. PNG, JPEG or GIF: an animated GIF
+	// plays at its own speed. A Tile shows it where its icon would go, a Picture key across the whole key.
+	Image string `json:"image,omitempty"`
+	// Frames are pictures shown in turn, Fps a second (1 to 60; 10 when 0), looping: an animation made in code. Each
+	// is an address as Image takes; files suit more than a few. They take Image's place.
+	Frames []string `json:"frames,omitempty"`
+	Fps    int      `json:"fps,omitempty"`
+	Words  string   `json:"words,omitempty"` // the key's words: two lines at most; the deck picks the size and never cuts a word
+	State  string   `json:"state,omitempty"` // the bottom line
+	Lane   Lane     `json:"lane,omitempty"`  // the key's colour, which always means a state; "" is Quiet
+	Mark   Mark     `json:"mark,omitempty"`
+	Dim    bool     `json:"dim,omitempty"`  // seen, or not for now: drawn at about half brightness
+	Spin   bool     `json:"spin,omitempty"` // the icon turns once a second: something is running
 }
 
 // Key is one key: what it shows, what a tap and a hold do, and what it is.
