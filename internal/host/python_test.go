@@ -29,8 +29,25 @@ func python(t *testing.T) string {
 	return py
 }
 
+// node is the Node.js on this machine's PATH; the test is skipped without one.
+func node(t *testing.T) string {
+	t.Helper()
+	n, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node here")
+	}
+	return n
+}
+
 // pythonExtension runs one of the repository's Python files as the extension name, its tile in the grid's middle.
 func pythonExtension(t *testing.T, name, script, tile, settings string) (*config.Config, *logs) {
+	t.Helper()
+	return scriptExtension(t, name, []string{python(t), "-I"}, script, tile, settings)
+}
+
+// scriptExtension runs one of the repository's files with the program before it, as the extension name, its tile in
+// the grid's middle.
+func scriptExtension(t *testing.T, name string, program []string, script, tile, settings string) (*config.Config, *logs) {
 	t.Helper()
 	path, err := filepath.Abs(filepath.Join("..", "..", script))
 	if err != nil {
@@ -40,7 +57,7 @@ func pythonExtension(t *testing.T, name, script, tile, settings string) (*config
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Extensions = map[string]config.Extension{name: {Command: []string{python(t), "-I", path}, Settings: json.RawMessage(settings)}}
+	cfg.Extensions = map[string]config.Extension{name: {Command: append(program, path), Settings: json.RawMessage(settings)}}
 	blank := []string{"blank", "blank", "blank", "blank", "blank"}
 	cfg.Grid = [][]string{{name + ":" + tile, "blank", "blank", "blank", "more"}, blank, blank}
 	l := &logs{}
@@ -48,15 +65,23 @@ func pythonExtension(t *testing.T, name, script, tile, settings string) (*config
 	return cfg, l
 }
 
-// The counter, by hand and with deckd.py, as deckd runs it: its key counting from its settings, its page with the
-// chats that wait, ADD ONE from a tap, and RESET only from a hold.
-func TestThePythonCounters(t *testing.T) {
-	for _, c := range []struct{ name, script, page string }{
-		{"counter", "examples/protocol/counter.py", "count"},
-		{"counter-lib", "sdk/python/examples/counter.py", "counter"},
+// The counter, by hand, with deckd.py and with deckd.mjs, as deckd runs it: its key counting from its settings, its
+// page with the chats that wait, ADD ONE from a tap, and RESET only from a hold.
+func TestTheCounters(t *testing.T) {
+	py := func(t *testing.T) []string { return []string{python(t), "-I"} }
+	js := func(t *testing.T) []string { return []string{node(t)} }
+	for _, c := range []struct {
+		name    string
+		program func(*testing.T) []string
+		script  string
+		page    string
+	}{
+		{"counter", py, "examples/protocol/counter.py", "count"},
+		{"counter-lib", py, "sdk/python/examples/counter.py", "counter"},
+		{"counter-ts", js, "sdk/typescript/examples/counter.mjs", "counter"},
 	} {
 		t.Run(c.script, func(t *testing.T) {
-			cfg, l := pythonExtension(t, c.name, c.script, "count", `{"start": 5}`)
+			cfg, l := scriptExtension(t, c.name, c.program(t), c.script, "count", `{"start": 5}`)
 			snap := live.Snapshot{Sessions: []live.SessionSnap{{ID: "a", Name: "one", Lane: "decide"}, {ID: "b", Name: "two", Lane: "work"}}}
 			var home [layout.N]layout.Key
 			waitFor(t, "its key, counting from its settings", func() bool {

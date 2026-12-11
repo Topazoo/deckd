@@ -1,0 +1,115 @@
+# deckd for JavaScript and TypeScript
+
+Write Stream Deck keys for [deckd](../../README.md) in JavaScript or TypeScript. A key is an object: what it shows,
+and what a press does. A page is a function that returns its title and its keys. `deckd.mjs` is one file, for Node 20
+or later, with nothing to install; `deckd.d.mts` holds its types. The Python library and Go's package `deck` use the
+same names.
+
+## A key
+
+```js
+import { run, tile } from "./deckd.mjs";
+
+tile("hello", (deck) => ({                   // on home, where the grid names it "hello:hello"
+  title: "HELLO",
+  subtitle: `${deck.waitingChats.length} CHATS WAIT`,
+  icon: "sparkle",
+  link: "https://example.com",               // a tap opens it
+}));
+
+run();
+```
+
+Put `deckd.mjs` next to your file, then name your file in deckd's settings (`~/.config/deckd/config.json`) and its
+key in the grid:
+
+```json
+{
+  "extensions": {"hello": {"command": ["/opt/homebrew/bin/node", "~/deck/hello.mjs"]}},
+  "grid": [
+    ["chats", "chats", "chats", "allchats", "newchat"],
+    ["aws", "commands", "hello:hello", "prs", "usage"],
+    ["slack", "browser", "mic", "camera", "more"]
+  ]
+}
+```
+
+The Stream Deck app starts deckd with a short PATH, so name `node` by its full path: `which node` prints it. A
+change to the settings starts deckd again, with your file. `deckd doctor` says whether it started and what it adds.
+Once `run()` runs, `console.log` writes to deckd's log (`~/.deckd/deckd.log`).
+
+## A page
+
+```js
+import { page, tile } from "./deckd.mjs";
+
+let count = 0;
+
+const counter = page("counter", (deck) => ({   // BACK and the title come first, then these keys, in order
+  title: "COUNTER",
+  subtitle: `${deck.waitingChats.length} CHATS WAIT`,
+  keys: [
+    { title: "ADD ONE", icon: "plus-circle",
+      onPress: () => { count++; return "ADDED"; } },          // a tap; the word shows on the key for a moment
+    { title: "RESET", icon: "clock-counter-clockwise",
+      onHold: () => { count = 0; } },                         // a one-second hold: the key says HOLD 1 SECOND
+  ],
+}));
+
+tile("count", () => ({ title: String(count), subtitle: "COUNTED", style: "number", opens: counter }));
+```
+
+On the deck that page is three rows of five keys: BACK, COUNTER (with its line), ADD ONE, RESET, and the rest
+empty. More keys than fit get NEXT. A page for one of many things takes arguments: a key with
+`opens: week.with({ city: "north" })` opens the week page, and the page's function gets them as its second
+argument: `page("week", (deck, args) => ({ title: args.city.toUpperCase(), keys: [...] }))`.
+
+## What a key has
+
+| | |
+| --- | --- |
+| `title`, `subtitle` | its words (two lines at most; deckd picks the size and never cuts a word) and its bottom line |
+| `icon` | one of deckd's icons by name, such as `plus-circle` (the files in `internal/render/icons`) |
+| `image` | a picture where the icon would go: a path, an https address, or PNG, JPEG or GIF bytes. An animated GIF plays at its own speed |
+| `animation` | `{ frames: [...], fps: 12 }`: pictures shown in turn, which deckd plays, so they are smooth however busy Node is |
+| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box) or `"picture"` (an image or animation across the whole key) |
+| `status` | the key's colour, which means a state: `"idle"` (the default), `"your-turn"`, `"decide"`, `"busy"`, `"stuck"`, `"done"`, `"alert"`, `"warning"` |
+| `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
+| `opens` | a tap opens one of your pages: what `page(...)` returns |
+| `link`, `copy` | a tap opens an https address, or puts text on the clipboard |
+| `onPress` | a tap runs it; it may return a word for the key, or a promise of one |
+| `onHold` | a one-second hold runs it: for anything that changes something. deckd refuses it on a tap, whatever your code says |
+| `holdFor` | how long the hold takes, in seconds: 1 when not given, 5 at most |
+| `refresh` | draw the key again every so many seconds, for a key that shows time passing |
+| `id` | what the key is about, unique on its page; made from the title when not given |
+
+A tap does one thing: `opens`, `link`, `copy` or `onPress`. A name that is not in the table makes the key show TILE
+FAILED, and deckd's log names the ones that are. `png(width, height, pixels)` makes PNG bytes from RGBA pixels,
+enough to draw a picture in plain JavaScript.
+
+## When keys are drawn
+
+Every key is drawn again when deckd's state changes, after any press, every `refresh` seconds for a key that has it,
+and when you call `refresh()`; only keys that changed go to deckd. `onStart(fn)` runs `fn` once `settings` holds
+your settings, before the first keys. In `deckd preview` a press runs none of your code: the key says DRY RUN. A key
+whose code throws shows TILE FAILED (a page, PAGE FAILED), and the error goes to deckd's log.
+
+## TypeScript
+
+`deckd.d.mts` gives every name its type, so a TypeScript file that imports `./deckd.mjs` is checked against it:
+
+```ts
+import { page, tile, type Key } from "./deckd.mjs";
+
+const hello: Key = { title: "HELLO", icon: "sparkle", onPress: () => "HI" };
+tile("hello", () => hello);
+```
+
+Name it `hello.mts` and Node 22 or 24 runs it directly (checked with 22.23 and 24.22), so the settings can name
+`hello.mts`. Node 20 cannot: there, compile it with `tsc` first and name the `.mjs` file it writes.
+
+## Examples
+
+- [`examples/counter.mjs`](examples/counter.mjs): a count, a page, a tap and a hold.
+
+deckd's tests run it, as deckd runs it. `node --test sdk/typescript/*.test.mjs` runs this library's own tests.

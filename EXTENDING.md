@@ -3,12 +3,14 @@
 An extension adds keys on home, pages and actions. There are two ways to write one, and they add the same things:
 
 - **In any language:** a program deckd runs for as long as it runs, which talks to deckd in JSON on its standard input
-  and output. In Python, [`sdk/python`](sdk/python/README.md) does the talking: a key is a class, its attributes what it
-  shows and its methods what a press does, and a page is a class holding its keys. For another language, [docs/protocol.md](docs/protocol.md) is the whole protocol, and
+  and output. A library does the talking: in Python, [`sdk/python`](sdk/python/README.md) makes a key a class, its
+  attributes what it shows and its methods what a press does; in JavaScript or TypeScript,
+  [`sdk/typescript`](sdk/typescript/README.md) makes a key an object and a page a function returning its keys. For
+  another language, [docs/protocol.md](docs/protocol.md) is the whole protocol, and
   [`examples/protocol/counter.py`](examples/protocol/counter.py) speaks it by hand in under 100 lines.
 - **In Go:** code that declares its keys and pages with package `deck`, the public package for extensions, built into
-  a deckd of your own. A `deck.Key` says what a key shows and what a press does; the Python library uses the same
-  names. The rest of this page is about this way.
+  a deckd of your own. A `deck.Key` says what a key shows and what a press does; the Python and TypeScript libraries
+  use the same names. The rest of this page is about this way.
 
 The deck's rules (a tap never changes anything, a change only from a completed hold, a receipt before it runs, a crash
 contained to its own keys) live in deckd itself, so an extension gets them without writing them and cannot switch them

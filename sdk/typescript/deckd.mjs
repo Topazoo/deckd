@@ -1,0 +1,434 @@
+// Keys for deckd, the Stream Deck program, written in JavaScript or TypeScript, declared the way the deck shows them.
+//
+// A key is an object: what it shows (title, subtitle, icon, image, animation...) and what a press does (opens, link
+// or copy for a tap that goes somewhere, onPress for a tap that runs your code, onHold for a one-second hold). A page
+// is a function returning its title and keys. deckd runs your file and talks to it in JSON on its standard input and
+// output; this module does that, so you write the keys:
+//
+//   import { tile, page, run } from "./deckd.mjs";
+//
+//   const counter = page("counter", (deck) => ({
+//     title: "COUNTER",
+//     subtitle: `${deck.waitingChats.length} CHATS WAIT`,
+//     keys: [                                   // after BACK and the title, in order
+//       { title: "ADD ONE", icon: "plus-circle", onPress: () => { count++; return "ADDED"; } },
+//       { title: "RESET", icon: "clock-counter-clockwise", onHold: () => { count = 0; } },
+//     ],
+//   }));
+//
+//   tile("count", () => ({ title: String(count), subtitle: "COUNTED", style: "number", opens: counter }));
+//
+//   run();
+//
+// Node 20 or later, and nothing else. deckd.d.mts has the types for TypeScript. The Python library (sdk/python) and
+// package deck in Go use the same names.
+
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { deflateSync } from "node:zlib";
+
+const PROTOCOL = 1;
+const STYLES = { button: "", number: "count", note: "label", picture: "picture" };
+const STATUSES = { idle: "", "your-turn": "turn", decide: "decide", busy: "work", stuck: "stall", done: "ok", alert: "notice", warning: "warn" };
+const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "style", "status", "dim", "spin", "opens", "link", "copy",
+  "onPress", "onHold", "holdFor", "refresh", "id"];
+const PAGE_FIELDS = ["title", "subtitle", "keys"];
+const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const INLINE = 48 << 10; // a picture this small goes in the message; a bigger one goes in a file
+
+/** Writes a line to deckd's log (standard error, which deckd keeps). */
+export function log(...parts) {
+  process.stderr.write(parts.map(String).join(" ") + "\n");
+}
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+/** The CRC-32 a PNG chunk ends with (zlib's crc32 is only in Node 20.15 and later). */
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** PNG bytes of a picture width x height from its pixels, R, G, B, A row by row: enough to draw in plain JavaScript. */
+export function png(width, height, pixels) {
+  const px = Uint8Array.from(pixels);
+  if (px.length !== width * height * 4) {
+    throw new Error(`${px.length} bytes of pixels for ${width} x ${height}: want ${width * height * 4}`);
+  }
+  const rows = Buffer.alloc(height * (width * 4 + 1));
+  for (let y = 0; y < height; y++) {
+    rows[y * (width * 4 + 1)] = 0;
+    Buffer.from(px.buffer, px.byteOffset + y * width * 4, width * 4).copy(rows, y * (width * 4 + 1) + 1);
+  }
+  const chunk = (kind, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(kind, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 6, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(rows, { level: 9 })), chunk("IEND", Buffer.alloc(0))]);
+}
+
+/** The tiles and pages of one extension, and its conversation with deckd. The module's functions use one made for you. */
+export class Extension {
+  constructor() {
+    this.tiles = new Map(); // name -> draw
+    this.pages = new Map(); // name -> draw
+    this.settings = {}; // this extension's settings, from deckd's settings file
+    this.name = ""; // its name in deckd's settings: the prefix of its tiles in the grid
+    this._starts = [];
+    this._out = process.stdout;
+    this._version = "";
+    this._deck = deckOf({});
+    this._sent = new Map(); // what was last sent for each tile and page
+    this._open = new Set(); // pages on show, as "name\u0000id"
+    this._handlers = new Map(); // key id -> { press, hold }, from what was drawn last
+    this._due = new Map(); // what to draw again -> when (ms)
+    this._cache = "";
+    this._running = false;
+    this._timer = null;
+  }
+
+  /** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time. */
+  tile(name, draw) {
+    this.tiles.set(this._newName(name, this.tiles), draw);
+  }
+
+  /** Makes a page; what it returns is what a key's opens takes, and .with({...}) opens it for one of many things. */
+  page(name, draw) {
+    const n = this._newName(name, this.pages);
+    this.pages.set(n, draw);
+    return new Opening(n, {});
+  }
+
+  /** Runs fn once deckd has started the extension and its settings are known, before any key is drawn. */
+  onStart(fn) {
+    this._starts.push(fn);
+  }
+
+  _newName(raw, taken) {
+    if (!NAME.test(raw)) throw new Error(`${JSON.stringify(raw)}: a name is lower-case letters, digits and dashes, 32 at most`);
+    if (taken.has(raw)) throw new Error(`${JSON.stringify(raw)} is named twice`);
+    return raw;
+  }
+
+  /** Runs the extension until deckd stops it. Standard output is deckd's alone from here: console.log writes to
+   * standard error, which deckd keeps in its log. */
+  run({ version = "", input = process.stdin, output = null } = {}) {
+    if (output === null) {
+      output = process.stdout;
+      console.log = (...a) => log(...a);
+      console.info = console.log;
+    }
+    this._out = output;
+    this._version = version;
+    this._timer = setInterval(() => this._tick(), 250);
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    lines.on("line", (line) => {
+      if (!line.trim()) return;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        log("deckd sent a line that is not JSON");
+        return;
+      }
+      this._handle(msg);
+    });
+    return new Promise((resolve) => lines.on("close", () => {
+      this._running = false;
+      clearInterval(this._timer);
+      resolve();
+    }));
+  }
+
+  /** Draws every tile and every page on show again now: call it when your data changes. */
+  refresh() {
+    if (this._running) this._drawAll();
+  }
+
+  _handle(msg) {
+    const params = msg.params || {};
+    switch (msg.method) {
+      case "initialize":
+        this.name = params.name || "";
+        for (const k of Object.keys(this.settings)) delete this.settings[k];
+        Object.assign(this.settings, params.settings || {});
+        this._cache = join(homedir(), ".deckd", "extensions", this.name || "extension");
+        this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], pages: [...this.pages.keys()],
+          actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }], subscribe: ["chats", "pullRequests"] }));
+        break;
+      case "initialized":
+        for (const fn of this._starts) {
+          try {
+            fn();
+          } catch (e) {
+            log(`onStart failed: ${e && e.stack || e}`);
+          }
+        }
+        this._running = true;
+        this._drawAll();
+        break;
+      case "state":
+        this._deck = deckOf(params);
+        this._drawAll();
+        break;
+      case "page/open": {
+        const where = `${params.page || ""}\u0000${params.id || ""}`;
+        this._open.add(where);
+        this._drawPage(params.page || "", params.id || "", true);
+        break;
+      }
+      case "page/close":
+        this._open.delete(`${params.page || ""}\u0000${params.id || ""}`);
+        break;
+      case "action/run":
+        this._press(msg.id, params);
+        break;
+      case "shutdown":
+        this._running = false;
+        this._reply(msg.id, null);
+        break;
+    }
+  }
+
+  async _press(id, params) {
+    if (params.dryRun) {
+      this._reply(id, { ok: true, word: "DRY RUN" }); // deckd preview: none of your code runs
+      return;
+    }
+    const pair = this._handlers.get(params.id || "");
+    const fn = pair && (params.kind === "hold" ? pair.hold : pair.press);
+    if (!fn) {
+      this._reply(id, { ok: false, word: "GONE" }); // the key changed under the press
+      return;
+    }
+    try {
+      const got = await fn();
+      this._reply(id, typeof got === "string" && got ? { ok: true, word: got } : { ok: true });
+    } catch (e) {
+      log(`${params.id}: the press failed: ${e && e.stack || e}`);
+      this._reply(id, { ok: false, word: "FAILED" });
+    }
+    this._drawAll(); // what a press did may change what the keys show
+  }
+
+  _tick() {
+    if (!this._running) return;
+    const now = Date.now();
+    for (const [what, when] of [...this._due]) {
+      if (when > now) continue;
+      this._due.delete(what);
+      const [kind, name, id] = what.split("\u0000");
+      if (kind === "tile") this._drawTile(name);
+      else if (this._open.has(`${name}\u0000${id}`)) this._drawPage(name, id);
+    }
+  }
+
+  _drawAll() {
+    for (const name of this.tiles.keys()) this._drawTile(name);
+    for (const where of [...this._open]) {
+      const [name, id] = where.split("\u0000");
+      this._drawPage(name, id);
+    }
+  }
+
+  _drawTile(name) {
+    const where = `tile\u0000${name}\u0000`;
+    let keys;
+    try {
+      keys = [this._keyJSON(this.tiles.get(name)(this._deck), name, where)];
+    } catch (e) {
+      log(`tile ${name} failed: ${e && e.stack || e}`);
+      keys = [{ face: { kind: "label", words: "TILE FAILED", state: name.toUpperCase(), lane: "notice" }, id: `${name}:failed` }];
+    }
+    this._sendIfNew(where, "tiles/set", { tile: name, keys });
+  }
+
+  _drawPage(name, id, force = false) {
+    const draw = this.pages.get(name);
+    if (!draw) return;
+    const where = `page\u0000${name}\u0000${id}`;
+    let params;
+    try {
+      const p = draw(this._deck, id ? JSON.parse(id) : {}) || {};
+      check(p, PAGE_FIELDS, `page ${name}`);
+      const ids = keyIds(name, p.keys || []);
+      params = drop({ page: name, id, title: str(p.title) || name.toUpperCase(), state: str(p.subtitle) });
+      params.keys = (p.keys || []).map((k, i) => this._keyJSON(k, ids[i], where));
+    } catch (e) {
+      log(`page ${name} failed: ${e && e.stack || e}`);
+      params = drop({ page: name, id, title: "PAGE FAILED", state: name.toUpperCase() });
+      params.keys = [];
+    }
+    this._sendIfNew(where, "page/set", params, force);
+  }
+
+  _keyJSON(k, keyId, where) {
+    k = k || {};
+    check(k, KEY_FIELDS, keyId);
+    const style = k.style || "button";
+    const status = k.status || "idle";
+    if (!(style in STYLES)) throw new Error(`${keyId}: style ${JSON.stringify(style)} is one of ${Object.keys(STYLES).join(", ")}`);
+    if (!(status in STATUSES)) throw new Error(`${keyId}: status ${JSON.stringify(status)} is one of ${Object.keys(STATUSES).join(", ")}`);
+    const holdFor = k.holdFor || 0;
+    if (holdFor < 0 || holdFor > 5) throw new Error(`${keyId}: holdFor ${holdFor}: 0 to 5 seconds`);
+    const taps = ["opens", "link", "copy", "onPress"].filter((n) => k[n]);
+    if (taps.length > 1) throw new Error(`${keyId}: a tap does one thing, but it has ${taps.join(" and ")}`);
+    const face = drop({ kind: STYLES[style], icon: k.icon, words: str(k.title), state: str(k.subtitle), lane: STATUSES[status],
+      dim: !!k.dim, spin: !!k.spin });
+    if (k.animation) {
+      const frames = k.animation.frames || [];
+      if (!frames.length) throw new Error(`${keyId}: an animation needs frames`);
+      face.frames = frames.map((f) => this._picture(f, false));
+      face.fps = k.animation.fps || 10;
+    } else if (k.image) {
+      face.image = this._picture(k.image, true);
+    }
+    const id = str(k.id) || keyId;
+    const key = { face, id };
+    if (k.opens) {
+      if (!(k.opens instanceof Opening)) throw new Error(`${keyId}: opens is what page(...) returns`);
+      key.tap = drop({ kind: "page", page: k.opens.name, id: Object.keys(k.opens.args).length ? JSON.stringify(k.opens.args, Object.keys(k.opens.args).sort()) : "" });
+      face.mark = "page";
+    } else if (k.link) {
+      key.tap = { kind: "open", link: String(k.link) };
+      face.mark = "out";
+    } else if (k.copy) {
+      key.tap = { kind: "copy", text: String(k.copy) };
+    } else if (k.onPress) {
+      key.tap = { kind: "press", id: keyId };
+    }
+    if (k.onHold) {
+      key.hold = { kind: "hold", id: keyId };
+      if (holdFor) key.holdMs = Math.round(holdFor * 1000);
+      if (!face.state) {
+        const secs = holdFor || 1;
+        face.state = `HOLD ${secs} SECOND${secs === 1 ? "" : "S"}`;
+      }
+    }
+    this._handlers.set(keyId, { press: k.onPress || null, hold: k.onHold || null });
+    if (k.refresh) {
+      const when = Date.now() + k.refresh * 1000;
+      this._due.set(where, Math.min(this._due.get(where) ?? Infinity, when));
+    }
+    return key;
+  }
+
+  _sendIfNew(what, method, params, force = false) {
+    const text = JSON.stringify(params);
+    if (!force && this._sent.get(what) === text) return;
+    this._sent.set(what, text);
+    this._write({ jsonrpc: "2.0", method, params });
+  }
+
+  _reply(id, result) {
+    this._write({ jsonrpc: "2.0", id, result });
+  }
+
+  _write(msg) {
+    this._out.write(JSON.stringify(msg) + "\n");
+  }
+
+  /** The address deckd reads a picture from: a string as it is; bytes as a data: address when small and inline, else
+   * as a file in this extension's own folder, named by what is in it. */
+  _picture(p, inline) {
+    if (typeof p === "string") return p;
+    if (!(p instanceof Uint8Array)) throw new Error(`a picture is a path, an address or bytes, not ${typeof p}`);
+    const data = Buffer.from(p.buffer, p.byteOffset, p.byteLength);
+    const kind = data.subarray(0, 4).toString("ascii") === "GIF8" ? "gif" : data[0] === 0xff && data[1] === 0xd8 ? "jpeg" : "png";
+    if (inline && data.length <= INLINE) return `data:image/${kind};base64,${data.toString("base64")}`;
+    mkdirSync(this._cache, { recursive: true, mode: 0o700 });
+    const path = join(this._cache, `${createHash("sha256").update(data).digest("hex").slice(0, 24)}.${kind}`);
+    if (!existsSync(path)) {
+      const tmp = `${path}.${process.pid}.part`;
+      writeFileSync(tmp, data, { mode: 0o600 });
+      renameSync(tmp, path);
+    }
+    return path;
+  }
+}
+
+/** A page a key opens: what page(...) returns, or that .with({...}) for one of many things. */
+export class Opening {
+  constructor(name, args) {
+    this.name = name;
+    this.args = args;
+  }
+
+  with(args) {
+    for (const [k, v] of Object.entries(args)) {
+      if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") {
+        throw new Error(`a page's arguments are words and numbers, not ${k}: ${typeof v}`);
+      }
+    }
+    return new Opening(this.name, { ...args });
+  }
+}
+
+function check(obj, allowed, owner) {
+  for (const name of Object.keys(obj)) {
+    if (!allowed.includes(name)) throw new Error(`${owner}: ${name} is not something it has. It may have ${allowed.join(", ")}`);
+  }
+}
+
+function keyIds(page, keys) {
+  const seen = new Map();
+  return keys.map((k) => {
+    let id = (k && k.id) || `${page}/${str(k && k.title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "key"}`;
+    const n = (seen.get(id) || 0) + 1;
+    seen.set(id, n);
+    return n > 1 ? `${id}-${n}` : id;
+  });
+}
+
+function str(v) {
+  return v === undefined || v === null ? "" : String(v);
+}
+
+/** o without its empty fields, which JSON leaves out. */
+function drop(o) {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => !(v === "" || v === null || v === undefined || v === false || v === 0 ||
+    (Array.isArray(v) && v.length === 0))));
+}
+
+const LANES = Object.fromEntries(Object.entries(STATUSES).map(([s, l]) => [l, s]));
+
+/** What a key may read of what deckd sees. */
+function deckOf(d) {
+  const chats = (d.chats || []).map((c) => {
+    const status = LANES[c.lane || ""] || "idle";
+    return { name: c.name || "", state: c.state || "", status, waiting: status === "your-turn" || status === "decide",
+      since: c.since ? new Date(c.since) : null, folder: c.folder || "", repo: c.repo || "" };
+  });
+  return {
+    page: d.page || "home",
+    chats,
+    waitingChats: chats.filter((c) => c.waiting),
+    pullRequests: (d.pullRequests || []).map((p) => ({ repo: p.repo || "", number: p.number || 0, title: p.title || "", link: p.link || "",
+      open: !!p.open, checks: p.checks || "", review: p.review || "", ready: !!p.ready })),
+  };
+}
+
+const extension = new Extension();
+export const tile = (name, draw) => extension.tile(name, draw);
+export const page = (name, draw) => extension.page(name, draw);
+export const onStart = (fn) => extension.onStart(fn);
+export const run = (options) => extension.run(options);
+export const refresh = () => extension.refresh();
+export const settings = extension.settings;
