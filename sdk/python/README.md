@@ -90,6 +90,68 @@ More keys than fit get NEXT. A page for one of many things is the page called wi
 `opens = Week(city="north")` opens the Week page, whose methods read `self.city`. A page's `keys(self, deck)` method
 may return keys made in code, `deckd.Key(title=..., on_press=...)`, after the ones declared inside it.
 
+## A layout
+
+A page's `layout` puts its keys where you want them, three rows of five as the deck shows them, and `deckd.home`
+lays out home the same way. deckd's own keys are names, not strings.
+
+```python
+import deckd
+
+count = 0
+
+@deckd.page
+class Counter(deckd.Page):
+    title = "COUNTER"
+
+    class AddOne(deckd.Key):
+        title = "ADD ONE"
+        icon = "plus-circle"
+        def on_press(self):
+            global count
+            count += 1
+            return "ADDED"
+
+    class Reset(deckd.Key):
+        title = "RESET"
+        icon = "clock-counter-clockwise"
+        def on_hold(self):
+            global count
+            count = 0
+
+    layout = [                           # as the deck shows it: three rows of five
+        [deckd.Back, deckd.Title, AddOne, None, None],
+        [None,       None,        None,   None, None],
+        [None,       None,        None,   None, Reset],  # RESET in the bottom right
+    ]
+
+@deckd.tile
+class Count(deckd.Key):
+    style = "number"
+    subtitle = "COUNTED"
+    opens = Counter
+    def title(self):
+        return str(count)
+
+deckd.home([                             # home, in code
+    [deckd.Chats, deckd.Chats,    deckd.Chats, deckd.AllChats, deckd.NewChat],
+    [deckd.AWS,   deckd.Commands, Count,       deckd.PRs,      deckd.Usage],
+    [deckd.Slack, deckd.Browsers, deckd.Mic,   deckd.Camera,   deckd.More],
+])
+
+deckd.run()
+```
+
+![The COUNTER page laid out: BACK, the title and ADD ONE across the top, RESET on a hold in the bottom right](../../docs/media/sdk-layout.png)
+
+On a page: its own `Key` classes, `deckd.Back`, `deckd.Title`, `deckd.Blank` for a key left empty, and `None` for a
+spot its other keys fill in order. On home: `deckd.Chats`, `deckd.AllChats`, `deckd.NewChat`, `deckd.AWS`,
+`deckd.Commands`, `deckd.Plans`, `deckd.PRs`, `deckd.Usage`, `deckd.Slack`, `deckd.Browsers`, `deckd.Mic`,
+`deckd.Camera`, `deckd.More`, `deckd.Docs`, `deckd.Sites`, `deckd.Artifacts`, `deckd.Granola`, your tiles by their
+classes, `deckd.Named("focus:timer")` for any other key in the grid, and `None` for a key left empty. A layout that
+cannot be fails as your file loads. Underneath it is JSON, the same as the `layouts` in deckd's settings, and those
+win: a screen laid out there is laid out so, whatever the code says.
+
 ## What a key has
 
 Each is a value, or a method (taking `self`, and `deck` when it reads what deckd sees) that works the value out.

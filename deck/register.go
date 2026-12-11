@@ -16,9 +16,10 @@ import (
 	"github.com/topazoo/deckd/internal/wire"
 )
 
-// Tile puts a key on home, in the place deckd's settings grid names name. draw works out the key each time the deck
-// draws it. A name is used once: a second stops deckd as it starts, naming it.
-func Tile(name string, draw func(d Deck) Key) {
+// Tile puts a key on home, in the place deckd's settings grid names name, or Home's layout puts what Tile returns.
+// draw works out the key each time the deck draws it. A name is used once: a second stops deckd as it starts, naming
+// it.
+func Tile(name string, draw func(d Deck) Key) Place {
 	wire.RegisterTile(name, func(s wire.State, n int) []wire.Key {
 		k := draw(deckOf(s))
 		id := k.ID
@@ -27,11 +28,24 @@ func Tile(name string, draw func(d Deck) Key) {
 		}
 		return own("tile:"+name, []Key{k}, []string{id})
 	})
+	return Place{name: name, on: "home"}
 }
 
 // NewPage makes a page of keys, which a key opens with Opens. draw works out what the page shows each time the deck
-// draws it, given the arguments it was opened with (none for the plain page).
-func NewPage(name string, draw func(d Deck, args Args) Page) Opening {
+// draws it, given the arguments it was opened with (none for the plain page). A layout, when given, puts keys where it
+// says (see Layout); a layout that cannot be stops deckd as it starts, naming it.
+func NewPage(name string, draw func(d Deck, args Args) Page, layout ...Layout) Opening {
+	switch len(layout) {
+	case 0:
+	case 1:
+		rows, err := pageNames(name, layout[0])
+		if err != nil {
+			panic("deck.NewPage " + name + ": " + err.Error())
+		}
+		wire.RegisterLayout(name, rows)
+	default:
+		panic("deck.NewPage " + name + ": one layout at most")
+	}
 	wire.RegisterPage(name, func(s wire.State) (string, string, []wire.Key) {
 		p := draw(deckOf(s), argsOf(s.ID))
 		title := p.Title
@@ -240,19 +254,19 @@ func deckOf(s wire.State) Deck {
 		d.Commands = append(d.Commands, Command(c))
 	}
 	if u := s.Usage; u != nil {
-		d.Usage = Usage{FiveHour: copyInt(u.FiveHour), FiveHourResets: u.FiveHourResets, Week: copyInt(u.Week), WeekResets: u.WeekResets}
+		d.Usage = Limits{FiveHour: copyInt(u.FiveHour), FiveHourResets: u.FiveHourResets, Week: copyInt(u.Week), WeekResets: u.WeekResets}
 	}
 	if a := s.AWS; a != nil {
-		d.AWS = AWS(*a)
+		d.AWS = AWSSignIn(*a)
 	}
 	if c := s.Call; c != nil {
 		d.Call = Call(*c)
 	}
 	if g := s.Granola; g != nil {
-		d.Granola = Granola(*g)
+		d.Granola = GranolaApp(*g)
 	}
 	if sl := s.Slack; sl != nil {
-		d.Slack = Slack(*sl)
+		d.Slack = SlackApp(*sl)
 	}
 	for _, t := range s.Tabs {
 		d.Tabs = append(d.Tabs, Tab(t))

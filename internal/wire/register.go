@@ -44,6 +44,10 @@ func RegisterPage(name string, page func(s State) (title, state string, keys []K
 	})
 }
 
+// RegisterLayout lays a screen out from code built into deckd: "home", or a page by the name RegisterPage gave it, as
+// rows of names (layout's). The settings' layout for a screen wins.
+func RegisterLayout(screen string, rows [][]string) { layout.SetCodeLayout(screen, rows) }
+
 // RegisterSource adds a source of data. run runs on its own goroutine while the deck runs, until ctx ends, and calls
 // publish with each new value; keys read the latest from State.Data[name]. Publish a plain value or a copy: keys read
 // it from other goroutines. A source only reads: anything that changes something is an action.

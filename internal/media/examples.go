@@ -52,6 +52,8 @@ func Examples() []Example {
 			Heading: "## A page", Ext: "counter", View: layout.View{Name: "counter:counter"}, Apps: st},
 		{Name: "sdk-reads", Alt: "Home in a Meet call with the mic off and Granola recording: the example's key says MUTED and RECORDING",
 			Heading: "## What a key reads", Ext: "meeting", Place: "meeting:meeting", View: layout.View{Name: "home"}, Apps: call},
+		{Name: "sdk-layout", Alt: "The COUNTER page laid out: BACK, the title and ADD ONE across the top, RESET on a hold in the bottom right",
+			Heading: "## A layout", Ext: "counter", View: layout.View{Name: "counter:counter"}, Apps: st},
 	}
 }
 
@@ -140,6 +142,7 @@ func DrawExample(root string, e Example, l Language) (*image.RGBA, error) {
 	}
 	var mu sync.Mutex
 	var said []string
+	defer layout.SetExtensionLayouts(e.Ext, nil, nil) // after the host stops: an example's layouts are its own
 	ctx, cancel := context.WithCancel(context.Background())
 	h := host.Start(ctx, in.Cfg, func(f string, a ...any) {
 		mu.Lock()

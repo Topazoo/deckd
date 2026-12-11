@@ -115,11 +115,11 @@ type Deck struct {
 	WaitingChats []Chat // the chats that wait on you
 	PullRequests []PullRequest
 	Commands     []Command      // the commands chats offered you, newest chat first
-	Usage        Usage          // how much of Claude's limits is used
-	AWS          AWS            // the AWS sign-in
+	Usage        Limits         // how much of Claude's limits is used
+	AWS          AWSSignIn      // the AWS sign-in
 	Call         Call           // the Zoom, Meet or Teams call you are in
-	Granola      Granola        // the Granola meeting notes app
-	Slack        Slack          // the Slack app
+	Granola      GranolaApp     // the Granola meeting notes app
+	Slack        SlackApp       // the Slack app
 	Tabs         []Tab          // the browser tabs deckd sees
 	Meetings     []Meeting      // the next day's meetings from the calendar feed, declined ones left out
 	Mac          Mac            // the Mac's own microphone and sleep
@@ -161,17 +161,17 @@ type Command struct {
 	Why   string // when not ready, what stops it: NEEDS A REVIEW...
 }
 
-// Usage is how much of Claude's limits is used, in percent. A limit not read yet, or whose reset time has passed
+// Limits is how much of Claude's limits is used, in percent. A limit not read yet, or whose reset time has passed
 // (until new figures come, as on deckd's own key), is nil.
-type Usage struct {
+type Limits struct {
 	FiveHour       *int
 	FiveHourResets time.Time
 	Week           *int
 	WeekResets     time.Time
 }
 
-// AWS is the AWS sign-in.
-type AWS struct {
+// AWSSignIn is the AWS sign-in.
+type AWSSignIn struct {
 	SignedIn bool
 	Until    time.Time // when the sign-in ends
 	Unsure   bool      // it ended, and AWS could not be asked whether it still works (offline, say)
@@ -191,16 +191,16 @@ type Call struct {
 	Problem  string    // what keeps deckd from reading it: ASKING, ACCESSIBILITY or ALLOW
 }
 
-// Granola is the Granola meeting notes app.
-type Granola struct {
+// GranolaApp is the Granola meeting notes app.
+type GranolaApp struct {
 	Installed bool
 	CanTell   bool // this Mac can say whether it records (macOS 14.2 and later)
 	Recording bool // one of its processes takes audio input
 	Since     time.Time
 }
 
-// Slack is the Slack app.
-type Slack struct {
+// SlackApp is the Slack app.
+type SlackApp struct {
 	Running bool
 	Badge   string // its Dock badge: a count, "•", or "" for none
 }

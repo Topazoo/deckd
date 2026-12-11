@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as zlib from "node:zlib";
 import { inflateSync } from "node:zlib";
-import { Extension, png } from "./deckd.mjs";
+import { AllChats, AWS, Back, Blank, Browsers, Chats, Commands, Extension, Mic, named, NewChat, png, PRs, Slack, Title, Usage } from "./deckd.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -146,6 +146,47 @@ test("everything deckd reads", async (t) => {
   await r.expect("page/set");
   assert.deepEqual([seen.commands, seen.tabs, seen.usage.week, seen.call.inCall, seen.aws.signedIn, seen.aws.until], [[], [], null, false, false, null]);
   await r.stop();
+});
+
+test("a page and home laid out in code, with deckd's own keys as names", async (t) => {
+  const ext = new Extension();
+  const addOne = { title: "ADD ONE", icon: "plus-circle", onPress: () => "ADDED" };
+  const reset = { title: "RESET", onHold: () => "RESET" };
+  ext.page("counter", () => ({ title: "COUNTER", keys: [addOne, reset] }), {
+    layout: [
+      [Back, Title, addOne, null, null],
+      [null, null, null, null, null],
+      [null, null, null, Blank, reset],
+    ],
+  });
+  const count = ext.tile("count", () => ({ title: "5" }));
+  ext.home([
+    [Chats, Chats, Chats, AllChats, NewChat],
+    [AWS, Commands, count, PRs, Usage],
+    [Slack, Browsers, Mic, named("focus:timer"), null],
+  ]);
+  const r = rig(ext, t);
+  const m = await r.start({});
+  assert.deepEqual(m.layouts, {
+    home: [["chats", "chats", "chats", "allchats", "newchat"], ["aws", "commands", "sky:count", "prs", "usage"], ["slack", "browser", "mic", "focus:timer", "blank"]],
+    counter: [["back", "title", "add-one", "", ""], ["", "", "", "", ""], ["", "", "", "blank", "reset"]],
+  });
+  await r.stop();
+});
+
+test("a layout that cannot be fails as the code loads", () => {
+  const ext = new Extension();
+  const empty = [null, null, null, null, null];
+  const draw = () => ({ title: "X" });
+  assert.throws(() => ext.page("short", draw, { layout: [[Back, Title]] }), /3 rows of 5/);
+  assert.throws(() => ext.page("strings", draw, { layout: [["back", null, null, null, null], empty, empty] }), /not strings/);
+  assert.throws(() => ext.page("homekey", draw, { layout: [[Back, Chats, null, null, null], empty, empty] }), /a home key/);
+  assert.throws(() => ext.home([[Back, null, null, null, null], empty, empty]), /not one of deckd's home keys/);
+  assert.throws(() => ext.home([["chats", null, null, null, null], empty, empty]), /not one of deckd's home keys/);
+  const other = new Extension().tile("elsewhere", draw);
+  assert.throws(() => ext.home([[other, null, null, null, null], empty, empty]), /a tile of this extension/);
+  assert.throws(() => named(""), /a key's name in the grid/);
+  assert.equal(ext.pages.size, 0, "no page was made from a layout that cannot be");
 });
 
 test("a page for one thing, and keys with the same title", async (t) => {

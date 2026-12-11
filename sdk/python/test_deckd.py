@@ -355,6 +355,87 @@ class DeclaringTest(unittest.TestCase):
             self.assertIsNone(deckd._time(bad))
 
 
+class LayoutTest(unittest.TestCase):
+    def test_a_page_and_home_laid_out_in_code(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.page
+        class Counter(deckd.Page):
+            title = "COUNTER"
+
+            class AddOne(deckd.Key):
+                title = "ADD ONE"
+
+            class Reset(deckd.Key):
+                title = "RESET"
+
+            layout = [
+                [deckd.Back, deckd.Title, AddOne, None, None],
+                [None, None, None, None, None],
+                [None, None, None, deckd.Blank, Reset],
+            ]
+
+        @ext.tile
+        class Count(deckd.Key):
+            title = "5"
+
+        ext.home([
+            [deckd.Chats, deckd.Chats, deckd.Chats, deckd.AllChats, deckd.NewChat],
+            [deckd.AWS, deckd.Commands, Count, deckd.PRs, deckd.Usage],
+            [deckd.Slack, deckd.Browsers, deckd.Mic, deckd.Named("focus:timer"), None],
+        ])
+        deck = Deck(ext)
+        m = deck.start()
+        self.assertEqual(m["layouts"], {
+            "home": [["chats", "chats", "chats", "allchats", "newchat"], ["aws", "commands", "sky:count", "prs", "usage"],
+                     ["slack", "browser", "mic", "focus:timer", "blank"]],
+            "counter": [["back", "title", "add-one", "", ""], ["", "", "", "", ""], ["", "", "", "blank", "reset"]],
+        })
+        deck.stop()
+
+    def test_a_layout_that_cannot_be_fails_as_the_code_loads(self) -> None:
+        ext = deckd.Extension()
+        empty = [None, None, None, None, None]
+        with self.assertRaises(ValueError):  # not three rows of five
+
+            @ext.page
+            class Short(deckd.Page):
+                layout = [[deckd.Back, deckd.Title]]
+        with self.assertRaises(TypeError):  # deckd's own keys are names, not strings
+
+            @ext.page
+            class Strings(deckd.Page):
+                layout = [["back", None, None, None, None], empty, empty]
+        with self.assertRaises(TypeError):  # a home key on a page
+
+            @ext.page
+            class HomeKey(deckd.Page):
+                layout = [[deckd.Back, deckd.Chats, None, None, None], empty, empty]
+
+        class Other(deckd.Page):
+            class Elsewhere(deckd.Key):
+                title = "ELSEWHERE"
+
+        with self.assertRaises(TypeError):  # another page's key
+
+            @ext.page
+            class Borrows(deckd.Page):
+                layout = [[deckd.Back, Other.Elsewhere, None, None, None], empty, empty]
+
+        class Loose(deckd.Key):
+            title = "LOOSE"
+
+        with self.assertRaises(TypeError):  # not a tile of this extension
+            ext.home([[Loose, None, None, None, None], empty, empty])
+        with self.assertRaises(TypeError):  # a page's key on home
+            ext.home([[deckd.Back, None, None, None, None], empty, empty])
+        with self.assertRaises(ValueError):
+            ext.home([[deckd.Chats]])
+        with self.assertRaises(ValueError):
+            deckd.Named("")
+        self.assertEqual(ext.pages, {})
+
+
 class StdoutTest(unittest.TestCase):
     def test_print_goes_to_the_log_not_to_deckd(self) -> None:
         """A program that prints while it runs, run as deckd runs it: deckd sees only JSON."""

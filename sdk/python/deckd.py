@@ -119,7 +119,10 @@ class Page:
     """A page of keys: its title, a line under it, and its keys, declared inside it as Key classes in the order the
     deck shows them after BACK and the title (deckd adds NEXT when they do not fit). title and subtitle may be
     methods; keys(self, deck) may return more keys, made with Key(...). Calling a page class with arguments,
-    Week(city="north"), is that page for one thing: its methods read self.city."""
+    Week(city="north"), is that page for one thing: its methods read self.city.
+
+    layout, three rows of five as the deck shows them, puts keys where you want them: its own Key classes,
+    deckd.Back, deckd.Title, deckd.Blank for a key left empty, and None for a spot its other keys fill in order."""
 
     def __init__(self, **params: Any) -> None:
         for name, value in params.items():
@@ -132,12 +135,50 @@ class Page:
         super().__init_subclass__(**kw)
         for name, value in vars(cls).items():
             if not name.startswith("_") and not (isinstance(value, type) and issubclass(value, Key)):
-                _check_attr(cls.__name__, name, ("title", "subtitle", "keys"))
+                _check_attr(cls.__name__, name, ("title", "subtitle", "keys", "layout"))
 
 
 def _check_attr(owner: str, name: str, allowed: tuple) -> None:
     if name not in allowed:
         raise AttributeError(f"{owner}.{name}: not something it has. It may have {', '.join(allowed)}")
+
+
+# Layouts
+
+
+class Place:
+    """One of deckd's own keys in a layout: deckd.Back and deckd.Title on a page, the home keys (deckd.Chats,
+    deckd.Mic, deckd.More...) on home, deckd.Blank on either. deckd.Named("focus:timer") is any other home key, by
+    the name deckd's settings grid gives it."""
+
+    def __init__(self, name: str, on: str) -> None:
+        self.name, self.on = name, on  # on: "page", "home" or "both"
+
+    def __repr__(self) -> str:
+        return f"deckd.Named({self.name!r})" if self.on == "home" and self.name not in _HOME_KEYS else f"<deckd {self.name}>"
+
+
+Back, Title, Blank = Place("back", "page"), Place("title", "page"), Place("blank", "both")
+_HOME_KEYS = ("chats", "allchats", "newchat", "aws", "commands", "plans", "prs", "usage", "slack", "browser", "mic",
+              "camera", "more", "docs", "sites", "artifacts", "granola")
+Chats, AllChats, NewChat, AWS, Commands, Plans, PRs, Usage, Slack, Browsers, Mic, Camera, More, Docs, Sites, \
+    Artifacts, Granola = (Place(n, "home") for n in _HOME_KEYS)
+
+
+def Named(name: str) -> Place:
+    """A home key by the name deckd's settings grid gives it: another extension's tile ("focus:timer"), a link
+    ("link:docs") or a script ("script:deploy")."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"Named({name!r}): a key's name in the grid, such as \"focus:timer\"")
+    return Place(name, "home")
+
+
+def _rows(what: str, rows: Any) -> list:
+    """rows as lists, checked to be three rows of five, as the deck shows them."""
+    if not isinstance(rows, (list, tuple)) or len(rows) != 3 or \
+            any(not isinstance(r, (list, tuple)) or len(r) != 5 for r in rows):
+        raise ValueError(f"{what}: a layout is 3 rows of 5 keys, as the deck shows them")
+    return [list(r) for r in rows]
 
 
 # What deckd sees
@@ -193,7 +234,7 @@ class Command:
         return f"Command({self.verb!r}, {self.text!r})"
 
 
-class Usage:
+class Limits:
     """How much of Claude's limits is used, in percent. None for a limit not read yet, or whose reset time has
     passed (until new figures come), as on deckd's own key."""
 
@@ -204,7 +245,7 @@ class Usage:
         self.week_resets: Optional[datetime.datetime] = _time(d.get("weekResets"))
 
 
-class AWS:
+class AWSSignIn:
     """The AWS sign-in."""
 
     def __init__(self, d: dict) -> None:
@@ -229,7 +270,7 @@ class Call:
         self.problem: str = d.get("problem", "")  # what keeps deckd from reading it: ASKING, ACCESSIBILITY or ALLOW
 
 
-class Granola:
+class GranolaApp:
     """The Granola meeting notes app."""
 
     def __init__(self, d: dict) -> None:
@@ -239,7 +280,7 @@ class Granola:
         self.since: Optional[datetime.datetime] = _time(d.get("since"))
 
 
-class Slack:
+class SlackApp:
     """The Slack app."""
 
     def __init__(self, d: dict) -> None:
@@ -300,11 +341,11 @@ class Deck:
         self.waiting_chats = [c for c in self.chats if c.waiting]
         self.pull_requests = [PullRequest(p) for p in d.get("pullRequests") or []]
         self.commands = [Command(c) for c in d.get("commands") or []]
-        self.usage = Usage(d.get("usage") or {})
-        self.aws = AWS(d.get("aws") or {})
+        self.usage = Limits(d.get("usage") or {})
+        self.aws = AWSSignIn(d.get("aws") or {})
         self.call = Call(d.get("call") or {})
-        self.granola = Granola(d.get("granola") or {})
-        self.slack = Slack(d.get("slack") or {})
+        self.granola = GranolaApp(d.get("granola") or {})
+        self.slack = SlackApp(d.get("slack") or {})
         self.tabs = [Tab(t) for t in d.get("tabs") or []]
         self.meetings = [Meeting(m) for m in d.get("meetings") or []]
         self.mac = Mac(d.get("mac") or {})
@@ -352,6 +393,7 @@ class Extension:
         self._handlers: dict = {}  # key id -> (on press, on hold), from what was drawn last
         self._due: dict = {}  # what to draw again -> when
         self._cache = ""
+        self._home: Optional[list] = None  # home's rows as given to home(), resolved for the manifest
         self._running = False
         self._stopped = threading.Event()
 
@@ -373,10 +415,61 @@ class Extension:
             if not (isinstance(c, type) and issubclass(c, Page)):
                 raise TypeError("@page goes on a class made from deckd.Page")
             n = self._new_name(name or c.__name__, self.pages)
+            c._deckd_layout = self._page_layout(c)
             self.pages[n] = c
             c._deckd_name = n
             return c
         return add(cls) if cls is not None else add
+
+    def home(self, rows: Any) -> None:
+        """Lays home out in code: three rows of five, as the deck shows them, of deckd's own keys (deckd.Chats,
+        deckd.Mic...), this extension's tiles by their classes, deckd.Named("focus:timer") for any other key, and None
+        for a key left empty. deckd's settings win when they lay home out too."""
+        out = []
+        for row in _rows("home", rows):
+            for v in row:
+                ok = v is None or (isinstance(v, Place) and v.on in ("home", "both")) or \
+                    (isinstance(v, type) and v in self.tiles.values())
+                if not ok:
+                    raise TypeError(f"home: {v!r} is not one of deckd's home keys, a tile of this extension "
+                                    "(@deckd.tile), deckd.Named(...) or None")
+            out.append(row)
+        self._home = out
+
+    def _page_layout(self, c: Any) -> Optional[list]:
+        """A page class's layout as deckd's names, checked: its own keys, Back, Title, Blank and None."""
+        rows = vars(c).get("layout")
+        if rows is None:
+            return None
+        keys = {m: self._new_name(m.__name__, {}) for m in vars(c).values() if isinstance(m, type) and issubclass(m, Key)}
+        out = []
+        for row in _rows(f"{c.__name__}.layout", rows):
+            line = []
+            for v in row:
+                if v is None:
+                    line.append("")
+                elif isinstance(v, Place) and v.on in ("page", "both"):
+                    line.append(v.name)
+                elif isinstance(v, type) and v in keys:
+                    line.append(keys[v])
+                else:
+                    raise TypeError(f"{c.__name__}.layout: {v!r} is not one of its keys, deckd.Back, deckd.Title, "
+                                    "deckd.Blank or None")
+            out.append(line)
+        return out
+
+    def _layouts(self) -> dict:
+        """The layouts for deckd's manifest: home's, with this extension's tiles by their names in the grid, and its
+        pages'."""
+        out = {}
+        if self._home:
+            names = {c: n for n, c in self.tiles.items()}
+            out["home"] = [["blank" if v is None else v.name if isinstance(v, Place) else f"{self.name}:{names[v]}"
+                            for v in row] for row in self._home]
+        for n, c in self.pages.items():
+            if getattr(c, "_deckd_layout", None):
+                out[n] = c._deckd_layout
+        return out
 
     def on_start(self, fn: Callable) -> Callable:
         """Runs fn() once deckd has started the extension and its settings are known, before any key is drawn."""
@@ -428,7 +521,7 @@ class Extension:
             self._reply(mid, _drop({"protocol": PROTOCOL, "version": self._version, "tiles": list(self.tiles),
                                     "pages": list(self.pages),
                                     "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"}],
-                                    "subscribe": _SUBSCRIBE}))
+                                    "subscribe": _SUBSCRIBE, "layouts": self._layouts()}))
         elif method == "initialized":
             with self._lock:
                 for fn in self._starts:
@@ -694,6 +787,7 @@ _default = Extension()
 tile = _default.tile
 page = _default.page
 on_start = _default.on_start
+home = _default.home
 run = _default.run
 refresh = _default.refresh
 settings = _default.settings
