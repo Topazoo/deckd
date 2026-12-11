@@ -85,7 +85,7 @@ func TestStateIsWhatTheDeckReads(t *testing.T) {
 	if !s.Now.Equal(now) || s.Page != "sky" || s.ID != "north" || s.Data["sky"] != 3 {
 		t.Fatalf("state %+v", s)
 	}
-	if len(s.Chats) != 1 || s.Chats[0] != (Chat{Name: "cloud survey", State: "ANSWER?", Lane: Decide, Since: now.Add(-time.Minute), Folder: "/tmp/sky", Repo: "sky"}) {
+	if len(s.Chats) != 1 || s.Chats[0] != (Chat{ID: "s1", Name: "cloud survey", State: "ANSWER?", Lane: Decide, Since: now.Add(-time.Minute), Folder: "/tmp/sky", Repo: "sky"}) {
 		t.Fatalf("chats %+v", s.Chats)
 	}
 	if len(s.PullRequests) != 2 || s.PullRequests[0].Repo != "acme/a" || !s.PullRequests[0].Open || s.PullRequests[0].Checks != "fail" ||

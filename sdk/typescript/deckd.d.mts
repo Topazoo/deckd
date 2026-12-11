@@ -66,6 +66,8 @@ export declare class Opening {
 
 /** A Claude Code chat deckd sees. */
 export interface Chat {
+  /** The chat's own id, which stays as long as the chat. */
+  id: string;
   name: string;
   /** What it waits for or does: ANSWER?, YOUR TURN, WORKING... */
   state: string;
@@ -90,12 +92,125 @@ export interface PullRequest {
   ready: boolean;
 }
 
-/** What a key may read of what deckd sees. */
+/** A command a chat offered you (a line of its reply starting with "! "), as COMMANDS lists it. */
+export interface Command {
+  /** The same while the chat offers it. */
+  id: string;
+  /** The chat's id. */
+  chat: string;
+  /** merge, apply, approve, deploy, release, sso, script or command */
+  kind: string;
+  /** What deckd's key says it does: MERGE, APPLY, RUN... */
+  verb: string;
+  /** The command, without the "! ". */
+  text: string;
+  /** deckd's checks pass: a hold on its key would run it now. */
+  ready: boolean;
+  /** When not ready, what stops it: NEEDS A REVIEW... */
+  why: string;
+}
+
+/** How much of Claude's limits is used, in percent; null for a limit not read yet, or whose reset time has passed. */
+export interface Usage {
+  fiveHour: number | null;
+  fiveHourResets: Date | null;
+  week: number | null;
+  weekResets: Date | null;
+}
+
+/** The AWS sign-in. */
+export interface AWS {
+  signedIn: boolean;
+  /** When the sign-in ends. */
+  until: Date | null;
+  /** It ended, and AWS could not be asked whether it still works (offline, say). */
+  unsure: boolean;
+}
+
+/** The Zoom, Meet or Teams call you are in, as deckd reads it. */
+export interface Call {
+  /** zoom, meet or teams; "" when there is no call */
+  app: string;
+  /** In the call itself, not a waiting room: deckd shows its keys. */
+  inCall: boolean;
+  /** meet and teams: the call page's address */
+  link: string;
+  /** on or off; "" when deckd cannot tell */
+  mic: string;
+  camera: string;
+  /** up or down; "" when the call shows no hand */
+  hand: string;
+  /** zoom: on or off; "" when deckd cannot tell */
+  sharing: string;
+  canLeave: boolean;
+  since: Date | null;
+  /** What keeps deckd from reading it: ASKING, ACCESSIBILITY or ALLOW. */
+  problem: string;
+}
+
+/** The Granola meeting notes app. */
+export interface Granola {
+  installed: boolean;
+  /** This Mac can say whether it records (macOS 14.2 and later). */
+  canTell: boolean;
+  recording: boolean;
+  since: Date | null;
+}
+
+/** The Slack app. */
+export interface Slack {
+  running: boolean;
+  /** Its Dock badge: a count, "•", or "" for none. */
+  badge: string;
+}
+
+/** A browser tab deckd sees. */
+export interface Tab {
+  /** As deckd's settings name it: Dia, Google Chrome... */
+  browser: string;
+  id: string;
+  title: string;
+  link: string;
+  /** The tab you are looking at. */
+  front: boolean;
+  pinned: boolean;
+}
+
+/** One of the next day's meetings from deckd's calendar feed, declined ones left out. */
+export interface Meeting {
+  title: string;
+  start: Date | null;
+  end: Date | null;
+  /** Its Meet, Zoom or Teams link. */
+  link: string;
+}
+
+/** The Mac's own microphone and sleep. */
+export interface Mac {
+  /** The microphone's level has been read. */
+  micKnown: boolean;
+  /** Its level is zero: no app hears you. */
+  micMuted: boolean;
+  /** Kept awake (KEEP AWAKE) until then. */
+  awakeUntil: Date | null;
+}
+
+/** What a key may read of what deckd sees: the same values deckd's own keys are drawn from. */
 export interface Deck {
   page: string;
   chats: Chat[];
   waitingChats: Chat[];
   pullRequests: PullRequest[];
+  /** The commands chats offered you, newest chat first. */
+  commands: Command[];
+  usage: Usage;
+  aws: AWS;
+  call: Call;
+  granola: Granola;
+  slack: Slack;
+  tabs: Tab[];
+  meetings: Meeting[];
+  mac: Mac;
 }
 
 /** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time. */

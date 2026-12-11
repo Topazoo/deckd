@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/topazoo/deckd/internal/wire"
 )
@@ -50,7 +51,7 @@ type Manifest struct {
 	Tiles     []string     `json:"tiles,omitempty"`     // its tiles: "now" is "<name>:now" in the grid
 	Pages     []string     `json:"pages,omitempty"`     // its pages, which its keys open with a page action
 	Actions   []ActionSpec `json:"actions,omitempty"`   // its kinds of action, each with its effect
-	Subscribe []string     `json:"subscribe,omitempty"` // what of the state it wants: chats, pullRequests
+	Subscribe []string     `json:"subscribe,omitempty"` // what of the state it wants (wire.Subscriptions)
 }
 
 // ActionSpec is a kind of action and how far it reaches.
@@ -92,9 +93,6 @@ type ActionRun struct {
 // partName is what a tile, page or kind of action may be called: it follows the extension's name and a colon.
 var partName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
-// subscriptions are what of the state an extension may ask for.
-var subscriptions = []string{"chats", "pullRequests"}
-
 // check says what is wrong with a manifest, or nil.
 func (m Manifest) check() error {
 	if m.Protocol != Protocol {
@@ -116,8 +114,8 @@ func (m Manifest) check() error {
 		}
 	}
 	for _, s := range m.Subscribe {
-		if !slices.Contains(subscriptions, s) {
-			return fmt.Errorf("subscribe %q: deckd has chats and pullRequests", s)
+		if !slices.Contains(wire.Subscriptions, s) {
+			return fmt.Errorf("subscribe %q: deckd has %s", s, strings.Join(wire.Subscriptions, ", "))
 		}
 	}
 	return nil

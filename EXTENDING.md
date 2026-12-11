@@ -157,8 +157,9 @@ their full path: the Stream Deck app starts deckd with a short PATH. `deck.Progr
 ### 2. A home key
 
 `deck.Tile(name, draw)` puts a key on home where the grid names it; `draw` works out the key each time the deck draws
-it, from what deckd sees (`deck.Deck`: the chats, the chats that wait on you, the pull requests, and what sources
-published).
+it, from what deckd sees (`deck.Deck`: the chats, the chats that wait on you, the pull requests, the commands chats
+offered, Claude's use, the AWS sign-in, the call, Granola, Slack, the browser tabs, the day's meetings, the Mac, and
+what sources published; the same values deckd's own keys are drawn from).
 
 ```go
 func Tile(d deck.Deck) deck.Key {

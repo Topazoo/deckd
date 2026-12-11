@@ -542,11 +542,31 @@ func (x *ext) seeLocked(s wire.State) {
 		return
 	}
 	v := wire.State{Page: s.Page, ID: s.ID}
-	if slices.Contains(x.man.Subscribe, "chats") {
-		v.Chats = s.Chats
-	}
-	if slices.Contains(x.man.Subscribe, "pullRequests") {
-		v.PullRequests = s.PullRequests
+	for _, name := range x.man.Subscribe {
+		switch name {
+		case "chats":
+			v.Chats = s.Chats
+		case "pullRequests":
+			v.PullRequests = s.PullRequests
+		case "commands":
+			v.Commands = s.Commands
+		case "usage":
+			v.Usage = s.Usage
+		case "aws":
+			v.AWS = s.AWS
+		case "call":
+			v.Call = s.Call
+		case "granola":
+			v.Granola = s.Granola
+		case "slack":
+			v.Slack = s.Slack
+		case "tabs":
+			v.Tabs = s.Tabs
+		case "meetings":
+			v.Meetings = s.Meetings
+		case "mac":
+			v.Mac = s.Mac
+		}
 	}
 	x.view, x.viewSet = v, true
 }
