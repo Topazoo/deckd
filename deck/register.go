@@ -10,6 +10,7 @@ import (
 	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/layout"
+	"github.com/topazoo/deckd/internal/pictures"
 	"github.com/topazoo/deckd/internal/sources"
 )
 
@@ -117,6 +118,16 @@ func toFace(f Face) face.Key {
 		k.Kind = face.Count
 	case Label:
 		k.Kind = face.Flat
+	case Picture:
+		k.Kind = face.Picture
+	}
+	if k.Kind == face.Tile || k.Kind == face.Picture { // a count and a label show no picture
+		switch {
+		case len(f.Frames) > 0:
+			k.Image = pictures.Frames(f.Frames, framesFps(f.Fps))
+		case f.Image != "":
+			k.Image = pictures.Name(f.Image)
+		}
 	}
 	if lanes[f.Lane] {
 		k.Lane = face.Lane(f.Lane)
@@ -181,4 +192,12 @@ func stateOf(in layout.Input) State {
 			Open: p.State == "OPEN", Checks: p.Checks, Review: p.Review, Ready: p.Ready})
 	}
 	return s
+}
+
+// framesFps is the rate frames play at: 10 a second when a face does not say.
+func framesFps(fps int) int {
+	if fps <= 0 {
+		return 10
+	}
+	return fps
 }

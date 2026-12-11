@@ -64,6 +64,7 @@ func Problems(k Key) []string {
 	if k.Face.Mark != NoMark && k.Face.Mark != MarkPage && k.Face.Mark != MarkOut {
 		out = append(out, "mark: "+strconv.Quote(string(k.Face.Mark))+" is not a mark, and draws as none")
 	}
+	out = append(out, pictureProblems(k.Face)...)
 	for _, p := range []struct {
 		what string
 		a    *Action
@@ -73,4 +74,55 @@ func Problems(k Key) []string {
 		}
 	}
 	return out
+}
+
+// pictureProblems says what in a face's picture deckd cannot use: an address of no kind it reads, too many frames,
+// a frame rate out of range, a picture on a key that shows none, or a picture key without one.
+func pictureProblems(f Face) []string {
+	var out []string
+	shows := f.Kind == Tile || f.Kind == Picture
+	switch {
+	case !shows && (f.Image != "" || len(f.Frames) > 0):
+		out = append(out, fmt.Sprintf("image: a %s key shows no picture", kindNames[f.Kind]))
+	case f.Kind == Picture && f.Image == "" && len(f.Frames) == 0:
+		out = append(out, "image: a picture key with no image or frames")
+	}
+	if f.Image != "" && !pictureAddress(f.Image) {
+		out = append(out, "image: "+strconv.Quote(clip(f.Image))+" is not a file, an https address or a data: picture")
+	}
+	if len(f.Frames) > maxFrames {
+		out = append(out, fmt.Sprintf("frames: %d, the most is %d", len(f.Frames), maxFrames))
+	}
+	for i, a := range f.Frames {
+		if !pictureAddress(a) {
+			out = append(out, fmt.Sprintf("frames: frame %d, %s, is not a file, an https address or a data: picture", i+1, strconv.Quote(clip(a))))
+			break
+		}
+	}
+	if f.Fps < 0 || f.Fps > 60 {
+		out = append(out, fmt.Sprintf("fps: %d is not 1 to 60, and plays as %d", f.Fps, min(max(framesFps(f.Fps), 1), 60)))
+	}
+	return out
+}
+
+// maxFrames is the most frames a face may have.
+const maxFrames = 240
+
+// pictureAddress reports whether a is an address deckd reads a picture from.
+func pictureAddress(a string) bool {
+	switch {
+	case strings.HasPrefix(a, "https://"):
+		return config.WebURL(a)
+	case strings.HasPrefix(a, "data:"):
+		return strings.HasPrefix(a, "data:image/") && strings.Contains(a, ";base64,")
+	}
+	return strings.HasPrefix(a, "/") || strings.HasPrefix(a, "~/")
+}
+
+// clip keeps an address short enough to name in a problem.
+func clip(a string) string {
+	if len(a) > 60 {
+		return a[:60] + "..."
+	}
+	return a
 }

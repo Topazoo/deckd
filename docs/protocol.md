@@ -131,10 +131,13 @@ A face:
 
 | Field | What it is |
 | --- | --- |
-| `kind` | `tile` (when left out: an icon, words and a bottom line, a button), `count` (a number set large, with what it counts as the bottom line) or `label` (words on black, no box: information, not a button) |
+| `kind` | `tile` (when left out: an icon or a picture, words and a bottom line, a button), `count` (a number set large, with what it counts as the bottom line), `label` (words on black, no box: information, not a button) or `picture` (a picture across the whole key, and nothing else) |
 | `words` | at most two lines; deckd picks the size and never cuts a word |
 | `state` | the bottom line |
 | `icon` | an icon's name: the files in [`internal/render/icons`](../internal/render/icons), without `.svg` |
+| `image` | a picture: a file (`~` is your home), an https address (fetched once and kept), or a `data:image/...;base64,...` address with the picture in it, best kept small. PNG, JPEG or GIF; an animated GIF plays at its own speed. A tile shows it where its icon would go, a `picture` key across the whole key |
+| `frames` | pictures shown in turn, `fps` a second, looping: an animation made in code. Each is an address as `image` takes; files suit more than a few, as a message is 1 MiB at most. They take `image`'s place; 240 at most, all one size |
+| `fps` | how many of `frames` a second: 1 to 60, 10 when left out |
 | `lane` | the key's colour, which always means a state: `quiet` (the default), `turn`, `decide`, `work`, `stall`, `ok`, `notice`, `warn`; [EXTENDING.md](../EXTENDING.md#2-a-home-key) shows what each looks like and means |
 | `mark` | `page` (a chevron: it opens a page of keys) or `out` (an arrow: it opens something on the Mac) |
 | `dim` | seen, or not for now: drawn at about half brightness |
@@ -151,6 +154,20 @@ An action:
 
 Each may have a `label`: a few words for deckd's log of what it did. A key whose action is any other kind loses that
 action, and the log says so: an extension cannot run deckd's own actions, such as a merge.
+
+### Pictures and animations
+
+deckd plays a key's animation itself, at up to the settings' frame rate (60 a second unless they say otherwise), so
+it is as smooth from Python as from Go; send its frames once and send them again only when they change. A key goes to
+the device only when its frame changes, so a still picture costs nothing.
+
+```json
+{"jsonrpc":"2.0","method":"tiles/set","params":{"tile":"build","keys":[{"face":{"frames":["/Users/you/deck/ring-01.png","/Users/you/deck/ring-02.png","/Users/you/deck/ring-03.png"],"fps":12,"words":"BUILD","state":"RUNNING","lane":"work"},"id":"build"}]}}
+```
+
+A picture deckd cannot read (no such file, not a picture, too big) shows a red cross where a tile's picture would be,
+or CAN'T SHOW IT and why on a picture key, and the log says why. Once 30 seconds have passed, it is tried again the
+next time the key is drawn.
 
 ### page/open and page/close
 

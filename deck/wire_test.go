@@ -3,6 +3,7 @@ package deck
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func TestAKeyAsJSON(t *testing.T) {
 	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.Face != k.Face || *back.Tap != *k.Tap || *back.Hold != *k.Hold || back.HoldFor != k.HoldFor || *back.NoHold != *k.NoHold || back.ID != k.ID {
+	if !reflect.DeepEqual(back.Face, k.Face) || *back.Tap != *k.Tap || *back.Hold != *k.Hold || back.HoldFor != k.HoldFor || *back.NoHold != *k.NoHold || back.ID != k.ID {
 		t.Fatalf("came back as %+v", back)
 	}
 	var tile Key

@@ -105,6 +105,10 @@ func fake(mode string) int {
 				tile("SKY", "MERGE", map[string]any{"kind": "gate"})
 			case "asks":
 				send(map[string]any{"id": 99, "method": "deck/press", "params": map[string]any{}})
+			case "picture":
+				dot := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+				notify("tiles/set", map[string]any{"tile": "now", "keys": []any{map[string]any{
+					"face": map[string]any{"image": dot, "words": "DOT"}, "id": "dot"}}})
 			}
 		case "state":
 			if mode != "basic" {
@@ -515,5 +519,19 @@ func TestKeysBeforeTheManifestAreDropped(t *testing.T) {
 	waitFor(t, "the keys sent after the answer", func() bool { return draw(cfg, layout.View{}, live.Snapshot{})[0].Face.Name == "SKY" })
 	if l.count("a notification before its answer to initialize") != 1 {
 		t.Fatalf("log %q", l.lines)
+	}
+}
+
+// A picture an extension sends reaches the deck by a short name, not the picture itself.
+func TestAnExtensionsPictureReachesTheDeck(t *testing.T) {
+	cfg := settings(t, "fake-picture", "picture")
+	run(t, cfg, &logs{})
+	var k layout.Key
+	waitFor(t, "its picture", func() bool {
+		k = draw(cfg, layout.View{}, live.Snapshot{})[0]
+		return k.Face.Name == "DOT"
+	})
+	if !strings.HasPrefix(k.Face.Image, "data:") || len(k.Face.Image) > 40 {
+		t.Fatalf("its picture's name: %q", k.Face.Image)
 	}
 }

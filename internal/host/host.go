@@ -222,11 +222,8 @@ type ext struct {
 	checked map[vetted]bool // keys already checked for what would not draw: checking one draws it
 }
 
-// vetted is what decides whether a key draws whole: its face and its actions' kinds and links.
-type vetted struct {
-	face      deck.Face
-	tap, hold string
-}
+// vetted is what decides whether a key draws whole: its face and its actions' kinds and links, as JSON.
+type vetted string
 
 func actionKey(a *deck.Action) string {
 	if a == nil {
@@ -830,7 +827,7 @@ func (x *ext) vetLocked(keys []deck.Key) []deck.Key {
 		if x.checked == nil || len(x.checked) >= maxChecked {
 			x.checked = map[vetted]bool{}
 		}
-		if v := (vetted{face: k.Face, tap: actionKey(k.Tap), hold: actionKey(k.Hold)}); !x.checked[v] {
+		if v := vettedOf(k); !x.checked[v] {
 			x.checked[v] = true
 			for _, p := range deck.Problems(k) {
 				x.warnLocked(k.ID+"\x00"+p, "extension %s: key %q: %s", x.name, k.ID, p)
@@ -953,4 +950,12 @@ func (x *ext) probe(ctx context.Context) (Manifest, error) {
 	close(s.c.ready)
 	x.stop(s)
 	return m, err
+}
+
+func vettedOf(k deck.Key) vetted {
+	b, _ := json.Marshal(struct {
+		Face      deck.Face
+		Tap, Hold string
+	}{k.Face, actionKey(k.Tap), actionKey(k.Hold)})
+	return vetted(b)
 }

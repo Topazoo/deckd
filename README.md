@@ -242,6 +242,14 @@ animated GIF plays at its own speed, up to `frameRate`. MORE gets a key for it:
 An https picture is fetched with `curl` the first time it shows and kept in `~/.deckd/gallery`; `"dir"` adds a folder's
 GIF, PNG and JPEG files, in name order.
 
+### Pictures and animations
+
+A key can show a picture where its icon would go, or across the whole key: a file, an https address or a picture sent
+as data, and an animated GIF plays at its own speed. An animation made in code is a list of frames and a rate. deckd
+plays it, so it is as smooth from a script as from Go, and a key goes to the device only when its frame changes.
+
+![Keys with pictures and animations: a sun turning, a build's progress ring filling, a pixel-art sprite and an album cover across a key, each playing at its own pace](docs/media/pictures.gif)
+
 ### Keys, pages, sources and actions in Go
 
 A new key, page or action can come from a program in any language that deckd runs and talks to in JSON on its
