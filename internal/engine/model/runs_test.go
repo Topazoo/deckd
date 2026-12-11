@@ -29,6 +29,7 @@ func TestARunLinkInAReplyIsOffered(t *testing.T) {
 
 func TestRunLinksAreReadOnceInEachForm(t *testing.T) {
 	text := "See https://github.com/acme/widgets/actions/runs/123/job/456, or (https://github.com/acme/widgets/actions/runs/123). " +
+		"Bold: **https://github.com/acme/widgets/actions/runs/123**, linked: [the run](https://github.com/acme/widgets/actions/runs/123). " +
 		"Attempt: https://github.com/acme/widgets/actions/runs/123/attempts/2. Also https://github.com/acme/gadgets.js/actions/runs/9?pr=4#summary"
 	got := runRefs(RunLinksIn(text))
 	want := []string{
@@ -49,6 +50,8 @@ func TestLinksThatAreNotRunsAreNotOffered(t *testing.T) {
 		"https://github.com/acme/widgets/actions/runs/123/usage",
 		"https://github.com/acme/widgets/actions/runs/1234567890123456789",
 		"https://github.com/acme/widgets/actions/workflows/publish.yml",
+		"https://github.com.example.net/acme/widgets/actions/runs/123",
+		"https://user@github.com/acme/widgets/actions/runs/123",
 	} {
 		if got := RunLinksIn(text); len(got) != 0 {
 			t.Errorf("%s offered %q", text, runRefs(got))

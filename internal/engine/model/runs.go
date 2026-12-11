@@ -6,8 +6,10 @@ import (
 	"strings"
 )
 
-// runRx finds what may be a link to a GitHub Actions run in a reply; runOffer reads each with net/url.
-var runRx = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+[\w/.-]*`)
+// linkRx finds each https link in a reply, up to the first character no run's address holds (a query, a fragment,
+// a bracket, markdown's asterisks). It names no host: runOffer reads each link with net/url, which decides whether it
+// is a GitHub Actions run, so a host the pattern half matched can never pass.
+var linkRx = regexp.MustCompile(`https://[\w.-]+(?:/[\w.-]+)*`)
 
 // maxRunLinks is how many runs one reply can offer. A reply that asks you to approve a deployment names one run (note
 // 96: "Approve it here: <link>"), at its end, like the commands it leaves; a CI report can name many more, and each
@@ -20,7 +22,7 @@ const maxRunLinks = 3
 func RunLinksIn(text string) []Offer {
 	var out []Offer
 	seen := map[string]bool{}
-	for _, m := range runRx.FindAllString(text, -1) {
+	for _, m := range linkRx.FindAllString(text, -1) {
 		o, ok := runOffer(urlTail.ReplaceAllString(m, ""))
 		if !ok || seen[o.Cmd] {
 			continue
