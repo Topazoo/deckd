@@ -40,7 +40,7 @@ import (
 	"github.com/topazoo/deckd/internal/bundle"
 	"github.com/topazoo/deckd/internal/calendar"
 	"github.com/topazoo/deckd/internal/config"
-	"github.com/topazoo/deckd/internal/deck"
+	"github.com/topazoo/deckd/internal/device"
 	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
@@ -265,13 +265,13 @@ func previewCmd(args []string) int {
 	cfg := setup(logf)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
-	var rt atomic.Pointer[deck.Runtime]
+	var rt atomic.Pointer[device.Runtime]
 	kick := func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()
 		}
 	}
-	var quiet atomic.Bool // nobody can see the deck: no key shows yet (deck.Config.Quiet)
+	var quiet atomic.Bool // nobody can see the deck: no key shows yet (device.Config.Quiet)
 	quiet.Store(true)
 	hub, err := live.New(live.Config{Log: logf, OnChange: kick, SSOCheck: ssoCheck(cfg), Quiet: quiet.Load})
 	if err != nil {
@@ -280,7 +280,7 @@ func previewCmd(args []string) int {
 	}
 	srv := preview.New(func(i int, down bool) {
 		if r := rt.Load(); r != nil {
-			ev := deck.Event{Event: "keyUp", Context: "k" + strconv.Itoa(i)}
+			ev := device.Event{Event: "keyUp", Context: "k" + strconv.Itoa(i)}
 			if down {
 				ev.Event = "keyDown"
 			}
@@ -309,7 +309,7 @@ func previewCmd(args []string) int {
 	extSources := sources.Start(ctx, kick)
 	pictures := gallery.New(cfg.Gallery.Items, filepath.Join(stateDir(), "gallery"), gallery.Curl, kick, logf)
 	render.SetPictures(pictures.Part)
-	r := deck.New(deck.Config{
+	r := device.New(device.Config{
 		Quiet:    deckSeen(&quiet, logf, hub, desk),
 		Ext:      extOf(scriptRunner.Results, extSources.Values),
 		Apps:     desk.State,
@@ -343,7 +343,7 @@ func previewCmd(args []string) int {
 	})
 	rt.Store(r)
 	for i := 0; i < layout.N; i++ {
-		ev := deck.Event{Event: "willAppear", Context: "k" + strconv.Itoa(i)}
+		ev := device.Event{Event: "willAppear", Context: "k" + strconv.Itoa(i)}
 		ev.Payload.Coordinates = &struct {
 			Column int `json:"column"`
 			Row    int `json:"row"`
@@ -826,10 +826,10 @@ func deviceProfiles(say func(ok bool, what, detail string)) {
 		extract.Stdin = bytes.NewReader(devices)
 		devices, err = extract.Output()
 	}
-	var ds []deck.DeviceProfile
+	var ds []device.DeviceProfile
 	if err == nil {
 		home, _ := os.UserHomeDir()
-		ds, err = deck.DeviceProfiles(devices, filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3"), bundle.PluginUUID)
+		ds, err = device.DeviceProfiles(devices, filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3"), bundle.PluginUUID)
 	}
 	if err != nil {
 		fmt.Printf("     %-16s %s\n", "device profile", "unknown: "+err.Error())
@@ -839,7 +839,7 @@ func deviceProfiles(say func(ok bool, what, detail string)) {
 		say(v.ok, "device profile", v.detail)
 	}
 	home, _ := os.UserHomeDir()
-	defaults, err := deck.DefaultProfiles(filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3"), bundle.PluginUUID)
+	defaults, err := device.DefaultProfiles(filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3"), bundle.PluginUUID)
 	if err != nil {
 		return
 	}
@@ -861,7 +861,7 @@ type verdict struct {
 
 // profileVerdicts is doctor's line for each device. deckd draws on any device whose profile holds its keys, so while
 // one does, a device on another profile is only noted; with none, each says what to pick.
-func profileVerdicts(ds []deck.DeviceProfile) []verdict {
+func profileVerdicts(ds []device.DeviceProfile) []verdict {
 	drawn := ""
 	for _, d := range ds {
 		if d.Keys > 0 && drawn == "" {
@@ -921,7 +921,7 @@ func plugin(args []string) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	// startAgain stops this run so the Stream Deck app starts deckd again (startAgainStatus). A new run gets what this
-	// one cannot: the keys of a deck the app attached again (deck.HandBack), and the settings and time zone, which are
+	// one cannot: the keys of a deck the app attached again (device.HandBack), and the settings and time zone, which are
 	// read at the start. The app's own restart link works only in its developer mode ("Feature only enabled in
 	// developer mode", 2026-12-09). Ending the read drops the socket without a close message, as a stopped process does.
 	var again atomic.Bool
@@ -932,8 +932,8 @@ func plugin(args []string) int {
 		}
 	}
 
-	var rt atomic.Pointer[deck.Runtime]
-	var quiet atomic.Bool // nobody can see the deck: no key shows yet (deck.Config.Quiet)
+	var rt atomic.Pointer[device.Runtime]
+	var quiet atomic.Bool // nobody can see the deck: no key shows yet (device.Config.Quiet)
 	quiet.Store(true)
 	hub, err := live.New(live.Config{Log: logf, SSOCheck: ssoCheck(cfg), Quiet: quiet.Load, OnChange: func() {
 		if r := rt.Load(); r != nil {
@@ -944,7 +944,7 @@ func plugin(args []string) int {
 		logf("hub: %v", err)
 		return 1
 	}
-	conn, err := deck.Dial(ctx, *port, *register, *uuid)
+	conn, err := device.Dial(ctx, *port, *register, *uuid)
 	if err != nil {
 		logf("connect: %v", err)
 		return 1
@@ -1005,7 +1005,7 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	})
-	r := deck.New(deck.Config{
+	r := device.New(device.Config{
 		Quiet:    deckSeen(&quiet, logf, hub, desk),
 		Ext:      extOf(scriptRunner.Results, extSources.Values),
 		Apps:     desk.State,

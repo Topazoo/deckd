@@ -46,7 +46,7 @@ const (
 
 // Action is what a press does.
 //
-// Inside the deck (package deck): view (open a page), back (the page before), home, page (another part of a long
+// Inside the deck (package device): view (open a page), back (the page before), home, page (another part of a long
 // list), flash, say (words on the key for a moment), clipstart (read the clipboard and start the launcher that takes
 // the link).
 // Outside, by package actions, each written to the receipts log first: raise (a Terminal tab by tty), app, url,

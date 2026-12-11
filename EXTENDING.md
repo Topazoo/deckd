@@ -268,7 +268,7 @@ The `browser` setting names the browser the deck reads tabs from and opens links
 
 ## Reaching the network
 
-Only `cmd/deckd`, `internal/deck`, `internal/preview` and `internal/bridge` may import Go's network packages, and
+Only `cmd/deckd`, `internal/device`, `internal/preview` and `internal/bridge` may import Go's network packages, and
 `cmd/deckd/boundary_test.go` fails the build if any other package does, even through what it imports. An extension
 reaches the network through a program you already trust, run with `os/exec` (`gh`, `curl`, `aws`), the way the
 example uses `gh`.
