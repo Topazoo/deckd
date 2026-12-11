@@ -403,7 +403,7 @@ func (h *Hub) runKeys() (keys, waiting []string) {
 			}
 			seen[k] = true
 			keys = append(keys, k)
-			if r, ok := h.runs[k]; ok && len(r.Approvable()) > 0 {
+			if r, ok := h.runs[k]; ok && len(r.Yours()) > 0 {
 				waiting = append(waiting, k)
 			}
 		}

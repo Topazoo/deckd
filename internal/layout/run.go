@@ -167,6 +167,10 @@ func commandPress(in Input, s live.SessionSnap, name string) (tap, hold *Action,
 func commandNoHold(in Input, s live.SessionSnap) *Refusal {
 	if s.Lane == model.LaneDecide && !s.Signing && !in.Mem.setAside(s) {
 		if k, ok := approvalOf(in, s, DisplayName(s)); ok && k.Hold == nil {
+			if k.NoHold != nil && *k.NoHold == onGitHubNoHold {
+				no := onGitHubChatNoHold
+				return &no
+			}
 			return k.NoHold // CAN'T APPROVE, CHAT IS BUSY; nil with "deploy" off: the hold sets the chat aside
 		}
 	}

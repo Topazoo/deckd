@@ -205,3 +205,40 @@ func TestTheChatKeyApprovesItsOneRun(t *testing.T) {
 		t.Fatalf("a chat with two offers approved from its key: %+v", k.Hold)
 	}
 }
+
+// A run you started, where the environment prevents self-review, takes no approval through GitHub's API; as an admin
+// you start it on the run's page. It still lights its chat and is a key on COMMANDS, whose tap opens that page and
+// whose hold says only GitHub takes it: a hold that fired the tap would look like an approval.
+func TestARunYouMayOnlyStartOnGitHubIsAKeyThatOpensIt(t *testing.T) {
+	r := waitingFor("pypi")
+	r.Waiting[0].CanApprove, r.Waiting[0].Bypass = false, true
+	c := withRun(ready(chat("aa01", "release", "decide", "APPROVE", 2*time.Minute)), r)
+	x := gatesOn(t, snapOf(c), "deploy", "run")
+	if k := Layout(x)[6]; k.Face.Name != "1" {
+		t.Fatalf("COMMANDS key: %+v", k.Face)
+	}
+	k := commandsView(x)[2]
+	if k.Face.Name != "APPROVE WIDGETS PYPI" || k.Face.State != "APPROVE ON GITHUB" || k.Face.Mark != face.MarkOut ||
+		k.Face.Lane != face.Decide {
+		t.Fatalf("face %+v", k.Face)
+	}
+	if k.Tap == nil || k.Tap.Kind != "url" || k.Tap.URL != runURL {
+		t.Fatalf("tap %+v: want the run's page", k.Tap)
+	}
+	if k.Hold != nil || k.NoHold == nil || *k.NoHold != (Refusal{Word: "ON GITHUB ONLY", Why: "TAP TO OPEN IT"}) {
+		t.Fatalf("hold %+v no %+v: the deck cannot approve it", k.Hold, k.NoHold)
+	}
+	// The chat's own key: its tap goes to the chat, so its hold points to COMMANDS.
+	ck := Layout(x)[0]
+	if ck.Face.State != "APPROVE PYPI? 2M" {
+		t.Fatalf("chat state %q", ck.Face.State)
+	}
+	if (ck.Hold != nil && ck.Hold.Kind == "approveRun") || ck.NoHold == nil ||
+		*ck.NoHold != (Refusal{Word: "ON GITHUB ONLY", Why: "OPEN IT ON COMMANDS"}) {
+		t.Fatalf("chat key: hold %+v no %+v", ck.Hold, ck.NoHold)
+	}
+	// With "deploy" off there is nothing to try: a long press opens the run, as a tap does.
+	if k := commandsView(gatesOn(t, snapOf(c), "run"))[2]; k.Hold != nil || k.NoHold != nil {
+		t.Fatalf("deploy off: hold %+v no %+v", k.Hold, k.NoHold)
+	}
+}

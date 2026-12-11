@@ -41,6 +41,7 @@ func TestOnlyARunThatWaitsForYouIsOffered(t *testing.T) {
 		{nil, "NOT READ YET"},
 		{&r, ""},
 		{&github.WorkflowRun{Waiting: []github.Waiting{{EnvID: 78, Env: "staging"}}}, "NOT YOUR REVIEW"},
+		{&github.WorkflowRun{Waiting: []github.Waiting{{EnvID: 91, Env: "public registry", Bypass: true}}}, ""}, // yours on GitHub's page
 		{&github.WorkflowRun{Status: "in_progress"}, "NOT WAITING"},
 	}
 	for i, c := range cases {
@@ -71,6 +72,8 @@ func TestAnApprovalIsCheckedAgainstGitHubBeforeItGoes(t *testing.T) {
 	gone.Waiting = gone.Waiting[1:]
 	notYours := waitingRun()
 	notYours.Waiting[0].CanApprove = false
+	adminOnly := waitingRun() // yours to start on GitHub's page; its API takes no approval from you
+	adminOnly.Waiting[0].CanApprove, adminOnly.Waiting[0].Bypass = false, true
 	noHead := g
 	noHead.MatchHead = ""
 	noEnv := g
@@ -86,6 +89,7 @@ func TestAnApprovalIsCheckedAgainstGitHubBeforeItGoes(t *testing.T) {
 		{"no head drawn", noHead, answer(waitingRun(), nil), "RUN CHANGED"},
 		{"approved elsewhere", g, answer(gone, nil), "NOT WAITING"},
 		{"not a reviewer now", g, answer(notYours, nil), "NOT YOUR REVIEW"},
+		{"only GitHub's page takes it", g, answer(adminOnly, nil), "NOT YOUR REVIEW"},
 		{"no environment", noEnv, answer(waitingRun(), nil), "NO RUN"},
 		{"no reader", g, nil, "NO RUN"},
 	} {

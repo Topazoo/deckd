@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -32,14 +34,31 @@ type Waiting struct {
 	EnvID      int64  `json:"envId"`
 	Env        string `json:"env"`
 	CanApprove bool   `json:"canApprove"` // GitHub's current_user_can_approve: you are one of its required reviewers
-	WaitTimer  int    `json:"waitTimer,omitempty"`
+	// Bypass: GitHub does not take your review here (you started the run and the environment prevents self-review,
+	// or you are not one of its reviewers), but you are an admin of the repository and the environment lets admins
+	// go past its rules. The run's page has "Start all waiting jobs" for that; GitHub's API has no call for it, so the
+	// deck shows it and opens the page, and approves nothing itself.
+	Bypass    bool `json:"bypass,omitempty"`
+	WaitTimer int  `json:"waitTimer,omitempty"`
 }
 
-// Approvable are the environments the run waits on that you may approve.
+// Approvable are the environments the run waits on that you may approve through GitHub's API.
 func (r WorkflowRun) Approvable() []Waiting {
 	var out []Waiting
 	for _, w := range r.Waiting {
 		if w.CanApprove {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// Yours are the environments the run waits on for you: those you may approve, and those you may start on GitHub's
+// page as an admin (Bypass).
+func (r WorkflowRun) Yours() []Waiting {
+	var out []Waiting
+	for _, w := range r.Waiting {
+		if w.CanApprove || w.Bypass {
 			out = append(out, w)
 		}
 	}
@@ -100,7 +119,8 @@ func FetchRuns(ctx context.Context, run Runner, keys []string, now time.Time) (m
 }
 
 // FetchRun reads one run with the REST API through gh: GET /repos/{repo}/actions/runs/{id}, then, unless the run is
-// completed, GET .../pending_deployments.
+// completed, GET .../pending_deployments, and for an environment that waits on a review GitHub will not take from you,
+// whether you may start it as an admin (adminBypass).
 func FetchRun(ctx context.Context, run Runner, repo string, id int64, now time.Time) (WorkflowRun, error) {
 	if _, _, ok := SplitRunKey(RunKey(repo, id)); !ok {
 		return WorkflowRun{}, fmt.Errorf("not a run: %q %d", repo, id)
@@ -153,7 +173,81 @@ func FetchRun(ctx context.Context, run Runner, repo string, id int64, now time.T
 				WaitTimer: p.WaitTimer})
 		}
 	}
+	for i, w := range r.Waiting {
+		if !w.CanApprove {
+			r.Waiting[i].Bypass = adminBypass(ctx, run, repo, w.Env, now)
+		}
+	}
 	return r, nil
+}
+
+// adminFor is how long the deck keeps what it read of your admin rights and an environment's rules: they seldom
+// change, and a run that waits is read every 15 seconds.
+const adminFor = 30 * time.Minute
+
+var adminSeen = struct {
+	sync.Mutex
+	m map[string]adminRead
+}{m: map[string]adminRead{}}
+
+type adminRead struct {
+	yes bool
+	at  time.Time
+}
+
+// adminBypass says whether you may start the jobs waiting on environment env of repo yourself: GitHub says you are an
+// admin of repo (GET /repos/{repo}: permissions.admin) and env lets admins go past its rules (GET
+// /repos/{repo}/environments/{env}: can_admins_bypass). A read that fails says no, and is tried again next time.
+func adminBypass(ctx context.Context, run Runner, repo, env string, now time.Time) bool {
+	admin := remembered("repo "+repo, now, func() (bool, error) {
+		out, err := run(ctx, GH, "api", "repos/"+repo)
+		if err != nil {
+			return false, err
+		}
+		var raw struct {
+			Permissions *struct {
+				Admin bool `json:"admin"`
+			} `json:"permissions"`
+		}
+		if err := json.Unmarshal(out, &raw); err != nil || raw.Permissions == nil {
+			return false, fmt.Errorf("repo %s: no permissions in GitHub's answer", repo)
+		}
+		return raw.Permissions.Admin, nil
+	})
+	if !admin {
+		return false
+	}
+	return remembered("env "+repo+" "+env, now, func() (bool, error) {
+		out, err := run(ctx, GH, "api", "repos/"+repo+"/environments/"+url.PathEscape(env))
+		if err != nil {
+			return false, err
+		}
+		var raw struct {
+			CanAdminsBypass *bool `json:"can_admins_bypass"`
+		}
+		if err := json.Unmarshal(out, &raw); err != nil || raw.CanAdminsBypass == nil {
+			return false, fmt.Errorf("environment %s of %s: no can_admins_bypass in GitHub's answer", env, repo)
+		}
+		return *raw.CanAdminsBypass, nil
+	})
+}
+
+// remembered is read's answer, kept for adminFor under key; a read that fails is not kept, and says no.
+func remembered(key string, now time.Time, read func() (bool, error)) bool {
+	adminSeen.Lock()
+	r, ok := adminSeen.m[key]
+	adminSeen.Unlock()
+	if ok && !now.Before(r.at) && now.Sub(r.at) < adminFor {
+		return r.yes
+	}
+	yes, err := read()
+	if err != nil {
+		return false
+	}
+	adminSeen.Lock()
+	adminSeen.m[key] = adminRead{yes: yes, at: now}
+	adminSeen.Unlock()
+	return yes
 }
 
 // Review is one review of a run's deployments: approved or rejected, by whom, for which environments.
