@@ -4,15 +4,15 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/topazoo/deckd/deck"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/host"
+	"github.com/topazoo/deckd/internal/wire"
 )
 
 // deckd doctor's line for an extension says what it adds, and which tiles the grid names that it does not have.
 func TestDoctorsExtensionLine(t *testing.T) {
 	r := host.Report{Name: "counter", Manifest: host.Manifest{Protocol: 1, Version: "1.0.0", Tiles: []string{"count"},
-		Pages: []string{"count"}, Actions: []host.ActionSpec{{Kind: "add", Effect: deck.Go}, {Kind: "reset", Effect: deck.Do}}}}
+		Pages: []string{"count"}, Actions: []host.ActionSpec{{Kind: "add", Effect: wire.Go}, {Kind: "reset", Effect: wire.Do}}}}
 	if got, want := extensionLine(r), "counter: protocol 1, version 1.0.0; tiles count; pages count; actions add (go), reset (do)"; got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}

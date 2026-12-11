@@ -497,8 +497,8 @@ func (c *Config) Check() []string {
 	}
 	for name, x := range c.Extensions {
 		switch {
-		case !extensionName.MatchString(name) || name == "script" || name == "link":
-			out = append(out, fmt.Sprintf("extension %q: a name is lower-case letters, digits and dashes, and not script or link", name))
+		case !extensionName.MatchString(name) || name == "script" || name == "link" || name == "deck":
+			out = append(out, fmt.Sprintf("extension %q: a name is lower-case letters, digits and dashes, and not script, link or deck", name))
 		case len(x.Command) == 0:
 			out = append(out, fmt.Sprintf("extension %q: no command", name))
 		default:

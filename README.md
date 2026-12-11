@@ -256,7 +256,7 @@ A new key, page or action can come from a program in any language that deckd run
 standard input and output ([docs/protocol.md](docs/protocol.md); in Python, [`sdk/python`](sdk/python/README.md)
 makes a key a class, its attributes what it shows and its methods what a press does, with a counter and a focus
 timer drawn in code), or from Go code
-that registers itself with package `deck`, in a module of your own: its `main` imports your packages and calls
+that declares its keys and pages with package `deck`, in a module of your own: its `main` imports your packages and calls
 `app.Main`, which builds a deckd with your keys in it. A key can also be any program that prints JSON, and a browser
 is two AppleScript scripts. [EXTENDING.md](EXTENDING.md) walks
 through `examples/unread`, a tested extension that has every part, and [ARCHITECTURE.md](ARCHITECTURE.md) shows how

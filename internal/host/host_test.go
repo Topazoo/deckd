@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/topazoo/deckd/deck"
 	"github.com/topazoo/deckd/internal/actions"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/layout"
+	"github.com/topazoo/deckd/internal/wire"
 )
 
 // The test binary started with these arguments is a fake extension: a program on the other end of the protocol, as
@@ -443,15 +443,15 @@ func TestWhatAnExtensionSendsIsKeptInBounds(t *testing.T) {
 	x := &ext{name: "fake-bounds", log: func(string, ...any) {}, kick: func() {}, warned: map[string]bool{}}
 	c := newConn()
 	x.accept(c, Manifest{Protocol: 1, Tiles: []string{"now"}, Pages: []string{"list"}})
-	keys := make([]deck.Key, 200)
+	keys := make([]wire.Key, 200)
 	for i := range keys {
-		keys[i] = deck.Key{Face: deck.Face{Words: "K"}, ID: strconv.Itoa(i)}
+		keys[i] = wire.Key{Face: wire.Face{Words: "K"}, ID: strconv.Itoa(i)}
 	}
 	b, _ := json.Marshal(TilesSet{Tile: "now", Keys: keys})
 	if err := x.handle(c, mTilesSet, b); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(x.tileKeys("now", deck.State{}, 3)); got != 3 {
+	if got := len(x.tileKeys("now", wire.State{}, 3)); got != 3 {
 		t.Fatalf("a tile with 3 places shows %d keys", got)
 	}
 	x.open = PageRef{Page: "list", ID: "0"}
@@ -485,14 +485,14 @@ func TestWhatAnExtensionSendsIsKeptInBounds(t *testing.T) {
 // An answer is kept to what a key shows: a word of at most 24 characters, and at most 4 lines of at most 40.
 func TestAnAnswerIsKeptToWhatAKeyShows(t *testing.T) {
 	long := strings.Repeat("A", 25)
-	o := tidy(deck.Outcome{OK: true, Word: long, Lines: []string{"ONE", strings.Repeat("B", 41), "TWO", "THREE", "FOUR", "FIVE"}})
+	o := tidy(wire.Outcome{OK: true, Word: long, Lines: []string{"ONE", strings.Repeat("B", 41), "TWO", "THREE", "FOUR", "FIVE"}})
 	if o.Word != "DONE" || !slices.Equal(o.Lines, []string{"ONE", "TWO", "THREE", "FOUR"}) {
 		t.Fatalf("%+v", o)
 	}
-	if got := tidy(deck.Outcome{Word: long}).Word; got != "FAILED" {
+	if got := tidy(wire.Outcome{Word: long}).Word; got != "FAILED" {
 		t.Fatalf("a long word that did not work: %q", got)
 	}
-	if w := strings.Repeat("É", 24); tidy(deck.Outcome{OK: true, Word: w}).Word != w {
+	if w := strings.Repeat("É", 24); tidy(wire.Outcome{OK: true, Word: w}).Word != w {
 		t.Fatal("24 characters of two bytes each were cut as 48")
 	}
 }
@@ -503,9 +503,9 @@ func TestAnActionWhoseEffectChangedIsRefused(t *testing.T) {
 	l := &logs{}
 	x := &ext{name: "fake-flip", log: l.logf, kick: func() {}, warned: map[string]bool{}}
 	c := newConn()
-	x.accept(c, Manifest{Protocol: 1, Actions: []ActionSpec{{Kind: "flip", Effect: deck.Go}}})
-	x.accept(c, Manifest{Protocol: 1, Actions: []ActionSpec{{Kind: "flip", Effect: deck.Do}}})
-	if o := x.run(context.Background(), "flip", false, deck.Action{}); o.Word != "RESTART DECKD" {
+	x.accept(c, Manifest{Protocol: 1, Actions: []ActionSpec{{Kind: "flip", Effect: wire.Go}}})
+	x.accept(c, Manifest{Protocol: 1, Actions: []ActionSpec{{Kind: "flip", Effect: wire.Do}}})
+	if o := x.run(context.Background(), "flip", false, wire.Action{}); o.Word != "RESTART DECKD" {
 		t.Fatalf("%+v", o)
 	}
 	if l.count("action flip changed its effect since deckd started") != 1 {

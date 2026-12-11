@@ -2,34 +2,16 @@ package deck
 
 import (
 	"context"
-	"errors"
 
-	"github.com/topazoo/deckd/internal/actions"
+	"github.com/topazoo/deckd/internal/wire"
 )
 
-// Press runs a key's action the way deckd runs a press, for your tests: the key's Tap as a short tap, or its Hold as
-// a completed hold when held is true. deckd's rules apply: an action of effect Do is refused on a tap (Word HOLD IT),
-// a kind nobody registered answers UNKNOWN, and a receipt is written first, to the file receipts names (give it one in
-// t.TempDir()). env stands in for the Mac: its Run takes every program the action runs, and DryRun makes it a dry run.
-// deckd's own actions are not run: Open, Copy and GoTo answer OK, and what they would do is in the key (Link, Text,
-// Page). A key with no action for that press answers NOTHING.
-func Press(ctx context.Context, k Key, held bool, env Env, receipts string) Outcome {
-	a := k.Tap
-	if held {
-		a = k.Hold
-	}
-	if a == nil {
-		return Outcome{Word: "NOTHING"}
-	}
-	switch a.Kind {
-	case kindOpen, kindCopy, kindPage:
-		return Outcome{OK: true}
-	}
-	run := env.Run
-	if run == nil {
-		run = func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("no Run in this Env") }
-	}
-	e := &actions.Env{Receipts: actions.NewReceipts(receipts), DryRun: env.DryRun, Run: actions.Runner{Output: run}}
-	o := e.Perform(ctx, *toAction(a), held)
-	return Outcome{OK: o.OK, Word: o.Word, Lines: o.Lines}
+// Press runs what a press on k does, the way deckd runs a press, for your tests: a short tap, or a completed hold
+// when held is true. deckd's rules apply: OnHold is refused on a tap (Word HOLD IT), and a receipt is written first, to
+// the file receipts names (give it one in t.TempDir()). Opens, Link and Copy answer OK without running: what they do
+// is in the key.
+func Press(k Key, held bool, receipts string) Outcome {
+	ws := own("press", []Key{k}, []string{"press"})
+	o := wire.Press(context.Background(), ws[0], held, wire.Env{}, receipts)
+	return Outcome{OK: o.OK, Word: o.Word}
 }

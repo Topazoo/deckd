@@ -1,4 +1,4 @@
-package deck
+package wire
 
 import (
 	"encoding/json"
@@ -12,7 +12,7 @@ import (
 
 // The grid EXTENDING.md shows is the default grid with UNREAD in place of PLANS, and a grid deckd takes.
 func TestTheGridInExtendingIsTheDefaultWithUnread(t *testing.T) {
-	doc, err := os.ReadFile("../EXTENDING.md")
+	doc, err := os.ReadFile("../../EXTENDING.md")
 	if err != nil {
 		t.Fatal(err)
 	}

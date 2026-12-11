@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/topazoo/deckd/deck"
+	"github.com/topazoo/deckd/internal/wire"
 )
 
 // Protocol is the version of the extension protocol this deckd speaks. An extension answers initialize with the
@@ -18,10 +18,10 @@ const (
 	// deckd to the extension
 	mInitialize  = "initialize"  // a request: InitializeParams, answered with a Manifest
 	mInitialized = "initialized" // a notification: deckd has the manifest; the extension's keys show from now
-	mState       = "state"       // a notification: deck.State, when what it subscribed to changes
+	mState       = "state"       // a notification: wire.State, when what it subscribed to changes
 	mPageOpen    = "page/open"   // a notification: PageRef, one of its pages is on show
 	mPageClose   = "page/close"  // a notification: PageRef, that page is no longer on show
-	mActionRun   = "action/run"  // a request: ActionRun, answered with a deck.Outcome
+	mActionRun   = "action/run"  // a request: ActionRun, answered with a wire.Outcome
 	mShutdown    = "shutdown"    // a request with no params: deckd stops; answer, then exit when standard input closes
 	// the extension to deckd
 	mTilesSet = "tiles/set" // a notification: TilesSet, a tile's keys from now on
@@ -56,13 +56,13 @@ type Manifest struct {
 // ActionSpec is a kind of action and how far it reaches.
 type ActionSpec struct {
 	Kind   string      `json:"kind"`
-	Effect deck.Effect `json:"effect"`
+	Effect wire.Effect `json:"effect"`
 }
 
 // TilesSet is a tile's keys, from now until the next.
 type TilesSet struct {
 	Tile string     `json:"tile"`
-	Keys []deck.Key `json:"keys"`
+	Keys []wire.Key `json:"keys"`
 }
 
 // PageSet is a page's title, the line under it and its keys, for one id, from now until the next.
@@ -71,7 +71,7 @@ type PageSet struct {
 	ID    string     `json:"id,omitempty"`
 	Title string     `json:"title"`
 	State string     `json:"state,omitempty"`
-	Keys  []deck.Key `json:"keys"`
+	Keys  []wire.Key `json:"keys"`
 }
 
 // PageRef names one of an extension's pages, for one id.

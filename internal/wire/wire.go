@@ -1,4 +1,4 @@
-package deck
+package wire
 
 import (
 	"encoding/json"

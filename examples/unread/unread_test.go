@@ -11,57 +11,48 @@ import (
 )
 
 // The whole extension, tested through the public package only: the source with gh answered by a stand-in, the key
-// for each reading, the page, every key drawing whole, and the action pressed as deckd presses it.
+// for each reading, the page, every key whole, and MARK ALL READ pressed as deckd presses it.
 func TestTheUnreadExtension(t *testing.T) {
+	ran := ""
+	run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		ran = strings.Join(args, " ")
+		return []byte("3\n"), nil
+	}
+	t.Cleanup(func() { run = deck.RunProgram })
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	got := make(chan any, 1)
-	standIn := func(context.Context, string, ...string) ([]byte, error) { return []byte("3\n"), nil }
-	go Source(standIn, time.Hour)(ctx, func(v any) { got <- v })
+	go Source(time.Hour)(ctx, func(v any) { got <- v })
 	if v := <-got; v != (Unread{Count: 3}) {
 		t.Fatalf("published %v", v)
 	}
 
-	k := Tile(deck.State{Data: map[string]any{"unread": Unread{Count: 3}}}, 1)
-	if len(k) != 1 || k[0].Face.State != "3 UNREAD" || k[0].Face.Lane != deck.Turn || k[0].Tap == nil || k[0].Tap.Page != "unread" {
-		t.Fatalf("key with three unread: %+v", k)
+	k := Tile(deck.Deck{Data: map[string]any{"unread": Unread{Count: 3}}})
+	if k.Subtitle != "3 UNREAD" || k.Status != deck.YourTurn || k.Opens.Page() != "unread" {
+		t.Fatalf("with three unread: %+v", k)
 	}
-	if s := Tile(deck.State{Data: map[string]any{"unread": Unread{}}}, 1)[0].Face.State; s != "ALL READ" {
-		t.Fatalf("key with none unread: %q", s)
+	if s := Tile(deck.Deck{Data: map[string]any{"unread": Unread{}}}).Subtitle; s != "ALL READ" {
+		t.Fatalf("with none unread: %q", s)
 	}
-	if s := Tile(deck.State{}, 1)[0].Face.State; s != "NOT READ YET" {
-		t.Fatalf("key before the first reading: %q", s)
-	}
-
-	title, _, page := Page(deck.State{Page: "unread"})
-	if title != "GITHUB" || len(page) != 2 || page[0].Tap == nil || page[1].Hold == nil || page[1].Hold.Kind != "unread:clear" {
-		t.Fatalf("page %q: %+v", title, page)
+	if s := Tile(deck.Deck{}).Subtitle; s != "NOT READ YET" {
+		t.Fatalf("before the first reading: %q", s)
 	}
 
-	done := page[1]
-	done.Face.Words = "ALL READ" // the word the action leaves on its key
-	for _, key := range append(append(k, page...), done) {
+	for _, key := range []deck.Key{k, {Title: "OPEN ON GITHUB", Icon: "github-logo", Link: "https://github.com/notifications"},
+		{Title: "MARK ALL READ", Icon: "check-circle", OnHold: MarkAllRead}, {Title: "ALL READ", Icon: "check-circle"}} {
 		if p := deck.Problems(key); len(p) > 0 {
-			t.Errorf("%s does not draw: %q", key.Face.Words, p)
+			t.Errorf("%s does not draw whole: %q", key.Title, p)
 		}
 	}
 
-	// The action, pressed the way deckd presses it: only a hold runs it, a dry run runs nothing, and a real hold runs gh.
 	receipts := filepath.Join(t.TempDir(), "receipts.jsonl")
-	ran := ""
-	env := deck.Env{DryRun: true, Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-		ran = strings.Join(args, " ")
-		return nil, nil
-	}}
-	clear := page[1]
-	if o := deck.Press(ctx, deck.Key{Tap: clear.Hold}, false, env, receipts); o.Word != "HOLD IT" || ran != "" {
-		t.Fatalf("a tap ran it: %+v, ran %q", o, ran)
+	mark := deck.Key{Title: "MARK ALL READ", OnHold: MarkAllRead}
+	before := ran
+	if o := deck.Press(mark, false, receipts); o.OK || ran != before {
+		t.Fatalf("a tap on a key that only holds: %+v, ran %q", o, ran)
 	}
-	if o := deck.Press(ctx, clear, true, env, receipts); o.Word != "DRY RUN" || ran != "" {
-		t.Fatalf("a dry run: %+v, ran %q", o, ran)
-	}
-	env.DryRun = false
-	if o := deck.Press(ctx, clear, true, env, receipts); o.Word != "ALL READ" || ran != "api -X PUT notifications" {
-		t.Fatalf("a real run: %+v, ran %q", o, ran)
+	if o := deck.Press(mark, true, receipts); !o.OK || o.Word != "ALL READ" || ran != "api -X PUT notifications" {
+		t.Fatalf("a hold: %+v, ran %q", o, ran)
 	}
 }

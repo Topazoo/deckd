@@ -30,9 +30,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/topazoo/deckd/deck"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/version"
+	"github.com/topazoo/deckd/internal/wire"
 )
 
 // timing is how long deckd waits for things; tests shorten it.
@@ -71,7 +71,7 @@ var (
 	current  = map[string]*ext{}
 	families = map[string]bool{}
 	pagesReg = map[string]bool{}
-	kindsReg = map[string]deck.Effect{}
+	kindsReg = map[string]wire.Effect{}
 )
 
 func lookup(name string) *ext {
@@ -140,7 +140,7 @@ func newHost(cfg *config.Config, log func(string, ...any), kick func(), t timing
 	sort.Strings(names)
 	for _, name := range names {
 		xc := cfg.Extensions[name]
-		if len(xc.Command) == 0 || name == "script" || name == "link" || !partName.MatchString(name) {
+		if len(xc.Command) == 0 || name == "script" || name == "link" || name == "deck" || !partName.MatchString(name) {
 			log("extension %q: not started (deckd doctor says why)", name)
 			continue
 		}
@@ -152,7 +152,7 @@ func newHost(cfg *config.Config, log func(string, ...any), kick func(), t timing
 		families[name] = true
 		regMu.Unlock()
 		if !known {
-			if err := register(func() { deck.RegisterTiles(name, tileFunc(name)) }); err != nil {
+			if err := register(func() { wire.RegisterTiles(name, tileFunc(name)) }); err != nil {
 				log("extension %s: its tiles: %v", name, err)
 			}
 		}
@@ -208,14 +208,14 @@ type ext struct {
 	why     string // why it stopped
 	man     Manifest
 	c       *conn // nil while it is not running
-	tiles   map[string][]deck.Key
+	tiles   map[string][]wire.Key
 	pages   map[PageRef]PageSet
 	order   []PageRef  // the pages in the order they came, to drop the oldest
 	open    PageRef    // the page on show, as page/open said; zero when none
 	drawn   time.Time  // when that page was last drawn
-	view    deck.State // the state as it subscribed to it, from the latest frame
+	view    wire.State // the state as it subscribed to it, from the latest frame
 	viewSet bool
-	sent    *deck.State     // the state last sent; nil before the first
+	sent    *wire.State     // the state last sent; nil before the first
 	stale   map[string]bool // kinds whose effect changed since deckd registered them
 	bad     int
 	warned  map[string]bool
@@ -225,7 +225,7 @@ type ext struct {
 // vetted is what decides whether a key draws whole: its face and its actions' kinds and links, as JSON.
 type vetted string
 
-func actionKey(a *deck.Action) string {
+func actionKey(a *wire.Action) string {
 	if a == nil {
 		return ""
 	}
@@ -467,7 +467,7 @@ func (x *ext) accept(c *conn, m Manifest) {
 		pagesReg[full] = true
 		regMu.Unlock()
 		if !known {
-			if err := register(func() { deck.RegisterPage(full, pageFunc(x.name, p)) }); err != nil {
+			if err := register(func() { wire.RegisterPage(full, pageFunc(x.name, p)) }); err != nil {
 				x.log("extension %s: page %s: %v", x.name, p, err)
 			}
 		}
@@ -483,7 +483,7 @@ func (x *ext) accept(c *conn, m Manifest) {
 		regMu.Unlock()
 		switch {
 		case !known:
-			if err := register(func() { deck.RegisterAction(full, a.Effect, actionFunc(x.name, a.Kind)) }); err != nil {
+			if err := register(func() { wire.RegisterAction(full, a.Effect, actionFunc(x.name, a.Kind)) }); err != nil {
 				x.log("extension %s: action %s: %v", x.name, a.Kind, err)
 			}
 		case was != a.Effect:
@@ -494,7 +494,7 @@ func (x *ext) accept(c *conn, m Manifest) {
 	}
 	x.mu.Lock()
 	x.man, x.c, x.status, x.why = m, c, running, ""
-	x.tiles, x.pages, x.order = map[string][]deck.Key{}, map[PageRef]PageSet{}, nil
+	x.tiles, x.pages, x.order = map[string][]wire.Key{}, map[PageRef]PageSet{}, nil
 	x.open, x.sent, x.stale, x.bad = PageRef{}, nil, stale, 0
 	x.mu.Unlock()
 	x.kick()
@@ -516,7 +516,7 @@ func (x *ext) keepUp(c *conn) {
 			x.mu.Unlock()
 			return
 		}
-		var state *deck.State
+		var state *wire.State
 		if x.viewSet && len(x.man.Subscribe) > 0 && (x.sent == nil || !reflect.DeepEqual(*x.sent, x.view)) {
 			v := x.view
 			state, x.sent = &v, &v
@@ -537,11 +537,11 @@ func (x *ext) keepUp(c *conn) {
 }
 
 // seeLocked keeps the state the extension subscribed to, from a frame.
-func (x *ext) seeLocked(s deck.State) {
+func (x *ext) seeLocked(s wire.State) {
 	if len(x.man.Subscribe) == 0 {
 		return
 	}
-	v := deck.State{Page: s.Page, ID: s.ID}
+	v := wire.State{Page: s.Page, ID: s.ID}
 	if slices.Contains(x.man.Subscribe, "chats") {
 		v.Chats = s.Chats
 	}
@@ -551,8 +551,8 @@ func (x *ext) seeLocked(s deck.State) {
 	x.view, x.viewSet = v, true
 }
 
-func tileFunc(name string) func(tile string, s deck.State, n int) []deck.Key {
-	return func(tile string, s deck.State, n int) []deck.Key {
+func tileFunc(name string) func(tile string, s wire.State, n int) []wire.Key {
+	return func(tile string, s wire.State, n int) []wire.Key {
 		if x := lookup(name); x != nil {
 			return x.tileKeys(tile, s, n)
 		}
@@ -561,35 +561,35 @@ func tileFunc(name string) func(tile string, s deck.State, n int) []deck.Key {
 }
 
 // tileKeys is what one of the extension's tiles shows: its keys, or why there are none.
-func (x *ext) tileKeys(tile string, s deck.State, n int) []deck.Key {
+func (x *ext) tileKeys(tile string, s wire.State, n int) []wire.Key {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.seeLocked(s)
 	switch x.status {
 	case running:
 	case notStarted, starting:
-		return []deck.Key{x.notice(tile, "STARTING", deck.Quiet)}
+		return []wire.Key{x.notice(tile, "STARTING", wire.Quiet)}
 	default:
-		return []deck.Key{x.notice(tile, "STOPPED", deck.Notice)}
+		return []wire.Key{x.notice(tile, "STOPPED", wire.Notice)}
 	}
 	if !slices.Contains(x.man.Tiles, tile) {
-		return []deck.Key{x.notice(tile, "NO TILE", deck.Notice)}
+		return []wire.Key{x.notice(tile, "NO TILE", wire.Notice)}
 	}
 	keys, ok := x.tiles[tile]
 	if !ok {
-		return []deck.Key{x.notice(tile, "LOADING", deck.Quiet)}
+		return []wire.Key{x.notice(tile, "LOADING", wire.Quiet)}
 	}
 	return keys[:min(n, len(keys))]
 }
 
 // notice is a key that says what is going on with the extension, in one of its tile's places.
-func (x *ext) notice(tile, word string, lane deck.Lane) deck.Key {
-	return deck.Key{Face: deck.Face{Kind: deck.Label, Words: strings.ToUpper(x.name), State: word, Lane: lane},
+func (x *ext) notice(tile, word string, lane wire.Lane) wire.Key {
+	return wire.Key{Face: wire.Face{Kind: wire.Label, Words: strings.ToUpper(x.name), State: word, Lane: lane},
 		ID: x.name + ":" + tile + ":" + strings.ToLower(word)}
 }
 
-func pageFunc(name, page string) func(s deck.State) (string, string, []deck.Key) {
-	return func(s deck.State) (string, string, []deck.Key) {
+func pageFunc(name, page string) func(s wire.State) (string, string, []wire.Key) {
+	return func(s wire.State) (string, string, []wire.Key) {
 		if x := lookup(name); x != nil {
 			return x.pageKeys(page, s)
 		}
@@ -598,7 +598,7 @@ func pageFunc(name, page string) func(s deck.State) (string, string, []deck.Key)
 }
 
 // pageKeys is what one of the extension's pages shows; the first time it shows for an id, the extension hears of it.
-func (x *ext) pageKeys(page string, s deck.State) (title, state string, keys []deck.Key) {
+func (x *ext) pageKeys(page string, s wire.State) (title, state string, keys []wire.Key) {
 	ref := PageRef{Page: page, ID: s.ID}
 	x.mu.Lock()
 	x.seeLocked(s)
@@ -631,49 +631,49 @@ func (x *ext) pageKeys(page string, s deck.State) (title, state string, keys []d
 	return ps.Title, ps.State, ps.Keys
 }
 
-func actionFunc(name, kind string) func(ctx context.Context, env deck.Env, a deck.Action) deck.Outcome {
-	return func(ctx context.Context, env deck.Env, a deck.Action) deck.Outcome {
+func actionFunc(name, kind string) func(ctx context.Context, env wire.Env, a wire.Action) wire.Outcome {
+	return func(ctx context.Context, env wire.Env, a wire.Action) wire.Outcome {
 		if x := lookup(name); x != nil {
 			return x.run(ctx, kind, env.DryRun, a)
 		}
-		return deck.Outcome{Word: "STOPPED"}
+		return wire.Outcome{Word: "STOPPED"}
 	}
 }
 
 // run asks the extension to run one of its actions, which deckd's checks have let through.
-func (x *ext) run(ctx context.Context, kind string, dry bool, a deck.Action) deck.Outcome {
+func (x *ext) run(ctx context.Context, kind string, dry bool, a wire.Action) wire.Outcome {
 	x.mu.Lock()
 	c, stale, has := x.c, x.stale[kind], slices.Contains(kindsOf(x.man.Actions), kind)
 	x.mu.Unlock()
 	switch {
 	case c == nil:
-		return deck.Outcome{Word: "STOPPED"}
+		return wire.Outcome{Word: "STOPPED"}
 	case stale:
-		return deck.Outcome{Word: "RESTART DECKD"}
+		return wire.Outcome{Word: "RESTART DECKD"}
 	case !has:
-		return deck.Outcome{Word: "UNKNOWN"}
+		return wire.Outcome{Word: "UNKNOWN"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, x.t.action)
 	defer cancel()
 	res, err := c.call(ctx, mActionRun, ActionRun{Kind: kind, ID: a.ID, Text: a.Text, Label: a.Label, DryRun: dry})
 	if errors.Is(err, context.DeadlineExceeded) {
 		x.log("extension %s: no answer to action %s in %s", x.name, kind, x.t.action)
-		return deck.Outcome{Word: "NO ANSWER"}
+		return wire.Outcome{Word: "NO ANSWER"}
 	}
 	if err != nil {
 		x.log("extension %s: action %s: %v", x.name, kind, err)
-		return deck.Outcome{Word: "FAILED"}
+		return wire.Outcome{Word: "FAILED"}
 	}
-	var o deck.Outcome
+	var o wire.Outcome
 	if err := json.Unmarshal(res, &o); err != nil {
 		x.log("extension %s: action %s answered %v", x.name, kind, err)
-		return deck.Outcome{Word: "FAILED"}
+		return wire.Outcome{Word: "FAILED"}
 	}
 	return tidy(o)
 }
 
 // tidy keeps an outcome to what a key can show: a word of at most 24 characters, and at most 4 lines of at most 40.
-func tidy(o deck.Outcome) deck.Outcome {
+func tidy(o wire.Outcome) wire.Outcome {
 	if utf8.RuneCountInString(o.Word) > 24 {
 		o.Word = map[bool]string{true: "DONE", false: "FAILED"}[o.OK]
 	}
@@ -819,9 +819,9 @@ func (x *ext) handle(c *conn, method string, params json.RawMessage) error {
 // vetLocked makes an extension's keys safe to show: at most maxKeys, and each action one of its own or deckd's open,
 // copy and page, named as deckd registered them. A key that would not draw whole is logged once and shown anyway;
 // each different key is checked once, since checking draws it.
-func (x *ext) vetLocked(keys []deck.Key) []deck.Key {
+func (x *ext) vetLocked(keys []wire.Key) []wire.Key {
 	keys = keys[:min(len(keys), maxKeys)]
-	out := make([]deck.Key, len(keys))
+	out := make([]wire.Key, len(keys))
 	for i, k := range keys {
 		k.Tap = x.vetAction(k.Tap, "tap", k.ID)
 		k.Hold = x.vetAction(k.Hold, "hold", k.ID)
@@ -830,7 +830,7 @@ func (x *ext) vetLocked(keys []deck.Key) []deck.Key {
 		}
 		if v := vettedOf(k); !x.checked[v] {
 			x.checked[v] = true
-			for _, p := range deck.Problems(k) {
+			for _, p := range wire.Problems(k) {
 				x.warnLocked(k.ID+"\x00"+p, "extension %s: key %q: %s", x.name, k.ID, p)
 			}
 		}
@@ -839,7 +839,7 @@ func (x *ext) vetLocked(keys []deck.Key) []deck.Key {
 	return out
 }
 
-func (x *ext) vetAction(a *deck.Action, what, id string) *deck.Action {
+func (x *ext) vetAction(a *wire.Action, what, id string) *wire.Action {
 	if a == nil {
 		return nil
 	}
@@ -953,9 +953,9 @@ func (x *ext) probe(ctx context.Context) (Manifest, error) {
 	return m, err
 }
 
-func vettedOf(k deck.Key) vetted {
+func vettedOf(k wire.Key) vetted {
 	b, _ := json.Marshal(struct {
-		Face      deck.Face
+		Face      wire.Face
 		Tap, Hold string
 	}{k.Face, actionKey(k.Tap), actionKey(k.Hold)})
 	return vetted(b)
