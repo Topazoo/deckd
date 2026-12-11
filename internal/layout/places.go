@@ -202,6 +202,9 @@ func morePage(in Input) [N]Key {
 	if k, ok := meetingsKey(in); ok {
 		items = append(items, k)
 	}
+	if k, ok := granolaKey(in); ok && !onHome(in, "granola") {
+		items = append(items, k)
+	}
 	if k, ok := autoKey(in); ok {
 		items = append(items, k)
 	}

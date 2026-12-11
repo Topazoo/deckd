@@ -14,6 +14,7 @@ and makes the usual next step one press:
 - **Desktop apps**: browser tabs from one browser or several, a page each (Dia, Chrome, Brave, Edge, Vivaldi, Chromium
   and Safari), Slack's unread badge and your channels, and calls in Zoom, and in Google Meet and Microsoft Teams in the
   browser: mute and camera on home, and a page for the call with the hand, leaving, and sharing the screen in Zoom.
+  With Granola, the meeting notes app, the call's key says whether the call is recorded, and a hold starts a recording.
 - **Your own keys**: a script or a small Go file can add a key or a page.
 
 deckd is not tied to Claude: Claude Code is its first and deepest integration, and each integration adds its own
@@ -84,6 +85,11 @@ one) and merges nothing.
 
 In a call in Zoom, or in Google Meet or Microsoft Teams in the browser, MIC and CAMERA are the call's own, and the
 call's page has sharing the screen (in Zoom), the hand, leaving (a hold) and the call's window.
+
+With [Granola](https://www.granola.ai) on the Mac, the call's key also says RECORDING or NOT RECORDING, and the call's
+page has RECORD IN GRANOLA: a one-second hold starts a Granola note that records. The same key is on MORE, and
+`granola` in the grid puts it on home, for a recording outside a call. While Granola records, the key says how long,
+and a tap brings Granola forward.
 
 ### A new deck
 
@@ -174,6 +180,7 @@ deckd runs inside the Stream Deck app, so macOS asks on the app's behalf:
 | Zoom | Accessibility | Zoom has no scripting; its Meeting menu is read and pressed instead |
 | Google Meet, Teams on the web | none from macOS; you load the browser extension | see below |
 | Slack | none | the unread badge comes from the Dock; channels open through `slack://` links |
+| Granola | none | macOS's audio system says which apps take audio input (macOS 14.2 and later); a recording starts with Granola's own `granola://` link |
 
 Meet and Teams run inside a browser tab, where AppleScript cannot see their buttons. The small extension in
 `integrations/browser-extension` reads and presses them and talks to deckd on 127.0.0.1 only, after the two prove they

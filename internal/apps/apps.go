@@ -12,6 +12,7 @@
 //	Zoom in a call        none (its meeting helper, CptHost, runs only during a meeting)
 //	Slack badge           none (lsappinfo reads the Dock badge)
 //	AWS roles             none beyond the AWS CLI's own sign-in
+//	Granola recording     none (CoreAudio lists the apps taking audio input, on macOS 14.2 and later)
 package apps
 
 import (
@@ -27,11 +28,12 @@ import (
 
 // State is everything the apps said at their last reads.
 type State struct {
-	Browser Tabs   `json:"browser"`
-	Call    Call   `json:"call"`
-	Slack   Slack  `json:"slack"`
-	AWS     AWS    `json:"aws"`
-	MacMic  MacMic `json:"macMic"`
+	Browser Tabs    `json:"browser"`
+	Call    Call    `json:"call"`
+	Slack   Slack   `json:"slack"`
+	AWS     AWS     `json:"aws"`
+	MacMic  MacMic  `json:"macMic"`
+	Granola Granola `json:"granola"`
 	// Extension: the deckd calls browser extension is connected from some browser (a CallSource that says so)
 	Extension bool `json:"extension"`
 	// ExtensionRefused: a copy of the extension tried to connect without the pairing key, most often one loaded before
@@ -78,6 +80,9 @@ type Poller struct {
 
 	quiet func() bool // whether nobody can see the deck (see SetQuiet); nil: never
 
+	audio     func() ([]string, bool) // the bundle ids taking audio input, and whether the Mac can say (audioInputs)
+	granolaAt []string                // where Granola may be installed (granolaPlaces)
+
 	logf func(format string, args ...any) // the deck's log (see SetLog); nil: none (under mu)
 }
 
@@ -110,7 +115,8 @@ func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poll
 	p := &Poller{cfg: cfg, run: run, front: front, kick: kick, now: time.Now, next: map[string]time.Time{},
 		want: make(chan string, 8), seenF: map[string]time.Time{}, openedF: map[string]time.Time{}, tabsOf: map[string]browserTabs{},
 		awsCLI: awsCLI, awsRoles: cfg.AWSRoleProfiles,
-		busy: map[string]bool{}, again: map[string]bool{}}
+		busy: map[string]bool{}, again: map[string]bool{},
+		audio: audioInputs, granolaAt: granolaPlaces()}
 	return p
 }
 
@@ -265,6 +271,9 @@ func (p *Poller) reads() []read {
 			return changed, p.awsNext()
 		}},
 		{name: "mic", run: func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readMic(ctx), micEvery }},
+		{name: "granola", run: func(ctx context.Context, now time.Time) (bool, time.Duration) {
+			return p.readGranola(ctx, now), granolaEvery
+		}},
 	}...)
 }
 
