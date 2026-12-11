@@ -9,9 +9,9 @@ import (
 )
 
 // Meetings from the calendar feed (package calendar): a MEETINGS key on MORE and its page with the rest of today's
-// meetings, and a JOIN key on the call row's last key from five minutes before a meeting with a video link until ten
-// minutes after it starts. That is the key that becomes GO TO MEET once the call is on, so the press that joins and
-// the press that goes back to the call are in the same place.
+// meetings, and a JOIN key in the call's place on home (callSpot) from five minutes before a meeting with a video link
+// until ten minutes after it starts. That is the key that becomes the call's once the call is on, so the press that
+// joins and the press that goes back to the call are in the same place.
 
 const (
 	joinBefore = 5 * time.Minute
@@ -55,7 +55,7 @@ func startWords(e calendar.Event, now time.Time) string {
 	}
 }
 
-// joinKey is the call row's JOIN key; ok is false when no meeting with a link is about to start.
+// joinKey is the JOIN key in the call's place on home; ok is false when no meeting with a link is about to start.
 func joinKey(in Input) (Key, bool) {
 	if callOn(in) {
 		return Key{}, false
@@ -73,7 +73,7 @@ func joinKey(in Input) (Key, bool) {
 		default: // a minute or more to go: startWords says IN 3M (its own STARTS NOW is the case above)
 			state = "STARTS " + startWords(e, in.Now)
 		}
-		if macMuted(in) && !onHome(in, "mic") { // it covers MORE, where a muted Mac mic shows; MIC on home shows it itself
+		if macMuted(in) && !onHome(in, "mic") { // without MIC on home only MORE shows a muted Mac mic, a press away
 			state = "MAC MIC MUTED"
 		}
 		return Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "JOIN " + meetingWords(e), State: state, Lane: face.Turn, Mark: face.MarkOut},

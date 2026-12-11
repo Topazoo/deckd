@@ -433,10 +433,10 @@ func callOn(in Input) bool {
 // does not report it: most meetings end within the hour, and a tab left open after its call gives the row back.
 const meetTabFor = time.Hour
 
-// meetTabKey is the call row's last key while a Meet meeting is open in the browser and the deckd calls extension
-// does not report it, so the deck can neither read nor work its controls. Its face says why there is no mute key and
-// its tap brings the tab forward, to mute there. Without it, 3 of 4 calls in a week showed nothing at all
-// (audit 2026-12-08). Its "call:" ident keeps the deck awake through quiet listening, as a call's keys do.
+// meetTabKey is the key in the call's place on home while a Meet meeting is open in the browser and the deckd calls
+// extension does not report it, so the deck can neither read nor work its controls. Its face says why there is no
+// mute key and its tap brings the tab forward, to mute there. Without it, 3 of 4 calls in a week showed nothing at
+// all (audit 2026-12-08). Its "call:" ident keeps the deck awake through quiet listening, as a call's keys do.
 func meetTabKey(in Input) (Key, bool) {
 	if in.Apps.Call.App != "" {
 		return Key{}, false
@@ -626,8 +626,8 @@ func shareKey(in Input) Key {
 	return blank()
 }
 
-// callPageKey is the call on home, in the call row's last place while home has MIC: how long it has run, or that the
-// screen is shared, and a press opens the call's page.
+// callPageKey is the call on home, in the call's place (callSpot) while home has MIC: how long it has run, or that
+// the screen is shared, and a press opens the call's page.
 func callPageKey(in Input) Key {
 	return Key{Face: face.Key{Kind: face.Tile, Icon: "users", Name: callApp(in.Apps.Call) + " CALL", State: callPageState(in), Lane: face.Work, Mark: face.MarkPage},
 		Tap: &Action{Kind: "view", View: "call", Label: "the call"}, Ident: "call:page"}
@@ -654,8 +654,7 @@ func callPageState(in Input) string {
 }
 
 // callPage is the call's controls: mic, camera and sharing the screen first, then recording in Granola (with Granola
-// on the Mac), the hand, leaving (a hold) and the call itself. MORE keeps its corner, as on home, where the call has
-// taken its place.
+// on the Mac), the hand, leaving (a hold) and the call itself. MORE keeps its corner, as on home.
 func callPage(in Input) [N]Key {
 	more := moreKey(in)
 	if !callOn(in) {

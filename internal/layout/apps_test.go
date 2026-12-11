@@ -284,11 +284,13 @@ var gridWithoutMic = [][]string{
 	{"slack", "browser", "docs", "sites", "more"},
 }
 
-// In a grid without MIC, the bottom row is the call: mic and camera as they are, the hand, leaving on a hold, and the
-// call itself, so muting stays one press away.
+// In a grid without MIC, the call row is the call: mic and camera as they are, the hand, leaving on a hold, and the
+// call itself, so muting stays one press away. MORE keeps its place in the row (the call's page takes the hand and
+// the call's places), and MORE lists the keys the call covers first.
 func TestACallTakesTheBottomRowWithoutMicOnHome(t *testing.T) {
 	x := inp(t, snapOf(), NewMemory())
-	x.Cfg = testCfg(t, config.Config{Grid: gridWithoutMic})
+	noMore := [][]string{gridWithoutMic[0], {"aws", "commands", "plans", "prs", "more"}, {"slack", "browser", "docs", "sites", "usage"}}
+	x.Cfg = testCfg(t, config.Config{Grid: noMore})
 	x.Apps.Call = apps.Call{App: "zoom", Mic: "on", Cam: "off", Hand: "down", Leave: true, Since: t0.Add(-5 * time.Minute)}
 	k := Layout(x)
 	mic, cam, hand, leave, front := k[10], k[11], k[12], k[13], k[14]
@@ -304,13 +306,33 @@ func TestACallTakesTheBottomRowWithoutMicOnHome(t *testing.T) {
 	if front.Face.Name != "GO TO ZOOM" || front.Tap.Kind != "callfront" || !strings.HasPrefix(front.Face.State, "IN CALL") {
 		t.Fatalf("the call: %+v", front.Face)
 	}
+
+	x.Cfg = testCfg(t, config.Config{Grid: gridWithoutMic}) // MORE at the row's end
+	k = Layout(x)
+	if k[10].Ident != "call:mic" || k[11].Face.Name != "CAMERA OFF" || k[12].Hold == nil || k[12].Hold.Kind != "leave" {
+		t.Fatalf("mic, camera and leave: %s / %+v / %+v", k[10].Ident, k[11].Face, k[12].Hold)
+	}
+	if k[13].Ident != "call:page" || k[13].Tap == nil || k[13].Tap.View != "call" || k[14].Ident != "more" {
+		t.Fatalf("the call's page, and MORE in its place: %s %+v / %s", k[13].Ident, k[13].Tap, k[14].Ident)
+	}
+	x.View = View{Name: "call"}
+	if keyWith(Layout(x), "call:hand") == nil || keyWith(Layout(x), "call:front") == nil {
+		t.Fatalf("the hand and GO TO ZOOM are on the call's page")
+	}
+	x.View = View{Name: "more"}
+	// DOCS and SITES draw nothing here (no docs or sites seen yet), so MORE has nothing of theirs to list.
+	if p := Layout(x); p[2].Ident != "slack" || p[3].Ident != "browser" || !strings.HasPrefix(p[4].Ident, "more:awake") {
+		t.Fatalf("MORE lists what the call covers first: %s %s %s", p[2].Ident, p[3].Ident, p[4].Ident)
+	}
+	x.View = View{}
+
 	x.Apps.Call = apps.Call{App: "meet", URL: "https://meet.google.com/abc-defg-hij"} // a Meet tab in its waiting room
 	if k := Layout(x)[10]; k.Tap != nil && k.Tap.Kind == "call" {
 		t.Fatalf("not in the call yet: the row stays: %+v", k.Face)
 	}
 	x.Apps.Call = apps.Call{App: "zoom", Err: "ACCESSIBILITY"}
-	if k := Layout(x); k[10].Tap == nil || k[10].Tap.Kind != "settings" || k[10].Tap.Text != "accessibility" || k[14].Tap.Kind != "callfront" {
-		t.Fatalf("unreadable: what to turn on, and the call: %+v / %+v", k[10].Face, k[14].Face)
+	if k := Layout(x); k[10].Tap == nil || k[10].Tap.Kind != "settings" || k[10].Tap.Text != "accessibility" || k[13].Ident != "call:page" || k[14].Ident != "more" {
+		t.Fatalf("unreadable: what to turn on, the call, and MORE: %+v / %+v / %s", k[10].Face, k[13].Face, k[14].Ident)
 	}
 	x.Cfg = testCfg(t, config.Config{Grid: gridWithoutMic, CallRow: -1})
 	x.Apps.Call = apps.Call{App: "zoom", Mic: "on", Cam: "on", Leave: true}

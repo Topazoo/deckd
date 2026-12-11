@@ -108,9 +108,10 @@ type Config struct {
 	AWS AWS `json:"aws,omitempty"`
 	// Slack is the SLACK page: the workspace and the channels it opens.
 	Slack Slack `json:"slack,omitempty"`
-	// CallRow is the home row (1 to 3) a Zoom, Meet or Teams call takes while it is on: with MIC on home, the row's
-	// last key, which opens the call's page; without, the whole row (mic, camera, hand, leave, and the call itself).
-	// 0: the bottom row; -1: never (with MIC on home, MORE then lists the call's page).
+	// CallRow is the home row (1 to 3) a Zoom, Meet or Teams call takes while it is on: with MIC on home, one key,
+	// which opens the call's page (the row's last blank key, else its last key other than MORE, MIC and CAMERA);
+	// without, the row's keys other than MORE (mic, camera, hand, leave, and the call itself). What the call covers is
+	// first on MORE meanwhile. 0: the bottom row; -1: never (with MIC on home, MORE then lists the call's page).
 	CallRow int `json:"callRow,omitempty"`
 	// AutoApprove approves a colleague's pull requests that a review bot approved, while you have it on. Off unless
 	// set, and even then off until a hold on the deck turns it on.
