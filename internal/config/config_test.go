@@ -103,18 +103,19 @@ func TestParseReadsSettingsAsLoadDoes(t *testing.T) {
 	}
 }
 
-// frameRate: 30 frames a second unless set; 10 to 60 kept; anything else said and 30 used.
+// frameRate: 60 frames a second unless set; 10 to 60 kept; anything else said and 60 used.
 func TestFrameRate(t *testing.T) {
 	for _, c := range []struct {
 		settings string
 		want     int
 		problem  bool
 	}{
-		{`{}`, 30, false},
+		{`{}`, 60, false},
 		{`{"frameRate": 10}`, 10, false},
+		{`{"frameRate": 30}`, 30, false},
 		{`{"frameRate": 60}`, 60, false},
-		{`{"frameRate": 5}`, 30, true},
-		{`{"frameRate": 120}`, 30, true},
+		{`{"frameRate": 5}`, 60, true},
+		{`{"frameRate": 120}`, 60, true},
 	} {
 		cfg, err := Parse([]byte(c.settings))
 		if err != nil {

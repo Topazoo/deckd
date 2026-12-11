@@ -860,7 +860,9 @@ func TestARunningActionsCircleTurns(t *testing.T) {
 	before := f.Phase
 	g.animate(100 * time.Millisecond)
 	after := g.face(6).Phase
-	if d := math.Mod(after-before+1, 1); math.Abs(d-0.1) > 1e-9 {
+	// A frame's step is a whole number of nanoseconds (16666666 at 60 a second), so six of them fall short of 100 ms
+	// by a few nanoseconds: a millionth of a turn is close enough.
+	if d := math.Mod(after-before+1, 1); math.Abs(d-0.1) > 1e-6 {
 		t.Fatalf("phase %v then %v: want a tenth of a turn in 100 ms", before, after)
 	}
 	g.expect("gate hold=true")
