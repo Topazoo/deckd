@@ -73,6 +73,7 @@ commit the key showed), and the result is read back from GitHub before the key s
 | --- | --- |
 | `app` | the program: the plugin, and the `doctor`, `frame`, `preview`, `bundle`, `install`, `replay`, `statusline` and `snap` commands; `app.Main` runs it |
 | `cmd/deckd` | `main`, which calls `app.Main`: a module of your own builds a deckd with its extensions the same way |
+| `deck` | the public package for extensions: what a key shows (`Face`), what a tap and a hold do (`Action`), what a key may read (`State`), and `RegisterTile`, `RegisterPage`, `RegisterSource` and `RegisterAction`; it maps onto `face`, `layout`, `sources` and `actions`, so they can change without breaking an extension (v0) |
 | `internal/engine/live` | the hub: watches Claude Code's sessions and the other event sources, keeps the snapshot |
 | `internal/engine/model` | one session's state, built line by line from its transcript |
 | `internal/engine/ask` | what a session needs from you, as a verb and a short object |
