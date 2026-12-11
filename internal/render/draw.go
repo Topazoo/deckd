@@ -877,7 +877,7 @@ func Draw(k face.Key) (pngData []byte, overflow []face.Overflow) {
 		d.overflow("font", err.Error(), 0, 0)
 	}
 	switch {
-	case k.Kind < face.Blank || k.Kind > face.Flat:
+	case k.Kind < face.Blank || k.Kind > face.Picture:
 		d.overflow("kind", strconv.Itoa(int(k.Kind)), 0, 0)
 	case k.Away:
 		d.away(k)
@@ -905,6 +905,8 @@ func Draw(k face.Key) (pngData []byte, overflow []face.Overflow) {
 		d.meter(k)
 	case k.Kind == face.Flat:
 		d.flat(k)
+	case k.Kind == face.Picture:
+		d.picture(k)
 	}
 	if k.Tick > 0 && !k.Away {
 		d.tick(k.Tick)

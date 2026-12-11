@@ -47,6 +47,7 @@ import (
 	"github.com/topazoo/deckd/internal/engine/model"
 	_ "github.com/topazoo/deckd/internal/extensions" // files there register themselves (EXTENDING.md)
 	"github.com/topazoo/deckd/internal/face"
+	"github.com/topazoo/deckd/internal/gallery"
 	"github.com/topazoo/deckd/internal/intake/safe"
 	"github.com/topazoo/deckd/internal/layout"
 	"github.com/topazoo/deckd/internal/pairing"
@@ -306,6 +307,8 @@ func previewCmd(args []string) int {
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	scriptRunner := scripts.New(cfg, kick)
 	extSources := sources.Start(ctx, kick)
+	pictures := gallery.New(cfg.Gallery.Items, filepath.Join(stateDir(), "gallery"), gallery.Curl, kick, logf)
+	render.SetPictures(pictures.Part)
 	r := deck.New(deck.Config{
 		Quiet:    deckSeen(&quiet, logf, hub, desk),
 		Ext:      extOf(scriptRunner.Results, extSources.Values),
@@ -714,6 +717,16 @@ func doctor() int {
 		say(false, "gates", "apply is off until \"tools\" names atlantis")
 	}
 	fmt.Printf("     %-16s %s\n", "frames", fmt.Sprintf("%d a second for moving keys (settings \"frameRate\", 10 to 60; \"frameTest\" puts FRAME RATE on MORE)", cfg.Frames()))
+	if cfg.GalleryOn() {
+		web := 0
+		for _, it := range cfg.Gallery.Items {
+			if strings.HasPrefix(it.Image, "https://") {
+				web++
+			}
+		}
+		fmt.Printf("     %-16s %s\n", "gallery", fmt.Sprintf("%s: %d pictures (%d fetched with curl the first time each shows, kept in %s)",
+			cfg.GalleryName(), len(cfg.Gallery.Items), web, filepath.Join(stateDir(), "gallery")))
+	}
 	var on, off []string
 	for _, t := range config.KnownTools {
 		if cfg.ToolOn(t) {
@@ -976,6 +989,12 @@ func plugin(args []string) int {
 	var overflows atomic.Int64
 	// What the deck last sent to each key, as one picture: how to see the deck without standing at it.
 	mirror := preview.NewMirror(filepath.Join(stateDir(), "deck.png"), layout.N, layout.Cols)
+	pictures := gallery.New(cfg.Gallery.Items, filepath.Join(stateDir(), "gallery"), gallery.Curl, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	}, logf)
+	render.SetPictures(pictures.Part)
 	scriptRunner := scripts.New(cfg, func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()
