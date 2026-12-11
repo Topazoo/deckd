@@ -1,4 +1,5 @@
-// Package deck is how a Go package adds to deckd: keys on the home screen (tiles), pages, sources of data and actions.
+// Package deck is how a Go package adds to deckd: keys on the home screen (tiles), pages, sources of data, actions and
+// browsers.
 // Register them from your package's init function, then build a deckd with your package in it: a main of your own
 // that imports your package and calls app.Main. EXTENDING.md walks through one.
 //
@@ -72,8 +73,8 @@ type Key struct {
 	Hold *Action
 	// HoldFor is how long a hold takes; 0 is one second.
 	HoldFor time.Duration
-	// NoHold, on a key where a hold is what you would try but it cannot go now, is why: the key shows it while held,
-	// and the tap does not fire.
+	// NoHold, on a key with no Hold where a hold is what you would try, is why a hold does nothing now: a press held
+	// past a tap shows it and does nothing, where it would otherwise fire the tap. A short tap still fires.
 	NoHold *Refusal
 	// ID names what the key is about, unique on its page. When the key in a place gets another ID, the deck counts it as
 	// new, and it ignores presses for a moment, so a press meant for the old key never acts on the new one.
@@ -147,7 +148,8 @@ type Env struct {
 }
 
 // State is what a key may read: the time, the page on show, the chats, the pull requests and what sources published.
-// It is a copy: change it as you like.
+// Its lists and map are new for each call. The values in Data are what the sources published, shared with every key:
+// read them, and leave them as they are.
 type State struct {
 	Now          time.Time
 	Page         string // the page on show: "home", or a page's name

@@ -1,45 +1,67 @@
 # Extending deckd
 
-A new key, page, data source or action is one Go file that registers itself. The deck's safety rules (a tap never
-changes anything, receipts before actions, panics contained) live in the core, so an extension gets them without
-writing them and cannot switch them off.
+A new key, page, data source or action is Go code that registers itself with package `deck`, the public package for
+extensions. The deck's rules (a tap never changes anything, a change only from a completed hold, a receipt before it
+runs, a crash contained to its own key) live in deckd itself, so an extension gets them without writing them and
+cannot switch them off.
 
-There are also two ways to add things without Go packages of your own: a **script key** (any program that prints
-JSON) and a **browser** (two AppleScript scripts).
+There are also two ways to add things without Go: a **script key** (any program that prints JSON) and a **browser**
+(two AppleScript scripts). Both are below.
 
-## Where your file goes
+Package `deck` is at v0: its names may still change while deckd's own keys move onto it.
 
-Put it in `internal/extensions`, in a file whose name does not end in `_test.go`, and register from its `init`
-function. Package `app` (the program `cmd/deckd` runs) links that package in, so the file is part of the next build;
-nothing else needs editing.
-deckd's packages are internal to its Go module, so extensions live in your clone of this repository.
+## Your own deckd
 
-Your test needs no registration call: Go runs the package's `init` functions before any test starts. (The example
-below is the exception. It lives in a test file so it never reaches anyone's deck, so it registers from a
-`register()` helper instead.)
+Go builds one program from your code and deckd's, so an extension lives in a module of your own with a short `main`:
 
-Every name you register (source, tile, page, action) must be unique. A name used twice stops deckd as it starts,
-with a message naming it. `deckd doctor` lists the tiles and actions already taken; in a test, `layout.Tiles()` and
-`actions.Kinds()` do.
+```go
+// cmd/mydeck/main.go
+package main
+
+import (
+	"github.com/topazoo/deckd/app"
+
+	_ "example.com/you/deck-extras/unread" // each package registers what it adds from its init function
+)
+
+func main() { app.Main() }
+```
+
+Its `go.mod` requires a deckd that has package `deck` (`go get github.com/topazoo/deckd@main` gets the newest).
+Build it, then put it on the Stream Deck in place of deckd:
+
+```sh
+go build -o bin/mydeck ./cmd/mydeck
+bin/mydeck install -yes     # builds the Stream Deck plugin around bin/mydeck and copies it into the app
+```
+
+Then quit and reopen the Stream Deck app. (A `dist` folder where you run `install`, from `mydeck bundle`, is copied
+instead.) `examples/unread` in this repository is such a module, built and tested in
+CI against this checkout (its `go.mod` points at it with a `replace`, which your module leaves out).
+
+An extension can also live inside this repository: a file in `internal/extensions` that registers from its `init`
+function. Package `app` links that package in, so nothing else needs editing.
+
+Every name you register (tile, page, source, action) must be unique. A name used twice stops deckd as it starts, with
+a message naming it. `deckd doctor` lists the tiles and actions already taken.
 
 ## One example with every part
 
-`internal/extensions/example_test.go` is a whole extension, compiled and run by `go test`: an UNREAD key for GitHub
-notifications.
+`examples/unread/unread.go` is a whole extension: an UNREAD key for GitHub notifications.
 
 1. A **data source** asks `gh` how many notifications are unread.
 2. A **home key** shows the count.
 3. A tap on it opens a **page** with OPEN ON GITHUB and MARK ALL READ.
 4. MARK ALL READ is an **action** that runs only from a one-second hold.
 
-In a real extension the registrations go in `init`:
+It registers the four from its `init` function:
 
 ```go
 func init() {
-	sources.Register("unread", unreadSource(github.Run, 2*time.Minute))
-	layout.RegisterTile("unread", layout.TileFunc(unreadTile))
-	layout.RegisterPage("unread", unreadPage)
-	actions.Register("unreadClear", actions.Handler{Effect: actions.Do, Run: unreadClear})
+	deck.RegisterSource("unread", Source(deck.RunProgram, 2*time.Minute))
+	deck.RegisterTile("unread", Tile)
+	deck.RegisterPage("unread", Page)
+	deck.RegisterAction("unread:clear", deck.Do, Clear)
 }
 ```
 
@@ -49,21 +71,21 @@ Then put `"unread"` in the `grid` of your settings (`~/.config/deckd/config.json
 ### 1. A data source
 
 A source runs on its own goroutine from the moment the deck starts, whether or not any key shows it, and calls
-`publish` with each new value. Tiles and pages read the latest value from `in.Ext`, under the name the source was
-registered with: `sources.Register("unread", ...)` is read as `in.Ext["unread"]`. Publish plain values (a struct, not
-a pointer you keep changing): tiles read them from other goroutines.
+`publish` with each new value. Keys read the latest value from `State.Data`, under the name the source was registered
+with: `deck.RegisterSource("unread", ...)` is read as `s.Data["unread"]`. Publish plain values (a struct, not a
+pointer you keep changing): keys read them from other goroutines.
 
 ```go
-type unread struct {
+type Unread struct {
 	Count int
 }
 
-func unreadSource(run sources.Runner, every time.Duration) sources.Source {
+func Source(run func(ctx context.Context, name string, args ...string) ([]byte, error), every time.Duration) func(ctx context.Context, publish func(any)) {
 	return func(ctx context.Context, publish func(any)) {
 		for {
-			out, err := run(ctx, github.GH, "api", "notifications", "--jq", "length")
+			out, err := run(ctx, gh, "api", "notifications", "--jq", "length")
 			if n, perr := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && perr == nil {
-				publish(unread{Count: n})
+				publish(Unread{Count: n})
 			}
 			select {
 			case <-ctx.Done():
@@ -75,43 +97,43 @@ func unreadSource(run sources.Runner, every time.Duration) sources.Source {
 }
 ```
 
-A source only reads. To run a program it takes a `sources.Runner`, so a test can answer for the program. For real
-use, pass `sources.Run`, which runs the program without a shell and returns what it printed (standard error goes
-into the error), or `github.Run` for `gh`, which also turns off gh's prompts. Name programs by their full path, such
-as `/usr/bin/pmset`: the Stream Deck app starts the deck with a short PATH, not your shell's. `command -v pmset` in
-Terminal prints the full path.
+A source only reads. It runs programs with `deck.RunProgram` (without a shell; what the program printed on standard
+error goes into the error), passed in so a test can answer for the program. Name programs by their full path: the
+Stream Deck app starts deckd with a short PATH, not your shell's. `deck.Program("gh")` finds one in
+`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` or `/bin`.
 
 ### 2. A home key
 
 A tile returns the keys for its places in the grid (`n` of them; a name repeated in the grid gets more places).
 
 ```go
-func unreadTile(in layout.Input, n int) []layout.Key {
-	k := layout.Key{Face: face.Key{Kind: face.Tile, Icon: "github-logo", Name: "GITHUB", State: "NOT READ YET", Lane: face.Quiet, Mark: face.MarkPage},
-		Tap: &layout.Action{Kind: "view", View: "unread", Label: "github notifications"}, Ident: "unread"}
-	if u, ok := in.Ext["unread"].(unread); ok {
+func Tile(s deck.State, n int) []deck.Key {
+	k := deck.Key{Face: deck.Face{Icon: "github-logo", Words: "GITHUB", State: "NOT READ YET", Mark: deck.MarkPage},
+		Tap: deck.GoTo("unread", ""), ID: "unread"}
+	if u, ok := s.Data["unread"].(Unread); ok {
 		k.Face.State = "ALL READ"
 		if u.Count > 0 {
-			k.Face.State, k.Face.Lane = strconv.Itoa(u.Count)+" UNREAD", face.Turn
+			k.Face.State, k.Face.Lane = strconv.Itoa(u.Count)+" UNREAD", deck.Turn
 		}
 	}
-	return []layout.Key{k}
+	return []deck.Key{k}
 }
 ```
 
-What a key shows (`face.Key`):
+What a key shows (`deck.Face`):
 
 | Field | What it is |
 | --- | --- |
-| `Name` | the key's words, at most two lines; the renderer picks the size and never cuts a word, so shorten text you do not control (a volume or branch name) |
+| `Kind` | `Tile` (an icon, words and a bottom line: a button), `Count` (a number set large, with what it counts as the bottom line) or `Label` (words on black with no box: information, not a button) |
+| `Words` | the key's words, at most two lines; deckd picks the size and never cuts a word, so shorten text you do not control (a volume or branch name) |
 | `State` | the bottom line |
-| `Icon` | a file in `internal/render/icons`, without `.svg`; there are about 60, so check `ls internal/render/icons` before you plan a key around one |
+| `Icon` | an icon's name; `deck.Icons()` lists the 58 there are, so check before you plan a key around one |
 | `Lane` | the key's colour, which always means a state (below) |
 | `Mark` | `MarkPage` (a chevron: opens a page of keys) or `MarkOut` (an arrow: opens something on the Mac) |
-| `Anim` | a motion the deck draws frame by frame: `face.AnimSpin` turns the key's icon once a second; empty for a still key |
-| `Fps` | how many frames a second the key moves at; 0 is the settings' `frameRate`. The deck sets `Phase` itself |
+| `Dim` | seen, or not for now: drawn at about half brightness |
+| `Spin` | the icon turns once a second, at the settings' `frameRate`: something is running |
 
-The lanes, from `internal/face`:
+The lanes:
 
 | Lane | Looks | Means |
 | --- | --- | --- |
@@ -120,108 +142,102 @@ The lanes, from `internal/face`:
 | `Work` | blue words | busy |
 | `Stall` | red fill | stuck or failed, and a press fixes it |
 | `OK` | green words | done, or passed |
-| `Quiet` | grey | nothing to do |
+| `Quiet` | grey (also an empty lane) | nothing to do |
 | `Warn` | amber words, no fill | nothing to press, but close to a limit (a low battery) |
 | `Notice` | red words, no fill | nothing to press, but worth knowing |
 
-The icons are Phosphor Icons, bold weight. To add one, copy its `-bold.svg` file from `@phosphor-icons/core` into
-`internal/render/icons` without the `-bold` suffix. A name that is not there draws nothing, and `render.Draw` reports
-it (see Testing).
+The icons are Phosphor Icons, bold weight, in `internal/render/icons`. To add one, copy its `-bold.svg` file from
+`@phosphor-icons/core` there without the `-bold` suffix, in a pull request to deckd. A name that is not there draws
+nothing, and `deck.Problems` reports it (see Testing).
 
-`Ident` says what the key is about. When a key's `Ident` changes, the deck ignores taps on it for 400 ms and holds
-for 1.5 s, so a press meant for the key before it never lands on the new one.
+A key's `ID` says what it is about. When the key in a place gets another ID, deckd ignores taps on it for 400 ms and
+holds for 1.5 s, so a press meant for the key before it never lands on the new one.
+
+A key reads `deck.State`: the time, the page on show (`Page`, `ID`), the chats (name, state, lane, since, folder,
+repository), the pull requests (repository, number, title, link, open, checks, review, ready) and what each source
+published (`Data`). Its lists and map are new for each call; the values in `Data` are shared with every key, so
+read them and leave them as they are.
 
 ### 3. A page
 
-A page returns its title, a line under the title, and its keys. It gets the same `Input` as a tile, `in.Ext`
-included. The deck puts BACK and the title first and adds NEXT when the keys do not fit on one page. Open it from a
-key with `Tap: &layout.Action{Kind: "view", View: "unread"}`.
+A page returns its title, a line under the title, and its keys. It gets the same `State` as a tile, with `Page` and
+`ID` naming it. deckd puts BACK and the title first and adds NEXT when the keys do not fit on one page. A key opens it
+with `Tap: deck.GoTo("unread", "")`; the second argument names one of many things, for a page that shows one item
+(`s.ID`).
 
 ```go
-func unreadPage(in layout.Input) (title, state string, keys []layout.Key) {
-	open := layout.Key{Face: face.Key{Kind: face.Tile, Icon: "github-logo", Name: "OPEN ON GITHUB", Lane: face.Quiet, Mark: face.MarkOut},
-		Tap: &layout.Action{Kind: "url", URL: "https://github.com/notifications", Label: "github notifications"}, Ident: "unread:open"}
-	clear := layout.Key{Face: face.Key{Kind: face.Tile, Icon: "check-circle", Name: "MARK ALL READ", State: "HOLD 1 SECOND", Lane: face.Quiet},
-		Hold: &layout.Action{Kind: "unreadClear", Label: "mark GitHub notifications read"}, HoldMs: int(layout.DoHold.Milliseconds()),
-		Ident: "unread:clear"}
-	return "GITHUB", "NOTIFICATIONS", []layout.Key{open, clear}
+func Page(s deck.State) (title, state string, keys []deck.Key) {
+	open := deck.Key{Face: deck.Face{Icon: "github-logo", Words: "OPEN ON GITHUB", Mark: deck.MarkOut},
+		Tap: deck.Open("https://github.com/notifications", "github notifications"), ID: "unread:open"}
+	clear := deck.Key{Face: deck.Face{Icon: "check-circle", Words: "MARK ALL READ", State: "HOLD 1 SECOND"},
+		Hold: deck.Run("unread:clear", "", "", "mark GitHub notifications read"), ID: "unread:clear"}
+	return "GITHUB", "NOTIFICATIONS", []deck.Key{open, clear}
 }
 ```
 
 ### 4. An action
 
-A key's `Tap` or `Hold` names an action by its kind. Most keys need only the built-in ones (`deckd doctor` lists
-every kind):
+A key's `Tap` and `Hold` are actions. Three are deckd's own:
 
-| Kind | Set | Does |
-| --- | --- | --- |
-| `view` | `View`, and `ID` for one item's page | opens a page |
-| `back` | | goes back a page |
-| `say` | `Lines` | shows a few words on the key for a moment |
-| `url` | `URL`, an https link | opens it in the browser from your settings, in its tab if one is open |
-| `file` | `Path`, a full path that exists | opens a file (text files as text); a folder or any other file shows in Finder; a missing path answers GONE |
-| `copy` | `Text` | puts the text on the clipboard |
-| `app` | `Text`, an app named in your settings' `apps` | opens the app |
-| `refresh` | `Text`: a source (`github`, `agents`, `focus`, `browser`, `call`, `slack`, `mic`, `aws`), or empty | reads that source again now; empty reads all but `aws` (one AWS CLI start per role); an unknown name answers UNKNOWN |
+| Made by | Does |
+| --- | --- |
+| `deck.Open(link, label)` | opens an https link in the browser from your settings, in its tab if one is open |
+| `deck.Copy(text, label)` | puts the text on the clipboard |
+| `deck.GoTo(page, id)` | opens a page: one you registered, or one of deckd's own (`home`, `more`) |
 
-A new action is a kind with a handler and an **effect**:
+Anything else is a kind of your own, registered with an **effect**, and named by `deck.Run(kind, id, text, label)`,
+whose `id` and `text` your action reads:
 
 | Effect | For | Runs from |
 | --- | --- | --- |
-| `actions.Look` | something inside the deck (a page, a refresh) | a tap |
-| `actions.Go` | opening a link, bringing a window or tab forward, copying | a tap |
-| `actions.Do` | anything that changes something | a completed hold only |
+| `deck.Go` | bringing something forward, copying | a tap or a hold |
+| `deck.Do` | anything that changes something | a completed hold only |
 
 ```go
-func unreadClear(ctx context.Context, e *actions.Env, a layout.Action) actions.Result {
-	cmd := []string{github.GH, "api", "-X", "PUT", "notifications"}
-	if e.DryRun {
-		return actions.Result{OK: true, Word: "DRY RUN", Cmd: cmd}
+func Clear(ctx context.Context, env deck.Env, a deck.Action) deck.Outcome {
+	if env.DryRun {
+		return deck.Outcome{OK: true, Word: "DRY RUN"}
 	}
-	if out, err := e.Run.Output(ctx, cmd[0], cmd[1:]...); err != nil {
-		return actions.Result{Word: "FAILED", Cmd: cmd, Out: string(out)}
+	if _, err := env.Run(ctx, gh, "api", "-X", "PUT", "notifications"); err != nil {
+		return deck.Outcome{Word: "FAILED"}
 	}
-	return actions.Result{OK: true, Word: "ALL READ", Cmd: cmd}
+	return deck.Outcome{OK: true, Word: "ALL READ"}
 }
 ```
 
-- The kind is any name not taken, such as `unreadClear`; a key names it in `Tap` or `Hold`, and a key's tap and hold
-  can be different kinds. A kind nobody registered answers UNKNOWN.
-- A key with a hold sets both `Hold` (the action) and `HoldMs` (how long, `layout.DoHold` for one second). Without
-  `HoldMs` the hold never arms, and the key acts on taps only.
-- `Word` replaces the key's name for 3 seconds after the action: a word or two in capitals, such as ALL READ.
-- Run programs through `e.Run`, so tests and `deckd preview` can stand in for them, and honour `e.DryRun`.
+- The kind is any name not taken, such as `unread:clear`. A kind nobody registered answers UNKNOWN.
+- A key's hold takes `HoldFor`, one second unless you set it; the key's words should say so (HOLD 1 SECOND).
+- `Word` replaces the key's words for 3 seconds after the action: a word or two in capitals, such as ALL READ.
+  `Lines` shows a few lines on the key for a moment instead.
+- Run programs through `env.Run`, so tests and `deckd preview` can stand in for them, and honour `env.DryRun`.
+- A key with no hold, where a hold is what you would try, can set `NoHold` (`deck.Refusal{Word: "CAN'T CLEAR",
+  Why: "OFFLINE"}`): a press held past a tap shows why and does nothing, where it would otherwise fire the tap.
 
-What the core does around every action, whatever the handler says:
+What deckd does around every action, whatever the action says:
 
-- A `Do` action from a tap is refused with HOLD IT. A hold is 1 second (`layout.DoHold`, and `layout.GateHold` for
-  merges and applies); a key with a hold says HOLD 1 SECOND.
-- For `Go` and `Do`, a receipt is written to `~/.deckd/receipts.jsonl` before the handler runs, and again after with
-  the result. If the first receipt cannot be written, the action does not run.
-- A handler that panics reports FAILED; the deck goes on.
+- A `Do` action from a tap is refused with HOLD IT.
+- A receipt is written to `~/.deckd/receipts.jsonl` before the action runs, and again after with the result. If the
+  first receipt cannot be written, the action does not run.
+- An action that panics reports FAILED; a tile that panics shows TILE FAILED in red in its own place. The deck goes on.
 - The first press after the Mac was locked or idle for 10 minutes only wakes the deck.
 - A hold on an action already running shows that it is running and does nothing.
 
 ## Testing an extension
 
-`TestTheUnreadExtension` in the example is a pattern to copy:
+`examples/unread/unread_test.go` is a pattern to copy, and it uses only package `deck`:
 
-- **The source**, with a stand-in `Runner` that answers as the program would, publishing into a channel.
-- **The keys**, from your settings: load a grid that names your tile with `config.Load`, check it with
-  `cfg.Check()` and `layout.CheckGrid`, then call `layout.Layout(in)` with your source's value in `in.Ext`. It returns
-  all 15 keys (`[layout.N]layout.Key`, an array), in reading order. A tile shows only where the grid names it; in
-  the example's grid, `blank` is an empty key and `more` is the MORE key.
-- **A page**: set `in.View = layout.View{Name: "unread", Entered: in.Now}`. Key 0 is BACK, key 1 the title, and your
-  keys start at 2. A page has 13 places for keys. When there are more, each page holds 12 and key 14 is NEXT; set
-  `in.View.Page = 1` to see the second page. On the last page that key reads FIRST PAGE.
-- **Every key draws**: `render.Draw(face)` returns anything that would not fit or could not be drawn, such as a word
-  too long for the key or an icon that does not exist. Check your result words too, by setting `Flash` on a face.
-- **The action**, through `actions.Env.Perform`. It returns what the key will show (`OK`, `Word`, `Lines`), not the
-  command, so record the command in the stand-in, as the example does. An `Env`'s `Run` is an `actions.Runner`
-  struct (`Output`, and `Stdin` for a program that reads input), unlike a source's plain `Runner` function. Check
-  that a tap is refused with HOLD IT, a hold in a dry run runs nothing, and a real hold runs the command you expect;
-  the example flips `env.DryRun` between cases, so set it for each one.
-- **Files**: the `file` action checks that its path exists, so point it at `t.TempDir()` in a test.
+- **The source**, with a stand-in for `deck.RunProgram` that answers as the program would, publishing into a channel.
+- **The keys**: call your tile and page with a `deck.State` holding your source's value in `Data`, and check what
+  they return.
+- **Every key draws**: `deck.Problems(key)` names anything that would not fit or could not be drawn, such as words
+  too long for the key or an icon that does not exist. Check the words your actions leave on keys too.
+- **The action**, pressed the way deckd presses it: `deck.Press(ctx, key, held, env, receipts)` runs the key's tap,
+  or its hold when `held` is true, through deckd's rules, with a `deck.Env` whose `Run` records what it was asked to
+  run. Check that a tap on an action that changes something is refused (HOLD IT), that a dry run runs nothing, and
+  that a real hold runs the command you expect; set `env.DryRun` for each case. Open, Copy and GoTo answer OK without
+  running: what they do is in the key.
+
+deckd's own tests check that its rules hold for every key; `deck.Press` checks that your keys ask for the right ones.
 
 ## A key without Go: script keys
 
@@ -253,16 +269,17 @@ can never name a command to run: only your settings can.
 ## A browser
 
 deckd reads tabs and brings one forward through AppleScript. Dia, Google Chrome, Brave Browser, Microsoft Edge,
-Vivaldi, Chromium and Safari are built in (`internal/apps/browser.go`). Another browser is two scripts:
+Vivaldi, Chromium and Safari are built in (`internal/apps/browser.go` has their scripts). Another browser is two
+scripts, registered from `init` like the rest:
 
 ```go
-apps.RegisterBrowser("Some Browser", apps.Browser{List: listScript, Focus: focusScript})
+deck.RegisterBrowser("Some Browser", listScript, focusScript)
 ```
 
-- `List` prints one record per tab, records split by character 30 and fields by character 31: window id, tab id,
+- The first prints one record per tab, records split by character 30 and fields by character 31: window id, tab id,
   `true` for the tab in front of its window, `true` when pinned, URL, title. It prints `NOTRUNNING` when the browser
   is not open.
-- `Focus` runs with two arguments, a window id and a tab id (always arguments, never pasted into the script text),
+- The second runs with two arguments, a window id and a tab id (always arguments, never pasted into the script text),
   brings that tab forward and prints `ok`.
 
 The `browser` setting names the browser the deck reads tabs from and opens links in.
@@ -271,15 +288,16 @@ The `browser` setting names the browser the deck reads tabs from and opens links
 
 Only `app` (the program), `internal/device`, `internal/preview` and `internal/bridge` may import Go's network packages,
 and `app/boundary_test.go` fails the build if any other package does, even through what it imports. An extension
-reaches the network through a program you already trust, run with `os/exec` (`gh`, `curl`, `aws`), the way the
-example uses `gh`.
+reaches the network through a program you already trust (`gh`, `curl`, `aws`), run with `deck.RunProgram` or an
+action's `env.Run`, the way the example uses `gh`.
 
 ## Trying it
 
-- `go test ./internal/extensions` runs the example.
-- `bin/deckd preview` shows the live deck in a browser page on this Mac. A click is a tap and pressing and holding is a
+- `cd examples/unread && go test ./...` runs the example's test; `go build -o bin/mydeck ./cmd/mydeck` there builds a
+  deckd with it in. The commands below work the same with deckd itself.
+- `bin/mydeck preview` shows the live deck in a browser page on this Mac. A click is a tap and pressing and holding is a
   hold; every action there is a dry run unless you start it with `-live`.
-- `bin/deckd frame -view unread -out unread.png` draws one page to a picture.
-- `bin/deckd doctor` lists the tiles and actions it knows and any setting it could not use.
+- `bin/mydeck frame -view unread -out unread.png` draws one page to a picture.
+- `bin/mydeck doctor` lists the tiles and actions it knows and any setting it could not use.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how a change on your Mac reaches a key, and a press reaches an action.
