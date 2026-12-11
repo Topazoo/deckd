@@ -27,6 +27,7 @@ Only the latest release is supported.
 | The time zone | where `/etc/localtime` points, after the Mac wakes | to restart deckd when you travelled, so times show in the new zone |
 | The clipboard | only when you tap START, at most 2 KB, kept in memory | to see whether it holds a link a launcher takes |
 | Your calendar's meetings | its iCalendar feed, whose address is in the Keychain item "deckd calendar" | the MEETINGS page and the JOIN key |
+| Your gallery's pictures | the https addresses and files your settings' `gallery` lists; an https one is fetched by `curl` (https only, redirects too, at most 8 MB and 30 s) the first time it shows, and kept in `~/.deckd/gallery` | the gallery page |
 | Your settings | `~/.config/deckd/config.json` | everything that belongs to you |
 
 ## What the deck can change, and what guards it
@@ -119,7 +120,8 @@ browser extension's link (port 47391), and the preview page when you run `deckd 
 reached only by the `gh` and `aws` programs you already use. The calendar feed is read by `curl`, https only, every
 five minutes. Its address works like a password, so it stays in the Keychain: deckd hands it to `curl` on its
 standard input, never on a command line (which other programs can read), and never writes it to the settings, the
-log or the receipts. A test (`cmd/deckd/boundary_test.go`) fails if any
+log or the receipts. Your gallery's https pictures are fetched by `curl` too, once each, only from the addresses your
+settings list. A test (`cmd/deckd/boundary_test.go`) fails if any
 other package can reach the network, even through what it imports.
 
 The calls bridge (package `bridge`) listens on 127.0.0.1 only and takes a WebSocket only from the deckd calls

@@ -217,6 +217,9 @@ func morePage(in Input) [N]Key {
 		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: icon, Name: a, Lane: face.Quiet, Mark: face.MarkOut},
 			Tap: &Action{Kind: "app", Text: a, Label: "open " + a}, Ident: "more:app:" + a})
 	}
+	if k, ok := galleryKey(in); ok {
+		items = append(items, k)
+	}
 	if k, ok := framesKey(in); ok {
 		items = append(items, k)
 	}

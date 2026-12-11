@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,5 +134,53 @@ func TestFrameRate(t *testing.T) {
 	var none *Config
 	if none.Frames() != DefaultFrameRate {
 		t.Errorf("no settings: %d frames a second", none.Frames())
+	}
+}
+
+// gallery: https addresses and file paths are kept, anything else is said and left out; a folder adds its pictures in
+// name order, nothing else; the name is the title, GALLERY when unset.
+func TestGallerySettings(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"b.gif", "a.png", "c.txt", ".hidden.gif"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub.gif"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings, _ := json.Marshal(map[string]any{"gallery": map[string]any{"name": "Fun", "dir": dir, "items": []map[string]string{
+		{"name": "Comet", "image": "https://pictures.example.com/c.gif"},
+		{"name": "Plain", "image": "http://pictures.example.com/p.gif"},
+		{"name": "Here", "image": "~/x.gif"},
+		{"name": "Relative", "image": "pics/x.gif"},
+		{"name": strings.Repeat("x", 41), "image": "/tmp/y.gif"},
+	}}})
+	cfg, err := Parse(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, it := range cfg.Gallery.Items {
+		names = append(names, it.Name)
+	}
+	if got := strings.Join(names, " "); got != "Comet Here a b" {
+		t.Fatalf("gallery items %q", got)
+	}
+	if cfg.Gallery.Items[2].Image != filepath.Join(dir, "a.png") {
+		t.Fatalf("a folder picture's address %q", cfg.Gallery.Items[2].Image)
+	}
+	problems := strings.Join(cfg.Check(), "\n")
+	for _, want := range []string{`"Plain"`, `"Relative"`, "over 40 letters"} {
+		if !strings.Contains(problems, want) {
+			t.Errorf("problems %q lack %s", problems, want)
+		}
+	}
+	if !cfg.GalleryOn() || cfg.GalleryName() != "FUN" {
+		t.Fatalf("on %v name %q", cfg.GalleryOn(), cfg.GalleryName())
+	}
+	none, _ := Parse([]byte(`{}`))
+	if none.GalleryOn() || none.GalleryName() != "GALLERY" {
+		t.Fatalf("no gallery: on %v name %q", none.GalleryOn(), none.GalleryName())
 	}
 }

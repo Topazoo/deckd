@@ -40,10 +40,18 @@ const (
 	Count // Name is the number, Lines (or State) what it counts; Dim when it is zero
 	Meter // Pct with a bar, Lines (or State) what it measures
 	Flat  // information, not a button: Name or Lines on black, State small, Icon optional
+	// Picture is one key's part of an image (a gallery's): Image is its address, Span the side of the square of keys it
+	// fills, Col and Row this key's place in that square. The image is drawn across the gaps between keys, which hide
+	// what falls under them, as on the device.
+	Picture
 )
 
-// AnimSpin turns a key's icon once a second: the circle of a running action.
-const AnimSpin = "spin"
+// AnimSpin turns a key's icon once a second: the circle of a running action. AnimPlay plays a Picture's animation at
+// its own pace, as an animated GIF does.
+const (
+	AnimSpin = "spin"
+	AnimPlay = "play"
+)
 
 // Corner marks: what a press on a key opens.
 const (
@@ -115,11 +123,16 @@ type Key struct {
 	Tick   int      // a small square in the top-right corner that steps between two places (1, 2) while the deck reads well; 0 for none
 
 	// Motion. Anim names a motion the deck draws on the key frame by frame: AnimSpin turns its icon (an action
-	// running). Phase is where the motion is, from 0 up to 1, which the deck sets as it draws each frame. Fps is how
-	// many frames a second the key moves at; 0 is the settings' frameRate.
+	// running), AnimPlay plays a Picture's own animation. Phase is where the motion is, which the deck sets as it draws
+	// each frame: from 0 up to 1 of a turn for AnimSpin, seconds since it began for AnimPlay. Fps is how many frames a
+	// second the key moves at; 0 is the settings' frameRate.
 	Anim  string
 	Phase float64
 	Fps   int
+
+	// Image, Span, Col and Row place a Picture key's part of its image.
+	Image          string
+	Span, Col, Row int
 
 	// Overlays drawn on top of any kind.
 	HoldFill  float64 // 0..1 while the key is held: fills from the bottom with "HOLD"

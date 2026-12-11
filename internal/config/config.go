@@ -111,6 +111,8 @@ type Config struct {
 	// AutoApprove approves a colleague's pull requests that a review bot approved, while you have it on. Off unless
 	// set, and even then off until a hold on the deck turns it on.
 	AutoApprove AutoApprove `json:"autoApprove,omitempty"`
+	// Gallery is a page of pictures to step through, animated GIFs playing (MORE has its key). See gallery.go.
+	Gallery Gallery `json:"gallery,omitempty"`
 	// CalendarEmail is your address in the calendar feed, so meetings you declined stay off the deck. The feed's own
 	// address is never here: it lives in the Keychain (see package calendar).
 	CalendarEmail string `json:"calendarEmail,omitempty"`
@@ -307,6 +309,7 @@ func private(path string) error {
 }
 
 func (c *Config) fill() {
+	c.fillGallery()
 	switch {
 	case c.FrameRate == 0:
 		c.FrameRate = DefaultFrameRate

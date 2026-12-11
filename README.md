@@ -210,6 +210,24 @@ Any program that prints one JSON object can be a key: `"scripts": {"deploy": {"c
 "every": "1m"}}` in the settings and `"script:deploy"` in the grid. [EXTENDING.md](EXTENDING.md#a-key-without-go-script-keys)
 says what the program may print, and how a hold can run a command your settings name.
 
+### A gallery
+
+A page of your own pictures, each across a 3 x 3 square of keys, with PREVIOUS and NEXT to step through them; an
+animated GIF plays at `frameRate`. MORE gets a key for it:
+
+```json
+"gallery": {
+  "name": "Fun",
+  "items": [
+    { "name": "Aurora", "image": "https://pictures.example.com/aurora.gif" },
+    { "name": "Comet", "image": "~/Pictures/comet.gif" }
+  ]
+}
+```
+
+An https picture is fetched with `curl` the first time it shows and kept in `~/.deckd/gallery`; `"dir"` adds a folder's
+GIF, PNG and JPEG files, in name order.
+
 ### Keys, pages, sources and actions in Go
 
 A new key, page, data source or action is one file in `internal/extensions` that registers itself; a key can also

@@ -963,6 +963,10 @@ func (r *Runtime) move(f face.Key, now time.Time) face.Key {
 	}
 	step := time.Second / time.Duration(r.rateOf(f))
 	n := int64(now.Sub(r.started) / step) // whole frames so far
+	if f.Anim == face.AnimPlay {
+		f.Phase = float64(n) * step.Seconds() // seconds into the picture's animation, in whole frames
+		return f
+	}
 	f.Phase = math.Mod(float64(n)*step.Seconds()/spinTurn.Seconds(), 1)
 	return f
 }

@@ -1011,3 +1011,17 @@ func TestRunsMotionClockFollowsTheMovingKeys(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// A playing picture's phase is seconds into its animation, in whole frames of its key's rate.
+func TestAPicturePlaysInSeconds(t *testing.T) {
+	g := newRig(t)
+	g.set(3, layout.Key{Face: face.Key{Kind: face.Picture, Image: "x", Span: 1, Anim: face.AnimPlay, Fps: 10}, Ident: "pic"})
+	g.wait(Frame)
+	if p := g.face(3).Phase; math.Abs(p-0.1) > 1e-9 {
+		t.Fatalf("phase %v after 100 ms, want 0.1 s", p)
+	}
+	g.animate(250 * time.Millisecond)
+	if p := g.face(3).Phase; math.Abs(p-0.3) > 1e-9 {
+		t.Fatalf("phase %v after 350 ms at 10 frames a second, want 0.3 s", p)
+	}
+}
