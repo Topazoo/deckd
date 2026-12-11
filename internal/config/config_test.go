@@ -58,7 +58,7 @@ func TestNamesThatCouldBeOptionsAreRefused(t *testing.T) {
 			t.Errorf("Check misses %s in:\n%s", want, p)
 		}
 	}
-	if !c.GateOn("merge") || c.GateOn("release") || c.GateOn("apply") || !c.GateOn("deploy") { // deploy: note 96
+	if !c.GateOn("merge") || c.GateOn("release") || c.GateOn("apply") || !c.GateOn("deploy") { // deploy is a gate too
 		t.Fatalf("gates %v", c.Gates)
 	}
 	var none *Config
@@ -85,5 +85,19 @@ func TestBrowsersSetting(t *testing.T) {
 	c, _ = Load(write(t, dir, `{"browsers":["Google Chrome"]}`, 0o600))
 	if !c.ToolOn("browser") || c.OpensInBrowser("https://example.com/") {
 		t.Fatal("browsers alone: tabs on, links in the system default")
+	}
+}
+
+// Settings built in code read as the file's do: the same defaults and the same checks of each value.
+func TestParseReadsSettingsAsLoadDoes(t *testing.T) {
+	c, err := Parse([]byte(`{"gates":["merge","release"],"tools":["aws"]}`))
+	if err != nil || !c.GateOn("merge") || c.GateOn("release") || c.MergeMethod != "squash" {
+		t.Fatalf("%v %+v", err, c)
+	}
+	if p := strings.Join(c.Check(), "\n"); !strings.Contains(p, `"release" is not a kind of gate`) {
+		t.Fatalf("problems: %s", p)
+	}
+	if c, err := Parse([]byte(`{"gates":`)); err == nil || c == nil || c.GateOn("merge") || c.MergeMethod != "squash" {
+		t.Fatalf("bad JSON: %v %+v", err, c)
 	}
 }

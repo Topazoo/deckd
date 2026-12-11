@@ -106,6 +106,12 @@ func FontError() error {
 	return dinErr
 }
 
+// FontFiles are the files text is drawn from before any fallback: Avenir Next Condensed and the two DIN faces. Two
+// Macs draw the same picture only where these files are the same.
+func FontFiles() []string {
+	return []string{avenirFile, dinFiles[fontLabel][0], dinFiles[fontNumber][0]}
+}
+
 func loadAvenir() {
 	avenirOnce.Do(func() {
 		faces, err := loadFaces(avenirFile, avenirNames)
