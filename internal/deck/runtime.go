@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -49,6 +50,7 @@ type Outcome = layout.Outcome
 // which runs on its own goroutine per action.
 type Config struct {
 	Send     func(msg any) error
+	Backlog  func() int // how many messages still wait to go to the app; nil: never behind
 	Draw     func(face.Key) ([]byte, error)
 	Snap     func() live.Snapshot
 	Perform  func(ctx context.Context, a layout.Action, hold bool) Outcome // hold: it came from a completed hold
@@ -213,6 +215,8 @@ type Runtime struct {
 	pend      map[string]pending
 	stack     []layout.View // the pages BACK returns to, the last on top
 	popAt     time.Time     // after a merge, the PR page goes back to the list once its result has shown
+	moving    int           // the fastest frame rate of a key on the deck that moves; 0: none (the motion clock stops)
+	frames    animCount     // moving keys' frames sent and dropped since it last logged them
 	popFrom   layout.View
 	lastPress time.Time
 	away      bool
@@ -284,6 +288,10 @@ func (r *Runtime) Kick() {
 func (r *Runtime) Run(ctx context.Context) {
 	tick := time.NewTicker(Frame)
 	defer tick.Stop()
+	anim := time.NewTicker(time.Hour) // the motion clock: it runs only while a key moves, at that key's rate
+	anim.Stop()
+	defer anim.Stop()
+	animRate := 0
 	last := time.Time{}
 	idleT := time.NewTicker(5 * time.Second)
 	defer idleT.Stop()
@@ -304,6 +312,16 @@ func (r *Runtime) Run(ctx context.Context) {
 				r.frame()
 				last = r.cfg.Now()
 			}
+		case <-anim.C:
+			r.AnimFrame()
+		}
+		if rate := r.Moving(); rate != animRate {
+			if rate > 0 {
+				anim.Reset(time.Second / time.Duration(rate))
+			} else {
+				anim.Stop()
+			}
+			animRate = rate
 		}
 	}
 }
@@ -824,29 +842,16 @@ func (r *Runtime) frame() {
 	}
 	r.keys = keys
 	r.settlePending(snap, now)
-	var out []struct {
-		i    int
-		f    face.Key
-		ctxs []string
-	}
+	var out []drawing
+	moving := 0
 	for i := range keys {
 		f := r.faceOf(i, now)
-		h := hash(f)
-		var to []string
-		for _, c := range r.atCtx[i] {
-			if r.sent[c] != h {
-				r.sent[c] = h
-				to = append(to, c)
-			}
-		}
-		if len(to) > 0 {
-			out = append(out, struct {
-				i    int
-				f    face.Key
-				ctxs []string
-			}{i, f, to})
+		moving = max(moving, r.rateOf(f))
+		if d, ok := r.changed(i, f); ok {
+			out = append(out, d)
 		}
 	}
+	r.moving = moving
 	r.mu.Unlock()
 	for _, i := range fire {
 		r.mu.Lock()
@@ -856,6 +861,32 @@ func (r *Runtime) frame() {
 			r.act(i, p.key, p.key.Hold)
 		}
 	}
+	r.send(out)
+}
+
+// drawing is a key to draw and the places to send it to.
+type drawing struct {
+	i    int
+	f    face.Key
+	ctxs []string
+}
+
+// changed is key i to send, when face f differs from what its places show; the places count as showing it from now.
+// Called with mu held.
+func (r *Runtime) changed(i int, f face.Key) (drawing, bool) {
+	h := hash(f)
+	var to []string
+	for _, c := range r.atCtx[i] {
+		if r.sent[c] != h {
+			r.sent[c] = h
+			to = append(to, c)
+		}
+	}
+	return drawing{i, f, to}, len(to) > 0
+}
+
+// send draws each key and sends it to its places. A place whose send failed is drawn again next time.
+func (r *Runtime) send(out []drawing) {
 	for _, o := range out {
 		var png []byte
 		err := errDraw
@@ -907,9 +938,120 @@ func (r *Runtime) saying(i int, now time.Time) (sayFace, bool) {
 	return s, ok && now.Before(s.until) && s.on.Equal(r.view.Entered)
 }
 
+// spinTurn is how long a spinning key's icon takes to turn once.
+const spinTurn = time.Second
+
+// AnimBacklog is how many messages may wait to go to the app before a moving key's frame is dropped rather than
+// queued: a press's answer never waits behind more than this many frames.
+const AnimBacklog = 4
+
+// animCount counts moving keys' frames since they were last logged.
+type animCount struct {
+	sent, dropped int
+	since         time.Time
+}
+
+// move sets where a key is in its motion at now: a running action's circle spins, and each motion steps at its key's
+// frame rate (Fps, else the settings' frameRate), counted from the runtime's start. A key on an away deck stays still.
+func (r *Runtime) move(f face.Key, now time.Time) face.Key {
+	if f.FlashBusy && f.Anim == "" {
+		f.Anim = face.AnimSpin
+	}
+	if f.Anim == "" || f.Away {
+		f.Anim, f.Phase = "", 0
+		return f
+	}
+	step := time.Second / time.Duration(r.rateOf(f))
+	n := int64(now.Sub(r.started) / step) // whole frames so far
+	f.Phase = math.Mod(float64(n)*step.Seconds()/spinTurn.Seconds(), 1)
+	return f
+}
+
+// AnimFrame draws the next frame of the keys that move, and only those: the layout keeps its own pace. While the app
+// has more than AnimBacklog messages still to take, the frame is dropped, not queued, and counted.
+func (r *Runtime) AnimFrame() {
+	r.mu.Lock()
+	if r.moving == 0 {
+		r.mu.Unlock()
+		return
+	}
+	now := r.cfg.Now()
+	behind := r.cfg.Backlog != nil && r.cfg.Backlog() > AnimBacklog
+	var out []drawing
+	moving := 0
+	for i := range r.keys {
+		f := r.faceOf(i, now)
+		if f.Anim == "" {
+			continue
+		}
+		moving = max(moving, r.rateOf(f))
+		if behind {
+			if h := hash(f); r.wouldChange(i, h) {
+				r.frames.dropped++
+			}
+			continue
+		}
+		if d, ok := r.changed(i, f); ok {
+			out = append(out, d)
+			r.frames.sent++
+		}
+	}
+	r.moving = moving
+	r.logFrames(now)
+	r.mu.Unlock()
+	r.send(out)
+}
+
+// wouldChange says whether a face with hash h differs from what one of key i's places shows. Called with mu held.
+func (r *Runtime) wouldChange(i int, h string) bool {
+	for _, c := range r.atCtx[i] {
+		if r.sent[c] != h {
+			return true
+		}
+	}
+	return false
+}
+
+// logFrames writes, every ten seconds while keys move, how many moving frames went to the app and how many were
+// dropped while it was behind: what the app keeps up with. Called with mu held.
+func (r *Runtime) logFrames(now time.Time) {
+	if r.frames.since.IsZero() {
+		r.frames.since = now
+	}
+	if now.Sub(r.frames.since) < 10*time.Second {
+		return
+	}
+	if r.frames.sent+r.frames.dropped > 0 {
+		r.cfg.Log("frames: %d moving-key pictures sent in %s, %d dropped while the app was behind", r.frames.sent,
+			now.Sub(r.frames.since).Round(time.Second), r.frames.dropped)
+	}
+	r.frames = animCount{since: now}
+}
+
+// Moving is the fastest frame rate of a key on the deck that moves, which the motion clock ticks at; 0 when none moves.
+func (r *Runtime) Moving() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.moving
+}
+
+// rateOf is how many frames a second face f moves at; 0 when it is still.
+func (r *Runtime) rateOf(f face.Key) int {
+	switch {
+	case f.Anim == "":
+		return 0
+	case f.Fps > 0:
+		return f.Fps
+	}
+	return r.cfg.Cfg.Frames()
+}
+
 // faceOf is what key i shows now: the frozen key with its fill while held, a passing word after an action, or the
 // live layout.
-func (r *Runtime) faceOf(i int, now time.Time) face.Key {
+func (r *Runtime) faceOf(i int, now time.Time) face.Key { return r.move(r.faceStill(i, now), now) }
+
+// faceStill is faceOf before the key's motion: where it is in its motion is move's.
+func (r *Runtime) faceStill(i int, now time.Time) face.Key {
 	if s, ok := r.says[i]; ok {
 		if _, shown := r.saying(i, now); shown {
 			return s.f

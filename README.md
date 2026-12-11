@@ -268,6 +268,9 @@ settings. A developer who uses none of those tools gets [a new deck](#a-new-deck
 
 ## Good to know
 
+- A running action's circle turns while it runs. Moving keys are drawn at `frameRate` frames a second, 10 unless
+  your settings say otherwise (Elgato's guideline for keys a plugin draws through its app). With `"frameTest": true`,
+  FRAME RATE on MORE turns four keys at 10, 20, 30 and 60 frames a second, to see which looks smooth on your device.
 - Chat names in Chinese, Japanese and Korean show as written. A name in a script that runs right to left or joins its
   letters (Arabic, Hebrew, Hindi, Thai and others) shows the chat's folder instead, as the deck cannot draw it.
 - When the Mac sleeps or the screen locks, the Stream Deck app disconnects the deck, and connects it again when you are

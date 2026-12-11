@@ -713,6 +713,7 @@ func doctor() int {
 	if cfg.GateOn("merge") && slices.Contains(cfg.Gates, "apply") && !cfg.GateOn("apply") {
 		say(false, "gates", "apply is off until \"tools\" names atlantis")
 	}
+	fmt.Printf("     %-16s %s\n", "frames", fmt.Sprintf("%d a second for moving keys (settings \"frameRate\", 10 to 60; \"frameTest\" puts FRAME RATE on MORE)", cfg.Frames()))
 	var on, off []string
 	for _, t := range config.KnownTools {
 		if cfg.ToolOn(t) {
@@ -992,6 +993,7 @@ func plugin(args []string) int {
 		Auto:     approver.State,
 		Calendar: meetings.State,
 		Send:     conn.Send,
+		Backlog:  conn.Backlog,
 		Sent:     mirror.Key,
 		Draw: func(f face.Key) ([]byte, error) {
 			b, of := render.Draw(f)

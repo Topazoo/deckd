@@ -88,6 +88,10 @@ func (k *Conn) writer(ctx context.Context) {
 	}
 }
 
+// Backlog is how many messages still wait to be written to the app: a moving key's frame is dropped rather than
+// queued behind many (Runtime.AnimFrame).
+func (k *Conn) Backlog() int { return len(k.out) }
+
 // Send queues one message.
 func (k *Conn) Send(msg any) error {
 	b, err := json.Marshal(msg)

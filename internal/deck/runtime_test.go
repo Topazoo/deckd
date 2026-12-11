@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,22 +22,26 @@ import (
 )
 
 type rig struct {
-	t     *testing.T
-	mu    sync.Mutex
-	now   time.Time
-	keys  [layout.N]layout.Key
-	sent  map[string]string // context -> last face JSON
-	sends int
-	done  chan string
-	ran   []string
-	r     *Runtime
-	idle  time.Duration
-	lock  bool
-	lines []string // what an action's result says on its key, if anything
+	t      *testing.T
+	mu     sync.Mutex
+	now    time.Time
+	keys   [layout.N]layout.Key
+	sent   map[string]string // context -> last face JSON
+	sends  int
+	perCtx map[string]int // context -> pictures sent to it
+	done   chan string
+	ran    []string
+	r      *Runtime
+	idle   time.Duration
+	lock   bool
+	lines  []string // what an action's result says on its key, if anything
+	// backlog is how many messages the fake app has yet to take; logs is what the runtime logged.
+	backlog int
+	logs    []string
 }
 
 func newRig(t *testing.T) *rig {
-	g := &rig{t: t, now: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC), sent: map[string]string{}, done: make(chan string, 16)}
+	g := &rig{t: t, now: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC), sent: map[string]string{}, perCtx: map[string]int{}, done: make(chan string, 16)}
 	for i := range g.keys {
 		g.keys[i] = layout.Key{Face: face.Key{Kind: face.Blank}}
 	}
@@ -46,6 +51,7 @@ func newRig(t *testing.T) *rig {
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			g.sends++
+			g.perCtx[m["context"].(string)]++
 			p := m["payload"].(map[string]any)
 			g.sent[m["context"].(string)] = p["image"].(string)
 			return nil
@@ -61,7 +67,13 @@ func newRig(t *testing.T) *rig {
 			g.done <- tag
 			return Outcome{OK: true, Word: "DONE", Lines: lines}
 		},
-		Now:    func() time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.now },
+		Now:     func() time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.now },
+		Backlog: func() int { g.mu.Lock(); defer g.mu.Unlock(); return g.backlog },
+		Log: func(format string, args ...any) {
+			g.mu.Lock()
+			g.logs = append(g.logs, fmt.Sprintf(format, args...))
+			g.mu.Unlock()
+		},
 		Idle:   func() (time.Duration, bool) { return g.idle, g.lock },
 		Layout: func(in layout.Input) [layout.N]layout.Key { g.mu.Lock(); defer g.mu.Unlock(); return g.keys },
 	})
@@ -803,4 +815,199 @@ func TestSettleTakesAStartedActionsResult(t *testing.T) {
 		t.Fatalf("ran %q", got)
 	}
 	g.up(6)
+}
+
+// sendsTo counts the pictures sent to key i's place so far.
+func (g *rig) sendsTo(i int) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.perCtx[fmt.Sprintf("ctx%d", i)]
+}
+
+// animate moves the clock by d and runs one pass of the motion clock, as Run's ticker would.
+func (g *rig) animate(d time.Duration) {
+	g.mu.Lock()
+	g.now = g.now.Add(d)
+	g.mu.Unlock()
+	g.r.AnimFrame()
+}
+
+// A running action's circle turns: the key spins while the action runs, a tenth of a turn a frame at the default
+// 10 frames a second, and the motion clock runs at that rate.
+func TestARunningActionsCircleTurns(t *testing.T) {
+	g := newRig(t)
+	g.set(6, gateKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(1300 * time.Millisecond) // the hold fires; the action runs until its result is read
+	f := g.face(6)
+	if !f.FlashBusy || f.Anim != face.AnimSpin {
+		t.Fatalf("running key %+v: want its circle spinning", f)
+	}
+	if g.r.Moving() != 10 {
+		t.Fatalf("motion clock rate %d, want 10", g.r.Moving())
+	}
+	before := f.Phase
+	g.animate(100 * time.Millisecond)
+	after := g.face(6).Phase
+	if d := math.Mod(after-before+1, 1); math.Abs(d-0.1) > 1e-9 {
+		t.Fatalf("phase %v then %v: want a tenth of a turn a frame", before, after)
+	}
+	g.expect("gate hold=true")
+	g.up(6)
+}
+
+// The motion clock redraws only the keys that move, each at its own rate: a key at 30 frames a second takes a new
+// picture every 33 ms, a still key none.
+func TestTheMotionClockDrawsOnlyMovingKeys(t *testing.T) {
+	g := newRig(t)
+	moving := layout.Key{Face: face.Key{Kind: face.Tile, Icon: "circle-notch", Name: "SPIN", Anim: face.AnimSpin, Fps: 30}, Ident: "spin"}
+	g.set(3, moving)
+	g.set(4, layout.Key{Face: face.Key{Kind: face.Tile, Name: "STILL"}, Ident: "still"})
+	g.wait(Frame)
+	if g.r.Moving() != 30 {
+		t.Fatalf("motion clock rate %d, want 30", g.r.Moving())
+	}
+	m, s := g.sendsTo(3), g.sendsTo(4)
+	for range 3 {
+		g.animate(time.Second / 30)
+	}
+	if got := g.sendsTo(3) - m; got != 3 {
+		t.Fatalf("the moving key took %d pictures in three of its frames, want 3", got)
+	}
+	if got := g.sendsTo(4) - s; got != 0 {
+		t.Fatalf("the still key took %d pictures from the motion clock", got)
+	}
+	// A key at 10 frames a second keeps its picture through its frame: any 100 ms holds one of its frame boundaries,
+	// so ten 10 ms steps give it one new picture, wherever they start.
+	g.set(5, layout.Key{Face: face.Key{Kind: face.Tile, Icon: "circle-notch", Name: "SLOW", Anim: face.AnimSpin, Fps: 10}, Ident: "slow"})
+	g.wait(Frame)
+	slow := g.sendsTo(5)
+	for range 10 {
+		g.animate(10 * time.Millisecond)
+	}
+	if got := g.sendsTo(5) - slow; got != 1 {
+		t.Fatalf("a key at 10 frames a second took %d pictures in 100 ms, want 1", got)
+	}
+	g.set(3, layout.Key{Face: face.Key{Kind: face.Tile, Name: "STOPPED"}, Ident: "spin"})
+	g.set(5, layout.Key{Face: face.Key{Kind: face.Tile, Name: "STOPPED"}, Ident: "slow"})
+	g.wait(Frame)
+	if g.r.Moving() != 0 {
+		t.Fatalf("motion clock rate %d with nothing moving, want 0", g.r.Moving())
+	}
+}
+
+// While the app is behind, a moving key's frame is dropped, not queued behind others, and counted; every ten seconds
+// the log says how many went and how many were dropped.
+func TestMovingFramesWaitWhileTheAppIsBehind(t *testing.T) {
+	g := newRig(t)
+	g.set(3, layout.Key{Face: face.Key{Kind: face.Tile, Icon: "circle-notch", Name: "SPIN", Anim: face.AnimSpin, Fps: 10}, Ident: "spin"})
+	g.wait(Frame)
+	n := g.sendsTo(3)
+	g.mu.Lock()
+	g.backlog = AnimBacklog + 1
+	g.mu.Unlock()
+	g.animate(100 * time.Millisecond)
+	if got := g.sendsTo(3) - n; got != 0 {
+		t.Fatalf("a moving frame went to an app that is behind (%d sent)", got)
+	}
+	g.mu.Lock()
+	g.backlog = 0
+	g.mu.Unlock()
+	g.animate(100 * time.Millisecond)
+	if got := g.sendsTo(3) - n; got != 1 {
+		t.Fatalf("once the app caught up, %d frames went, want 1", got)
+	}
+	g.animate(10 * time.Second)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	found := false
+	for _, l := range g.logs {
+		found = found || strings.HasPrefix(l, "frames: ") && strings.Contains(l, "1 dropped while the app was behind")
+	}
+	if !found {
+		t.Fatalf("no frames line in the log: %q", g.logs)
+	}
+}
+
+// A moving key on a deck that has gone away (nobody at the desk) stays still.
+func TestAnAwayDeckDoesNotMove(t *testing.T) {
+	g := newRig(t)
+	k := layout.Key{Face: face.Key{Kind: face.Tile, Icon: "circle-notch", Name: "SPIN", Anim: face.AnimSpin, Away: true}, Ident: "spin"}
+	g.set(3, k)
+	g.wait(Frame)
+	if f := g.face(3); f.Anim != "" || f.Phase != 0 {
+		t.Fatalf("away key %+v moves", f)
+	}
+	if g.r.Moving() != 0 {
+		t.Fatalf("motion clock rate %d for an away key, want 0", g.r.Moving())
+	}
+}
+
+// Run's motion clock runs while a key moves, at that key's rate, and stops when nothing moves: on a real clock, a key
+// at 60 frames a second takes far more pictures in half a second than a still deck does.
+func TestRunsMotionClockFollowsTheMovingKeys(t *testing.T) {
+	var mu sync.Mutex
+	sends := 0
+	moving := true
+	r := New(Config{
+		Send: func(msg any) error {
+			if m, ok := msg.(map[string]any); ok && m["event"] == "setImage" {
+				mu.Lock()
+				sends++
+				mu.Unlock()
+			}
+			return nil
+		},
+		Draw: func(f face.Key) ([]byte, error) { return json.Marshal(f) },
+		Snap: func() live.Snapshot { return live.Snapshot{} },
+		Layout: func(in layout.Input) [layout.N]layout.Key {
+			var k [layout.N]layout.Key
+			mu.Lock()
+			defer mu.Unlock()
+			if moving {
+				k[0] = layout.Key{Face: face.Key{Kind: face.Tile, Icon: "circle-notch", Name: "SPIN", Anim: face.AnimSpin, Fps: 60}, Ident: "spin"}
+			} else {
+				k[0] = layout.Key{Face: face.Key{Kind: face.Tile, Name: "STILL"}, Ident: "spin"}
+			}
+			return k
+		},
+	})
+	ev := Event{Event: "willAppear", Context: "ctx0"}
+	ev.Payload.Coordinates = &struct {
+		Column int `json:"column"`
+		Row    int `json:"row"`
+	}{0, 0}
+	r.Handle(ev)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	r.Kick()
+	count := func(d time.Duration) int {
+		mu.Lock()
+		before := sends
+		mu.Unlock()
+		time.Sleep(d)
+		mu.Lock()
+		defer mu.Unlock()
+		return sends - before
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := count(500 * time.Millisecond); n < 10 {
+		cancel()
+		<-done
+		t.Fatalf("a key at 60 frames a second took %d pictures in half a second", n)
+	}
+	mu.Lock()
+	moving = false
+	mu.Unlock()
+	r.Kick()
+	time.Sleep(100 * time.Millisecond)
+	if n := count(500 * time.Millisecond); n > 2 {
+		cancel()
+		<-done
+		t.Fatalf("a still deck took %d pictures in half a second: the motion clock did not stop", n)
+	}
+	cancel()
+	<-done
 }

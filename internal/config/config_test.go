@@ -101,3 +101,37 @@ func TestParseReadsSettingsAsLoadDoes(t *testing.T) {
 		t.Fatalf("bad JSON: %v %+v", err, c)
 	}
 }
+
+// frameRate: 10 frames a second unless set; 10 to 60 kept; anything else said and 10 used.
+func TestFrameRate(t *testing.T) {
+	for _, c := range []struct {
+		settings string
+		want     int
+		problem  bool
+	}{
+		{`{}`, 10, false},
+		{`{"frameRate": 30}`, 30, false},
+		{`{"frameRate": 60}`, 60, false},
+		{`{"frameRate": 5}`, 10, true},
+		{`{"frameRate": 120}`, 10, true},
+	} {
+		cfg, err := Parse([]byte(c.settings))
+		if err != nil {
+			t.Fatalf("%s: %v", c.settings, err)
+		}
+		if got := cfg.Frames(); got != c.want {
+			t.Errorf("%s: %d frames a second, want %d", c.settings, got, c.want)
+		}
+		said := false
+		for _, p := range cfg.Check() {
+			said = said || strings.Contains(p, "frameRate")
+		}
+		if said != c.problem {
+			t.Errorf("%s: problems %q", c.settings, cfg.Check())
+		}
+	}
+	var none *Config
+	if none.Frames() != DefaultFrameRate {
+		t.Errorf("no settings: %d frames a second", none.Frames())
+	}
+}

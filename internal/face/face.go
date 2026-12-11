@@ -42,6 +42,9 @@ const (
 	Flat  // information, not a button: Name or Lines on black, State small, Icon optional
 )
 
+// AnimSpin turns a key's icon once a second: the circle of a running action.
+const AnimSpin = "spin"
+
 // Corner marks: what a press on a key opens.
 const (
 	MarkPage = "page" // a chevron: a page of keys on the deck
@@ -110,6 +113,13 @@ type Key struct {
 	Ring   *float64 // a countdown ring around the key, 1 full to 0 empty (the 60 s signing window)
 	Bright bool     // Big keys: the word in full ink without a frame (SYSTEM's minute, NEXT's need)
 	Tick   int      // a small square in the top-right corner that steps between two places (1, 2) while the deck reads well; 0 for none
+
+	// Motion. Anim names a motion the deck draws on the key frame by frame: AnimSpin turns its icon (an action
+	// running). Phase is where the motion is, from 0 up to 1, which the deck sets as it draws each frame. Fps is how
+	// many frames a second the key moves at; 0 is the settings' frameRate.
+	Anim  string
+	Phase float64
+	Fps   int
 
 	// Overlays drawn on top of any kind.
 	HoldFill  float64 // 0..1 while the key is held: fills from the bottom with "HOLD"

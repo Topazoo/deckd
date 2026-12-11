@@ -78,6 +78,8 @@ status and copy commands, and run nothing.
 | `launchers` | What START can begin from a copied link: `name`, `match` (a pattern the whole link must match), `dir` and `prompt` (`{link}` becomes the link) | none |
 | `apps` | Apps an action may bring forward by name, such as a password manager's signing prompt | 1Password |
 | `awakeHours` | How long KEEP AWAKE keeps the Mac awake, 1 to 24 | 8 |
+| `frameRate` | How many frames a second a moving key is drawn at (a running action's turning circle), 10 to 60; while the Stream Deck app is behind, a moving key's frame is dropped, not queued | 10, Elgato's guideline for keys a plugin draws through its app |
+| `frameTest` | Puts FRAME RATE on MORE: four keys turning at 10, 20, 30 and 60 frames a second, to see on your own device which rate looks smooth | off |
 | `usageUrl` | The page CLAUDE USED opens | Claude's usage settings |
 | `jiraKeys` | Your ticket projects: `"ACME"` finds ACME-1234 in a chat, and names a chat that has no better name | tickets are not looked for |
 | `labelDrop` | Words left out of the names the deck gives chats, such as your company's | none |
