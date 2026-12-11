@@ -50,7 +50,7 @@ func meetIn(mic, cam, hand string) apps.Call {
 }
 
 // A call key keeps its ident when its state turns over, so the word its press ends with shows on the new face and a
-// second tap waits for the first (note 58). Each tap names the way it goes, so a tap that lands after the state
+// second tap waits for the first. Each tap names the way it goes, so a tap that lands after the state
 // changed under it (the host muted him) does nothing instead of flipping it back.
 func TestACallKeyKeepsItsIdentWhenItsStateTurnsOver(t *testing.T) {
 	for _, c := range []struct {

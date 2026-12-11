@@ -77,7 +77,7 @@ func TestARunThatWaitsForYouIsAKeyOnCommands(t *testing.T) {
 	}
 }
 
-// With running in chats on, the hold goes into the chat that linked the run, so the chat sees it done (note 88); a
+// With running in chats on, the hold goes into the chat that linked the run, so the chat sees it done; a
 // busy chat makes the key wait, as a merge does.
 func TestAnApprovalGoesIntoTheChatThatAsked(t *testing.T) {
 	c := withRun(ready(chat("aa01", "release", "decide", "APPROVE", 2*time.Minute)), waitingFor("production"))
@@ -170,7 +170,7 @@ func TestApprovalNamesFit(t *testing.T) {
 }
 
 // The chat's own key names the approval, and when it is the one thing the chat waits on its hold approves it, as
-// its key on COMMANDS does (note 81); a busy chat's key says why it cannot.
+// its key on COMMANDS does; a busy chat's key says why it cannot.
 func TestTheChatKeyApprovesItsOneRun(t *testing.T) {
 	c := withRun(ready(chat("aa01", "release", "decide", "APPROVE", 2*time.Minute)), waitingFor("production"))
 	k := Layout(gatesOn(t, snapOf(c), "deploy", "run"))[0]

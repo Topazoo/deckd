@@ -1,5 +1,5 @@
 // Command drill drives the deck's real action code against the live Mac and GitHub, then checks the outcome
-// itself instead of trusting the handler's word (note 24: proof that it works all the way through). It writes
+// itself instead of trusting the handler's word (proof that it works all the way through). It writes
 // receipts to its own file, never to the deck's receipts log.
 //
 //	drill raise                       go to every live Claude Code chat, check the right tab came to the front

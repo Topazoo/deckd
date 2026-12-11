@@ -11,7 +11,7 @@ import (
 
 // A call key shows its press at once and takes only one: it says MUTING while the call has not reported, a second
 // tap meanwhile sends nothing (two quick taps used to mute and unmute again), and the word the press ends with stays
-// on the key when its face turns over to the new state (note 58: the mute "gives no indication").
+// on the key when its face turns over to the new state (a mute that showed nothing read as one that had not worked).
 func TestACallTapShowsItselfAndTakesOne(t *testing.T) {
 	g := newRig(t)
 	release := make(chan Outcome)

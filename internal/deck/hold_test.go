@@ -92,7 +92,7 @@ func mergeCommand() layout.Key {
 }
 
 // A hold on a key that cannot hold now says why and does nothing: six holds on a merge the deck would not do each
-// copied the command and went to its chat, and read as a hold that does not work (note 87). A tap still taps.
+// copied the command and went to its chat, and read as a hold that does not work. A tap still taps.
 func TestAHoldOnAKeyThatCannotHoldSaysWhy(t *testing.T) {
 	g := newRig(t)
 	g.set(2, mergeCommand())

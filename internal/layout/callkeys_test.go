@@ -11,7 +11,7 @@ import (
 	"github.com/topazoo/deckd/internal/render"
 )
 
-// Home's MIC and CAMERA (note 93). Out of a call, MIC is the Mac's microphone and CAMERA a label saying there is no
+// Home's MIC and CAMERA. Out of a call, MIC is the Mac's microphone and CAMERA a label saying there is no
 // call. In a call, both are the call's, and the call takes only the bottom row's last key, which opens its page: SLACK
 // and the browsers keep their places. A muted Mac shows on MIC, so MORE no longer needs a hold for it.
 func TestMicAndCameraOnHome(t *testing.T) {
@@ -91,7 +91,7 @@ func TestMicAndCameraOnHome(t *testing.T) {
 	}
 }
 
-// The call's page (note 84): mic, camera and sharing the screen first, then the hand, leaving on a hold and the call
+// The call's page: mic, camera and sharing the screen first, then the hand, leaving on a hold and the call
 // itself, with MORE in the corner it has on home. Sharing in Zoom is read from its menu, and CAN'T TELL when the menu
 // shows no item the deck knows; Meet and Teams have no share key, as the deck cannot share there.
 func TestTheCallPage(t *testing.T) {

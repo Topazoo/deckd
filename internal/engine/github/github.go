@@ -32,7 +32,7 @@ var AtlantisUser = ""
 
 // AtlantisOn is whether the deck reads Atlantis's comments: its plan links and the locks that stopped a plan (the
 // atlantis tool, config.ToolOn). Atlantis's statuses are read either way, so a plan that would change something keeps
-// its PR from merging before the apply. Not every developer uses Atlantis (note 63).
+// its PR from merging before the apply. Not every developer uses Atlantis.
 var AtlantisOn = false
 
 // PerCall is the most PRs one GraphQL query asks for. GitHub ends a request that runs past 10 s: 53 or 60 real PRs in
@@ -364,7 +364,7 @@ func codeAt(pr *rawPR, head time.Time) time.Time {
 
 // isAtlantis reports whether a comment's author is Atlantis itself: a GitHub App whose login names it, or the login
 // set as AtlantisUser. Any account can call itself atlantis-something and comment on a PR; its "Ran Plan" became the
-// plan key's link and its "plans discarded" stopped the apply (audit 2026-12-08, note 11).
+// plan key's link and its "plans discarded" stopped the apply (audit 2026-12-08).
 func isAtlantis(login, typename string) bool {
 	if AtlantisUser != "" && strings.EqualFold(login, AtlantisUser) {
 		return true
@@ -424,7 +424,7 @@ func Summarize(key string, pr *rawPR, now time.Time) PR {
 					if strings.HasPrefix(x.Context, "atlantis/") {
 						// Atlantis's own statuses are not CI: the Atlantis rules read them (readAtlantis). Counted as CI,
 						// an apply done a project at a time kept the overall status pending, so every later apply and
-						// the merge read CI RUNNING; and a deck without Atlantis must not count them (note 63).
+						// the merge read CI RUNNING; and a deck without Atlantis must not count them.
 						continue
 					}
 				}

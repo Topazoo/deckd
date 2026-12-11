@@ -1,0 +1,87 @@
+# Settings
+
+Settings live in `~/.config/deckd/config.json`. Every field is optional. When you save the file, deckd stops and the
+Stream Deck app starts it again with the new settings; a save that does not read changes nothing, and MORE
+on home says SETTINGS ERROR until the file reads again (`bin/deckd doctor` says what is wrong). An example (all values
+invented):
+
+```json
+{
+  "browser": "Dia",
+  "browsers": ["Dia", "Google Chrome"],
+  "ssoSession": "work",
+  "awsPortal": "https://example.awsapps.com/start",
+  "aws": {
+    "roles": ["dev-admin", "prod-read"],
+    "accounts": { "111111111111": "Dev", "222222222222": "Prod" },
+    "links": [{ "name": "PROD ACCESS REQUEST", "url": "https://forms.example.com/prod-access" }]
+  },
+  "slack": {
+    "team": "T0ABC1234",
+    "channels": [{ "name": "team-core", "id": "C0ABC1234" }]
+  },
+  "calendarEmail": "you@example.com",
+  "tools": ["atlantis"],
+  "gates": ["merge", "apply", "run", "deploy"]
+}
+```
+
+`bin/deckd doctor` reports any setting it could not use and why.
+
+`browser` is the app links open in. `browsers` lists the browsers whose tabs the deck shows. With two or more, the
+home key is BROWSERS, and its page has a key for each one that is open, in the order `browsers` names them; that key
+opens the browser's own tabs, the one you were on last first. A tap brings the tab forward in its own browser. Without
+`browsers`, the deck shows the tabs of `browser`. Name a browser as its app does (`Google Chrome`) or in a word
+(`Chrome`, `Edge`, `Brave`).
+
+Keys for tools not every developer uses stay off until the settings turn them on: Atlantis, AWS, Slack, a browser's
+tabs, and docs and team-site links. A tool is on when `tools` names it (`"tools": ["atlantis", "aws"]`) or when its
+own settings are there (`atlantisUser` for Atlantis; `ssoSession`, `aws` or `awsPortal` for AWS; `slack`; `browser` or
+`browsers`; `docs`; `sites`). A tool that is off has no keys, on home or on MORE, and the deck does not check AWS,
+Slack or the browser for it. Atlantis's statuses on a pull request are still read, so the deck still refuses to merge
+one whose plan was not applied. With none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED, MIC,
+CAMERA and MORE. Docs and team-site links, when on, are on the BROWSERS page and on MORE. An `atlantis apply` a chat
+leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`; otherwise COMMANDS TO RUN lists it to
+copy. `bin/deckd doctor` lists which tools are on.
+
+`gates` turns on the holds that change something: `merge` and `apply` for pull requests and plans, `run` for commands
+a chat leaves you, and `deploy` for approving a deployment a chat links to ([commands.md](commands.md#a-deployment-waiting-for-your-approval)). Without them, those keys show
+status and copy commands, and run nothing.
+
+## Every setting
+
+| Setting | What it does | When empty |
+| --- | --- | --- |
+| `grid` | Home as rows of tile names (`deckd doctor` lists the tiles; `link:<name>` and `script:<name>` add your own) | the default grid |
+| `tools` | Turns on the keys of tools not every developer uses: `atlantis`, `aws`, `slack`, `browser`, `docs`, `sites` | each is on only when its own settings are there |
+| `gates` | Turns on the holds that change something: `merge`, `apply`, `run`, `deploy` | holds show status and copy commands |
+| `githubLogin` | Whose pull requests the deck may merge | read from `gh api user` at start |
+| `trustedAuthors` | Other authors whose pull requests the deck may merge, such as bots you merge for | none |
+| `reviewBot` | A bot whose verdict since the last push must be "approved" before a merge | none |
+| `mergeMethod` | How a pull request page's hold merges when no chat offered its own merge line: `squash`, `merge` or `rebase` | `squash` |
+| `atlantisUser` | The GitHub login Atlantis comments as when it runs with a user token; setting it turns `atlantis` on | only a GitHub App named like Atlantis counts |
+| `browser` | The app web links open in, such as `"Safari"` | the system's default browser |
+| `browsers` | The browsers whose tabs the deck lists, such as `["Safari", "Google Chrome"]` | the one `browser` names |
+| `browserSkip` | Link patterns that open with the system default even when `browser` is set | none |
+| `ssoSession` | The AWS SSO session `aws sso login --sso-session` starts | the only one in `~/.aws/config` |
+| `awsPortal` | The AWS access portal the AWS key opens while you are signed in | the key only signs in |
+| `aws` | The AWS page: `roles` (profile names, most used first), `accounts` (names for account ids), `roleDrop` (words left out of role names) and `links` (pages before the roles) | every profile on the SSO session |
+| `slack` | The SLACK page: `team` (the workspace id, `T...`) and `channels` (`name` and `id`, `C...`) | the page only opens Slack |
+| `calendarEmail` | Your address in the calendar feed, so meetings you declined stay off the deck (the feed's address lives in the Keychain, never here) | declined meetings show |
+| `callRow` | The home row (1 to 3) a call takes; `-1`: never | `0`: the bottom row |
+| `docs` | Pages on the DOCS page (`name`, `url`), most used first | none |
+| `sites` | Pages pinned on the SITES page, after the ones your chats published or opened lately | only those from your chats |
+| `docsTitle`, `sitesTitle` | The words on the DOCS and SITES keys and atop their pages | DOCS and SITES |
+| `links` | Named web pages a home key can open: `link:<name>` in the grid | none |
+| `scripts` | Keys made by your own programs: `script:<name>` in the grid ([EXTENDING.md](../EXTENDING.md#a-key-without-go-script-keys)) | none |
+| `folders` | Where NEW CHAT starts a chat (`name`, `dir`), most used first | the folders your recent chats ran in |
+| `launchers` | What START can begin from a copied link: `name`, `match` (a pattern the whole link must match), `dir` and `prompt` (`{link}` becomes the link) | none |
+| `apps` | Apps an action may bring forward by name, such as a password manager's signing prompt | 1Password |
+| `awakeHours` | How long KEEP AWAKE keeps the Mac awake, 1 to 24 | 8 |
+| `usageUrl` | The page CLAUDE USED opens | Claude's usage settings |
+| `jiraKeys` | Your ticket projects: `"ACME"` finds ACME-1234 in a chat, and names a chat that has no better name | tickets are not looked for |
+| `labelDrop` | Words left out of the names the deck gives chats, such as your company's | none |
+| `repoDrop`, `repoShort` | Words dropped from repository names on keys, and shorter forms for others | names as they are |
+| `autoApprove` | Approves one colleague's pull requests that a review bot approved since their last commit, while a hold on the deck has it on, for `hours` (1 to 12, default 5): `name`, `author`, `owners`, `bot`, `marker` | off |
+
+`bin/deckd doctor` reports any setting it could not use, and why.

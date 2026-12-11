@@ -23,7 +23,7 @@ func rawWithChecks(t *testing.T, nodes ...string) *rawPR {
 // Atlantis's own statuses are not CI. An apply done one project at a time keeps the overall atlantis/apply status
 // pending ("1/3 projects applied."), so every later apply and the merge read CI RUNNING; a failed apply made the
 // retry read CI FAILS (41 of 57 applies on a PR's final head, audit 2026-12-08). The Atlantis rules read these
-// statuses on their own, and a deck without Atlantis must not count them either (note 63).
+// statuses on their own, and a deck without Atlantis must not count them either.
 func TestAtlantisStatusesAreNotCI(t *testing.T) {
 	pr := Summarize("acme/infra#7", rawWithChecks(t,
 		`{"context": "ci/build", "state": "SUCCESS", "description": "ok"}`,

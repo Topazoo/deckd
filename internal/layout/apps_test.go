@@ -134,7 +134,7 @@ func TestBrowserPageListsRecentTabsFirst(t *testing.T) {
 	}
 }
 
-// With Dia and Chrome listed (note 92), home has BROWSERS, counting all their tabs. Its page has a key for each open
+// With Dia and Chrome listed, home has BROWSERS, counting all their tabs. Its page has a key for each open
 // browser, in the order the settings name them, with its own count; a press opens that browser's tabs, the one you
 // were on last first, each key in its own browser. A browser that is not open has no key. Until macOS lets the deck
 // read Chrome, home says ALLOW ACCESS and Chrome's key is the one that opens the setting.
@@ -277,7 +277,7 @@ func TestTabKeysShowAllTheirWords(t *testing.T) {
 	}
 }
 
-// gridWithoutMic is the home grid before note 93: no MIC or CAMERA, so a call takes the bottom row.
+// gridWithoutMic is a home grid with no MIC or CAMERA, as the default once was, so a call takes the bottom row.
 var gridWithoutMic = [][]string{
 	{"chats", "chats", "chats", "allchats", "newchat"},
 	{"aws", "commands", "plans", "prs", "usage"},

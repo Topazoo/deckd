@@ -75,11 +75,11 @@ func TestCommandWordsNameWhatACommandRuns(t *testing.T) {
 // A chat whose name is too long for the line under a command keeps its first words there, so you can tell which chat
 // left it ("FROM A CHAT" said nothing when three chats had commands).
 func TestCommandsSayWhichChatEvenWhenItsNameIsLong(t *testing.T) {
-	s := snapOf(withGate(chat("cc03", "receipt upload single card", "decide", "RUN", time.Minute), "npm login", nil))
+	s := snapOf(withGate(chat("cc03", "image upload single file", "decide", "RUN", time.Minute), "npm login", nil))
 	x := inp(t, s, NewMemory())
 	x.View = View{Name: "commands"}
 	st := Layout(x)[2].Face.State
-	if st == "FROM A CHAT" || st == "" || !strings.HasPrefix("RECEIPT UPLOAD SINGLE CARD", st) {
+	if st == "FROM A CHAT" || st == "" || !strings.HasPrefix("IMAGE UPLOAD SINGLE FILE", st) {
 		t.Fatalf("state %q", st)
 	}
 }

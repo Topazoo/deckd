@@ -32,7 +32,7 @@ func absDiff(a, b uint8) int {
 }
 
 // A quiet tile's state line takes its StateLane's colour, as a count's does: MORE's HOLD TO UNMUTE MIC (the Mac's mic
-// is off, so nobody hears you in any call) drew in the same grey as every other word, and did not stand out (note 58).
+// is off, so nobody hears you in any call) drew in the same grey as every other word, and did not stand out.
 func TestAQuietTilesStateLineTakesItsStateLane(t *testing.T) {
 	k := face.Key{Kind: face.Tile, Icon: "dots-three-outline", Name: "MORE", State: "HOLD TO UNMUTE MIC", Lane: face.Quiet, StateLane: face.Turn}
 	if n := inkIn(t, k, tAmber, 110, 144); n < 40 {

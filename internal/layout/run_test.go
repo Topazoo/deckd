@@ -96,7 +96,7 @@ func TestAChatStalledOnACommandRunsItOnAHold(t *testing.T) {
 		t.Fatalf("face %+v, tap %+v, ident %q", k.Face, k.Tap, k.Ident)
 	}
 	// While the chat cannot take the keys, its key has no hold and held says why: RUN? over a hold that set the chat
-	// aside read as a hold that does not work (note 87). A chat with no tab has no key on home.
+	// aside read as a hold that does not work. A chat with no tab has no key on home.
 	for _, c := range []struct {
 		mut func(*live.SessionSnap)
 		why string
@@ -157,7 +157,7 @@ func TestAChatWithSeveralCommandsOpensItsCommands(t *testing.T) {
 }
 
 // On COMMANDS a hold runs each command: in its chat for a command the chat can take now, through the PR page's own
-// checked merge for a merge. A command that cannot run now has no hold, and its key says why when held (note 87: six
+// checked merge for a merge. A command that cannot run now has no hold, and its key says why when held (six
 // holds on a merge that could not run each copied the command and went to its chat).
 func TestCommandsPageHolds(t *testing.T) {
 	p := pr("acme/widgets#11")
@@ -183,14 +183,14 @@ func TestCommandsPageHolds(t *testing.T) {
 	if k, _ := keyOf(keys, "cmd:aa01"); k.NoHold != nil {
 		t.Errorf("aa01 runs, yet says %+v", k.NoHold)
 	}
-	// a merge goes into its chat after the deck's checks (note 88), with the merge's own longer hold
+	// a merge goes into its chat after the deck's checks, with the merge's own longer hold
 	if k, _ := keyOf(keys, "cmd:cc03"); k.Hold == nil || k.Hold.Kind != "gateInChat" || k.Hold.Session != "cc03" ||
 		k.HoldMs != int(GateHold.Milliseconds()) || k.Face.HoldWord != "MERGE IN CHAT" {
 		t.Errorf("cc03 (merge): hold %+v %d ms word %q", k.Hold, k.HoldMs, k.Face.HoldWord)
 	}
 }
 
-// A merge a chat asked for runs in that chat, after the deck's checks, so the chat sees it done (note 88): the hold
+// A merge a chat asked for runs in that chat, after the deck's checks, so the chat sees it done: the hold
 // types the command the deck checked, pinned to the head the key showed, into that chat. While the chat is busy the
 // key waits and says so. A chat the deck cannot type into (no tab, an older Claude Code) has its merge run by the
 // deck, as does a PR no chat asks to merge, and every merge while running in chats is off.
@@ -457,7 +457,7 @@ func TestCommandKeysThatCannotHoldSayWhy(t *testing.T) {
 }
 
 // A chat that left a command but is working again (a Stop hook's follow-up, a task report) cannot take the keys: its
-// key has no hold, and held it says CHAT IS BUSY where it went to the chat or set it aside (note 87). Idle again, its
+// key has no hold, and held it says CHAT IS BUSY where it went to the chat or set it aside. Idle again, its
 // hold runs the command.
 func TestABusyChatWithACommandSaysWhyAHoldCannotRunIt(t *testing.T) {
 	s := withGate(chat("aa01", "deck work", "decide", "RUN", time.Minute), "echo deckd-run-test", nil)

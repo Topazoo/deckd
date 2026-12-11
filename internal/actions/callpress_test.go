@@ -86,8 +86,8 @@ func meetCall(mic, cam, hand string) apps.Call {
 	return apps.Call{App: "meet", URL: "https://meet.google.com/abc-defg-hij", Joined: true, Mic: mic, Cam: cam, Hand: hand, Leave: true}
 }
 
-// A call key's press says DONE once the call reports the state it was for, and only then (note 58: the mute "gives no
-// indication"). The key has turned over by then, so it reads DONE over MUTED.
+// A call key's press says DONE once the call reports the state it was for, and only then (a mute that showed
+// nothing read as one that had not worked). The key has turned over by then, so it reads DONE over MUTED.
 func TestACallPressSaysWhatItDid(t *testing.T) {
 	for _, c := range []struct{ ctl, want string }{
 		{"mic", "off"},

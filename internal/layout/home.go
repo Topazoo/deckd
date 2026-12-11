@@ -77,7 +77,7 @@ func tile(name string) (Tile, bool) {
 
 // DefaultGrid is the MK.2 home: chats on top, then what to do in the order it has to happen (sign in, run what a chat
 // left, apply, merge) with Claude use at the end, then Slack, the browsers, the microphone and the camera, and MORE.
-// Docs and team sites are on the BROWSERS page and on MORE: they are places to go, not something to do (note 93).
+// Docs and team sites are on the BROWSERS page and on MORE: they are places to go, not something to do.
 // Config "grid" replaces it; a link key needs config "links".
 var DefaultGrid = [][]string{
 	{"chats", "chats", "chats", "allchats", "newchat"},
@@ -516,7 +516,7 @@ func moreKey(in Input) Key {
 	switch awake, approving := awakeNow(in), in.Auto.On; {
 	case macMuted(in) && !onHome(in, "mic"): // with MIC on home, MIC says so and a tap there unmutes
 		// Nobody hears you in any call. The key says so and what to do about it: a hold unmutes the Mac, a tap still
-		// opens MORE. It used to say only MAC MIC MUTED, so a press meant to unmute opened MORE (note 58).
+		// opens MORE. It used to say only MAC MIC MUTED, so a press meant to unmute opened MORE.
 		k.Face.State, k.Face.StateLane = "HOLD TO UNMUTE MIC", face.Turn
 		k.Hold, k.HoldMs = &Action{Kind: "macMic", Text: "on", Label: "unmute the Mac's microphone"}, int(DoHold.Milliseconds())
 	case settingsProblem() != "": // the SETTINGS key behind MORE opens the file

@@ -25,7 +25,7 @@ func rawWithComment(t *testing.T, login, typename, body string) *rawPR {
 // Only Atlantis's own comments are read as Atlantis: a GitHub App whose login names it, or the login set as
 // atlantisUser for an Atlantis that runs with a user token. Any account can call itself atlantis-something and
 // comment on a PR; its "Ran Plan" would become the plan key's link, and "plans discarded" would stop the apply
-// (audit 2026-12-08, note 11).
+// (audit 2026-12-08).
 func TestOnlyAtlantisItselfIsReadAsAtlantis(t *testing.T) {
 	AtlantisOn = true
 	t.Cleanup(func() { AtlantisUser, AtlantisOn = "", false })

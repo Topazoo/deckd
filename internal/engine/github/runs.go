@@ -14,7 +14,7 @@ import (
 )
 
 // WorkflowRun is one GitHub Actions run a chat pointed you to, as GitHub last said, with the environments that wait
-// for a reviewer before the run's deployment jobs go on (note 96: a publish waiting for an npm approval).
+// for a reviewer before the run's deployment jobs go on (a publish waiting for an npm approval).
 type WorkflowRun struct {
 	Key        string    `json:"key"` // "owner/repo/runs/123" (RunKey)
 	Repo       string    `json:"repo"`

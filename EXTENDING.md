@@ -113,10 +113,10 @@ The lanes, from `internal/face`:
 | Lane | Looks | Means |
 | --- | --- | --- |
 | `Turn` | amber fill | your move: something waits on you |
-| `Decide` | orange, framed | a decision waits on you (a question, a permission prompt) |
-| `Work` | blue | busy |
-| `Stall` | red | stuck or failed |
-| `OK` | green | done |
+| `Decide` | amber fill, as `Turn` | a decision waits on you (a question, a permission prompt) |
+| `Work` | blue words | busy |
+| `Stall` | red fill | stuck or failed, and a press fixes it |
+| `OK` | green words | done, or passed |
 | `Quiet` | grey | nothing to do |
 | `Warn` | amber words, no fill | nothing to press, but close to a limit (a low battery) |
 | `Notice` | red words, no fill | nothing to press, but worth knowing |

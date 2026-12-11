@@ -57,7 +57,7 @@ func browserKey(in Input) Key {
 
 // browserPage: where to go (docs, sites, artifacts), then the browser's tabs, the ones you were on lately first. With
 // two or more browsers, a key for each open one instead, in the order the settings name them, which opens that
-// browser's tabs: each list stays short, and you know which browser a tab is in (note 92).
+// browser's tabs: each list stays short, and you know which browser a tab is in.
 func browserPage(in Input) (string, string, []Key) {
 	if in.View.ID != "" {
 		return browserTabsPage(in, in.View.ID)
@@ -572,9 +572,9 @@ func callCamKey(in Input) Key {
 		Tap: &Action{Kind: "call", Text: "cam", Want: "off", Label: "camera off"}, Ident: "call:cam"}
 }
 
-// micKey is home's MIC (tile "mic", note 93). In a call whose mic the deck reads, it is the call's own mute, so the
+// micKey is home's MIC (tile "mic"). In a call whose mic the deck reads, it is the call's own mute, so the
 // app shows it too. Otherwise it is the Mac's microphone, which mutes you in any app, even a call the deck cannot
-// read (a Slack huddle, a Meet tab without the extension). Both states of each keep one ident (note 58).
+// read (a Slack huddle, a Meet tab without the extension). Both states of each keep one ident.
 func micKey(in Input) Key {
 	if callOn(in) && in.Apps.Call.Mic != "" {
 		return callMicKey(in)
@@ -586,7 +586,7 @@ func micKey(in Input) Key {
 	return flatKey("microphone", "MIC", "NOT FOUND", face.Quiet, "mic:none") // no input device, or its level would not read
 }
 
-// cameraKey is home's CAMERA (tile "camera", note 93): the call's camera, as read. With no call there is nothing for
+// cameraKey is home's CAMERA (tile "camera"): the call's camera, as read. With no call there is nothing for
 // it to do (macOS has no camera switch outside an app), so it says so on black, as a label.
 func cameraKey(in Input) Key {
 	c := in.Apps.Call
@@ -649,7 +649,7 @@ func callPageState(in Input) string {
 	return state
 }
 
-// callPage is the call's controls: mic, camera and sharing the screen first (note 84), then the hand, leaving (a
+// callPage is the call's controls: mic, camera and sharing the screen first, then the hand, leaving (a
 // hold) and the call itself. MORE keeps its corner, as on home, where the call has taken its place.
 func callPage(in Input) [N]Key {
 	more := moreKey(in)

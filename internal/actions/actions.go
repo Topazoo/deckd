@@ -105,7 +105,7 @@ type Env struct {
 	Snap     func() live.Snapshot
 	Fetch    gates.Fetcher
 	Exec     gates.Exec
-	// FetchRun and Reviews read a GitHub Actions run, and its review history, for an approval's hold (note 96).
+	// FetchRun and Reviews read a GitHub Actions run, and its review history, for an approval's hold.
 	FetchRun gates.RunFetcher
 	Reviews  func(ctx context.Context, repo string, id int64) ([]github.Review, error)
 	Run      Runner // starts outside programs; replaced in tests
