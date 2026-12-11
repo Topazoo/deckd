@@ -2,12 +2,15 @@ package deck
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/topazoo/deckd/internal/actions"
+	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
@@ -166,5 +169,113 @@ func TestAPanickingTileCostsOnlyItself(t *testing.T) {
 	}
 	if home[4].Face.Name != "MORE" {
 		t.Fatalf("the rest of home did not draw: %+v", home[4].Face)
+	}
+}
+
+// A browser registered here is one the deck can read, with each script in its place.
+func TestABrowserRegisteredHereIsOneTheDeckReads(t *testing.T) {
+	RegisterBrowser("Test Browser", "return \"NOTRUNNING\"", "return \"ok\"")
+	if !slices.Contains(apps.Browsers(), "Test Browser") {
+		t.Fatalf("browsers: %q", apps.Browsers())
+	}
+	var got apps.Browser
+	registerBrowser = func(_ string, b apps.Browser) { got = b }
+	t.Cleanup(func() { registerBrowser = apps.RegisterBrowser })
+	RegisterBrowser("Other Browser", "the list", "the focus")
+	if got.List != "the list" || got.Focus != "the focus" {
+		t.Fatalf("scripts %+v", got)
+	}
+}
+
+// Program finds a program the short PATH would miss; RunProgram runs one; Problems names what does not draw.
+func TestProgramsAndProblems(t *testing.T) {
+	if p := Program("sh"); p != "/bin/sh" {
+		t.Fatalf("sh is at %q", p)
+	}
+	if p := Program("no-such-program-here"); p != "no-such-program-here" {
+		t.Fatalf("a missing program: %q", p)
+	}
+	if p := Program("../bin/sh"); p != "../bin/sh" {
+		t.Fatalf("a path: %q", p)
+	}
+	first, second := t.TempDir(), t.TempDir()
+	for _, f := range []string{filepath.Join(first, "both"), filepath.Join(second, "both"), filepath.Join(second, "tool")} {
+		if err := os.WriteFile(f, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(first, "tool"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := programDirs
+	programDirs = []string{first, second}
+	t.Cleanup(func() { programDirs = old })
+	if p := Program("both"); p != filepath.Join(first, "both") {
+		t.Fatalf("the first folder wins: %q", p)
+	}
+	if p := Program("tool"); p != filepath.Join(second, "tool") {
+		t.Fatalf("a folder is no program: %q", p)
+	}
+	out, err := RunProgram(context.Background(), "/bin/echo", "clear", "sky")
+	if err != nil || strings.TrimSpace(string(out)) != "clear sky" {
+		t.Fatalf("run: %q %v", out, err)
+	}
+	if p := Problems(Key{Face: Face{Icon: "cloud", Words: "SKY", State: "CLEAR"}}); len(p) != 0 {
+		t.Fatalf("a key that draws: %q", p)
+	}
+	icons := Icons()
+	if len(icons) < 50 || !slices.Contains(icons, "cloud") || !slices.IsSorted(icons) {
+		t.Fatalf("icons: %d, sorted %v", len(icons), slices.IsSorted(icons))
+	}
+	bad := Problems(Key{Face: Face{Icon: "no-such-icon", Words: "A SKY FAR TOO WIDE FOR ANY KEY TO HOLD AT ALL ANYWHERE"}})
+	if len(bad) < 2 {
+		t.Fatalf("an unknown icon and words too long: %q", bad)
+	}
+}
+
+// Press runs a key's action through deckd's rules: a Do refused on a tap, an unknown kind, receipts first, a dry run,
+// deckd's own actions answered from the key, and a key with nothing for the press.
+func TestPressRunsAnActionThroughTheDecksRules(t *testing.T) {
+	ran := 0
+	RegisterAction("test-press-do", Do, func(ctx context.Context, env Env, a Action) Outcome {
+		if env.DryRun {
+			return Outcome{OK: true, Word: "DRY RUN"}
+		}
+		if _, err := env.Run(ctx, "/bin/echo", a.Text); err != nil {
+			return Outcome{Word: "FAILED"}
+		}
+		return Outcome{OK: true, Word: "DONE", Lines: []string{"DONE", a.ID}}
+	})
+	ctx := context.Background()
+	receipts := filepath.Join(t.TempDir(), "receipts.jsonl")
+	env := Env{Run: func(context.Context, string, ...string) ([]byte, error) { ran++; return nil, nil }}
+	do := Run("test-press-do", "7", "text", "a test")
+	if o := Press(ctx, Key{Tap: do}, false, env, receipts); o.OK || o.Word != "HOLD IT" || ran != 0 {
+		t.Fatalf("a Do on a tap: %+v, ran %d", o, ran)
+	}
+	if o := Press(ctx, Key{Hold: do}, true, Env{DryRun: true, Run: env.Run}, receipts); o.Word != "DRY RUN" || ran != 0 {
+		t.Fatalf("a dry run: %+v, ran %d", o, ran)
+	}
+	if o := Press(ctx, Key{Tap: Open("https://example.com", ""), Hold: do}, true, env, receipts); !o.OK || o.Word != "DONE" ||
+		len(o.Lines) != 2 || o.Lines[1] != "7" || ran != 1 {
+		t.Fatalf("a hold: %+v, ran %d", o, ran)
+	}
+	b, err := os.ReadFile(receipts)
+	if err != nil || strings.Count(string(b), "\n") != 4 || !strings.Contains(string(b), "test-press-do") {
+		t.Fatalf("receipts, a start and an end for each run: %q %v", b, err)
+	}
+	for _, a := range []*Action{Open("https://example.com", ""), Copy("text", ""), GoTo("sky", "")} {
+		if o := Press(ctx, Key{Tap: a}, false, env, receipts); !o.OK || ran != 1 {
+			t.Fatalf("deckd's own %s: %+v, ran %d", a.Kind, o, ran)
+		}
+	}
+	if o := Press(ctx, Key{Tap: Run("test-press-nobody", "", "", "")}, false, env, receipts); o.Word != "UNKNOWN" {
+		t.Fatalf("an unknown kind: %+v", o)
+	}
+	if o := Press(ctx, Key{Tap: do}, true, env, receipts); o.Word != "NOTHING" {
+		t.Fatalf("a hold on a key with no hold: %+v", o)
+	}
+	if o := Press(ctx, Key{Hold: do}, true, Env{}, receipts); o.Word != "FAILED" {
+		t.Fatalf("an Env with no Run: %+v", o)
 	}
 }

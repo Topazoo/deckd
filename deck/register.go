@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/topazoo/deckd/internal/actions"
+	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/layout"
 	"github.com/topazoo/deckd/internal/sources"
@@ -49,6 +50,18 @@ func RegisterAction(kind string, effect Effect, run func(ctx context.Context, en
 		return actions.Result{OK: o.OK, Word: o.Word, Lines: o.Lines}
 	}})
 }
+
+// RegisterBrowser adds a browser the deck reads tabs from and opens links in, by its app's name ("Some Browser"), as
+// two AppleScript scripts. list prints one record per tab, records split by character 30 and fields by character 31:
+// window id, tab id, "true" for the tab in front of its window, "true" when pinned, URL, title; it prints NOTRUNNING
+// when the browser is not open. focus runs with two arguments, a window id and a tab id (always arguments, never put
+// into the script's text), brings that tab and its window forward and prints "ok". The settings' "browser" names the
+// browser the deck uses.
+func RegisterBrowser(app, list, focus string) {
+	registerBrowser(app, apps.Browser{List: list, Focus: focus})
+}
+
+var registerBrowser = apps.RegisterBrowser // a test sees what reaches it
 
 func runnerOf(env *actions.Env) func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	if env.Run.Output != nil {
