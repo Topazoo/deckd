@@ -93,6 +93,13 @@ type Config struct {
 	MergeMethod string `json:"mergeMethod,omitempty"`
 	// AwakeHours is how long KEEP AWAKE keeps the Mac awake, 1 to 24. Default: 8.
 	AwakeHours int `json:"awakeHours,omitempty"`
+	// FrameRate is how many frames a second a moving key is drawn at (a running action's circle), 10 to 60. Default
+	// 10: Elgato's guideline for keys a plugin draws through its app. Faster needs the app to keep up; deckd drops a
+	// moving key's frame rather than queue it while the app is behind.
+	FrameRate int `json:"frameRate,omitempty"`
+	// FrameTest puts FRAME RATE on MORE: four keys turning at 10, 20, 30 and 60 frames a second, to see on your own
+	// device which rate looks smooth before you choose frameRate.
+	FrameTest bool `json:"frameTest,omitempty"`
 	// AWS is the AWS page: which roles it lists and names for their accounts.
 	AWS AWS `json:"aws,omitempty"`
 	// Slack is the SLACK page: the workspace and the channels it opens.
@@ -300,6 +307,13 @@ func private(path string) error {
 }
 
 func (c *Config) fill() {
+	switch {
+	case c.FrameRate == 0:
+		c.FrameRate = DefaultFrameRate
+	case c.FrameRate < DefaultFrameRate || c.FrameRate > MaxFrameRate:
+		c.problems = append(c.problems, fmt.Sprintf("frameRate %d is not 10 to 60 frames a second; %d is used", c.FrameRate, DefaultFrameRate))
+		c.FrameRate = DefaultFrameRate
+	}
 	switch c.MergeMethod {
 	case "":
 		c.MergeMethod = "squash"
@@ -604,6 +618,21 @@ func (c *Config) Login(gh string) string {
 		return l
 	}
 	return ""
+}
+
+// DefaultFrameRate and MaxFrameRate bound frameRate: Elgato's guideline for keys drawn through its app, and the
+// most frames a second a moving key is drawn at.
+const (
+	DefaultFrameRate = 10
+	MaxFrameRate     = 60
+)
+
+// Frames is how many frames a second a moving key is drawn at: the settings' frameRate, or the default.
+func (c *Config) Frames() int {
+	if c == nil || c.FrameRate < DefaultFrameRate || c.FrameRate > MaxFrameRate {
+		return DefaultFrameRate
+	}
+	return c.FrameRate
 }
 
 // KeepAwakeHours is KEEP AWAKE's length: the settings' awakeHours, or 8 when unset or out of range.

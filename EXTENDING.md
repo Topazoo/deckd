@@ -107,6 +107,8 @@ What a key shows (`face.Key`):
 | `Icon` | a file in `internal/render/icons`, without `.svg`; there are about 60, so check `ls internal/render/icons` before you plan a key around one |
 | `Lane` | the key's colour, which always means a state (below) |
 | `Mark` | `MarkPage` (a chevron: opens a page of keys) or `MarkOut` (an arrow: opens something on the Mac) |
+| `Anim` | a motion the deck draws frame by frame: `face.AnimSpin` turns the key's icon once a second; empty for a still key |
+| `Fps` | how many frames a second the key moves at; 0 is the settings' `frameRate`. The deck sets `Phase` itself |
 
 The lanes, from `internal/face`:
 

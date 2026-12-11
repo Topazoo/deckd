@@ -245,7 +245,7 @@ func (d *drawer) tile(k face.Key) {
 		if hasState {
 			x, y, s = 49, 10, 46
 		}
-		if !d.c.icon(k.Icon, x, y, s, iconCol) {
+		if !d.keyIcon(k, k.Icon, x, y, s, iconCol) {
 			d.overflow("icon", k.Icon, 0, 0)
 		}
 	}
@@ -339,7 +339,7 @@ func (d *drawer) holdFrame(k face.Key, iconCol, wordCol color.NRGBA) {
 		d.center("KEEP HOLDING", 40, 23, wordCol, fontLabel, wordsW, "words")
 		d.center("TO "+w, 72, 23, wordCol, fontLabel, wordsW, "hold word")
 	} else {
-		if k.Icon != "" && !d.c.icon(k.Icon, 54, 8, 36, iconCol) {
+		if k.Icon != "" && !d.keyIcon(k, k.Icon, 54, 8, 36, iconCol) {
 			d.overflow("icon", k.Icon, 0, 0)
 		}
 		d.center("KEEP HOLDING", 72, 23, wordCol, fontLabel, wordsW, "words")
@@ -712,7 +712,7 @@ func (d *drawer) flat(k face.Key) {
 		if hasState {
 			y = 12
 		}
-		if !d.c.icon(k.Icon, 49, y, 46, iconCol) {
+		if !d.keyIcon(k, k.Icon, 49, y, 46, iconCol) {
 			d.overflow("icon", k.Icon, 0, 0)
 		}
 		if hasState {
@@ -904,7 +904,11 @@ func (d *drawer) tileFlash(k face.Key) {
 	}
 	d.c.fillRect(0, 0, keySize, keySize, colBlack)
 	d.background(bg, flat)
-	d.c.icon(icon, 49, 12, 46, iconCol)
+	if k.FlashBusy {
+		d.keyIcon(k, icon, 49, 12, 46, iconCol) // the running circle turns while the key spins
+	} else {
+		d.c.icon(icon, 49, 12, 46, iconCol)
+	}
 	word := strings.ToUpper(strings.TrimSpace(k.Flash))
 	lines, sz, ok := fitLines(strings.Fields(word), nil, 26, []float64{22, 20}, fontLabel, wordsW)
 	if !ok {

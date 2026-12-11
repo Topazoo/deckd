@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/topazoo/deckd/internal/face"
 )
 
 // Icons are Phosphor Icons, bold weight (MIT, see icons/LICENSE): each file is one path on a 256 x 256 grid, filled
@@ -77,21 +79,43 @@ func iconOps(name string) ([]pathOp, error) {
 // icon fills an icon in a size x size square with its top-left corner at (x, y). It reports false, drawing nothing,
 // when there is no such icon.
 func (c *canvas) icon(name string, x, y, size float64, col color.NRGBA) bool {
+	return c.iconTurned(name, x, y, size, 0, col)
+}
+
+// iconTurned is icon turned clockwise around the square's centre by turn of a whole turn (0 to 1). Turning every
+// point of a curve turns the curve, so the outline stays exact.
+func (c *canvas) iconTurned(name string, x, y, size, turn float64, col color.NRGBA) bool {
 	ops, err := iconOps(name)
 	if err != nil {
 		return false
 	}
 	s := size / iconGrid
+	sin, cos := math.Sincos(2 * math.Pi * turn)
+	cx, cy := x+size/2, y+size/2
 	var p path
 	for _, o := range ops {
 		q := o
 		for i := 0; i < npts(o.op); i++ {
-			q.p[i] = [2]float64{x + o.p[i][0]*s, y + o.p[i][1]*s}
+			px, py := x+o.p[i][0]*s, y+o.p[i][1]*s
+			if turn != 0 {
+				dx, dy := px-cx, py-cy
+				px, py = cx+dx*cos-dy*sin, cy+dx*sin+dy*cos
+			}
+			q.p[i] = [2]float64{px, py}
 		}
 		p.ops = append(p.ops, q)
 	}
 	c.fill(&p, col)
 	return true
+}
+
+// keyIcon draws one of the key's own icons, turned as far as its motion has gone when it spins.
+func (d *drawer) keyIcon(k face.Key, name string, x, y, size float64, col color.NRGBA) bool {
+	turn := 0.0
+	if k.Anim == face.AnimSpin {
+		turn = k.Phase - math.Floor(k.Phase)
+	}
+	return d.c.iconTurned(name, x, y, size, turn, col)
 }
 
 // parsePathData reads an SVG path's d attribute into absolute M, L, Q, C and Z operations. Arcs become cubic curves

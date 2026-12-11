@@ -217,6 +217,9 @@ func morePage(in Input) [N]Key {
 		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: icon, Name: a, Lane: face.Quiet, Mark: face.MarkOut},
 			Tap: &Action{Kind: "app", Text: a, Label: "open " + a}, Ident: "more:app:" + a})
 	}
+	if k, ok := framesKey(in); ok {
+		items = append(items, k)
+	}
 	if ReceiptsPath != "" {
 		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "receipt", Name: "DECK LOG", State: "WHAT IT DID", Lane: face.Quiet, Mark: face.MarkOut},
 			Tap: &Action{Kind: "file", Path: ReceiptsPath, Label: "open the deck log"}, Ident: "more:log"})
