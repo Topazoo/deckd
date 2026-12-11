@@ -100,6 +100,7 @@ answer is the manifest:
 | `version` | its own version, for `deckd doctor` |
 | `tiles`, `pages` | its tiles and pages, each named once: lower-case letters, digits and dashes, at most 32 |
 | `actions` | its kinds of action, named the same way, each with its `effect`: `go` for one that opens, brings forward or copies, which a tap may run; `do` for one that changes something, which only a completed hold runs |
+| `layouts` | screens laid out in its code: `"home"`, as rows of tile names (its own as `<name>:<tile>`), and its pages by their own names, as rows of `back`, `title`, the page's keys by name (the part of a key's `id` after `<page>/`, or the whole `id`), `blank` for a key left empty, and `""` for a spot its other keys fill in reading order; each 3 rows of 5. The settings' `layouts` for a screen win |
 | `subscribe` | what it wants of deckd's state, any of: `chats`, `pullRequests`, `commands`, `usage`, `aws`, `call`, `granola`, `slack`, `tabs`, `meetings`, `mac` (see [state](#state)) |
 
 Then deckd sends `initialized`, and the extension's keys show. Send keys only after the answer: deckd does not yet
@@ -186,6 +187,10 @@ the page shows LOADING.
 ```
 
 `page/close` comes a second after the page was last drawn. Keep a page fresh between the two.
+
+The deck draws BACK, the title (with `state` as its line), then the keys in reading order, with NEXT when they do
+not fit. A page with a layout, in the manifest's `layouts` or the settings', is drawn by it instead: BACK, the title
+and the keys it names where it says, and the page's other keys in its `""` spots in reading order.
 
 ### state
 

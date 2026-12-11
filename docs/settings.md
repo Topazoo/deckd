@@ -53,6 +53,7 @@ status and copy commands, and run nothing.
 | Setting | What it does | When empty |
 | --- | --- | --- |
 | `grid` | Home as rows of tile names (`deckd doctor` lists the tiles; `link:<name>`, `script:<name>` and an extension's `<name>:<tile>` add your own) | the default grid |
+| `layouts` | Screens laid out as rows of names, by screen: `"home"` as `grid` does (give one of the two), and an extension's page as `"<extension>:<page>"`, whose names are `back`, `title`, the page's own keys by name, `blank` for a key left empty, and `""` for a spot its other keys fill in reading order. A layout here wins over one in the extension's code; `deckd doctor` says where each comes from | the extension's own layout, else BACK, the title and the keys in reading order |
 | `tools` | Turns on the keys of tools not every developer uses: `atlantis`, `aws`, `slack`, `browser`, `docs`, `sites` | each is on only when its own settings are there |
 | `gates` | Turns on the holds that change something: `merge`, `apply`, `run`, `deploy` | holds show status and copy commands |
 | `githubLogin` | Whose pull requests the deck may merge | read from `gh api user` at start |

@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/layout"
 	"github.com/topazoo/deckd/internal/version"
 	"github.com/topazoo/deckd/internal/wire"
 )
@@ -144,7 +145,7 @@ func newHost(cfg *config.Config, log func(string, ...any), kick func(), t timing
 			log("extension %q: not started (deckd doctor says why)", name)
 			continue
 		}
-		x := &ext{name: name, command: xc.Command, settings: xc.Settings, places: placesOf(cfg.Grid, name), log: log,
+		x := &ext{name: name, command: xc.Command, settings: xc.Settings, places: placesOf(cfg.HomeGrid(), name), log: log,
 			kick: kick, t: t, warned: map[string]bool{}}
 		regMu.Lock()
 		current[name] = x
@@ -492,6 +493,7 @@ func (x *ext) accept(c *conn, m Manifest) {
 				x.name, a.Kind)
 		}
 	}
+	declareLayouts(x.name, m)
 	x.mu.Lock()
 	x.man, x.c, x.status, x.why = m, c, running, ""
 	x.tiles, x.pages, x.order = map[string][]wire.Key{}, map[PageRef]PageSet{}, nil
@@ -950,6 +952,7 @@ func Check(ctx context.Context, cfg *config.Config) []Report {
 		r := Report{Name: x.name}
 		r.Manifest, r.Err = x.probe(ctx)
 		if r.Err == nil {
+			declareLayouts(x.name, r.Manifest)
 			for _, p := range x.places {
 				if !slices.Contains(r.Manifest.Tiles, p.Tile) {
 					r.Missing = append(r.Missing, p.Tile)
@@ -959,6 +962,17 @@ func Check(ctx context.Context, cfg *config.Config) []Report {
 		out = append(out, r)
 	}
 	return out
+}
+
+// declareLayouts gives the layout the screens an extension's code lays out: its home, and its pages by view.
+func declareLayouts(name string, m Manifest) {
+	pages := map[string][][]string{}
+	for screen, rows := range m.Layouts {
+		if screen != "home" {
+			pages[screen] = rows
+		}
+	}
+	layout.SetExtensionLayouts(name, m.Layouts["home"], pages)
 }
 
 // probe starts the program, asks for its manifest and stops it.

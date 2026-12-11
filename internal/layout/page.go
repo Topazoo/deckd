@@ -76,6 +76,9 @@ func page(in Input) [N]Key {
 	if !safe.Do("page "+in.View.Name, func() { title, state, keys = p(in) }) {
 		title, state, keys = "PAGE FAILED", in.View.Name, nil
 	}
+	if rows := pageLayout(in.Cfg, in.View.Name); fits(rows) {
+		return laidOutPage(in, title, state, keys, rows)
+	}
 	return listPage(in, title, state, keys, nil)
 }
 

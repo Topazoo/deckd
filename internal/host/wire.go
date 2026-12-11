@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/topazoo/deckd/internal/layout"
 	"github.com/topazoo/deckd/internal/wire"
 )
 
@@ -52,6 +53,9 @@ type Manifest struct {
 	Pages     []string     `json:"pages,omitempty"`     // its pages, which its keys open with a page action
 	Actions   []ActionSpec `json:"actions,omitempty"`   // its kinds of action, each with its effect
 	Subscribe []string     `json:"subscribe,omitempty"` // what of the state it wants (wire.Subscriptions)
+	// Layouts lay screens out in its code, as the settings' layouts do: "home", and its pages by their own names. The
+	// settings' layout for a screen wins.
+	Layouts map[string][][]string `json:"layouts,omitempty"`
 }
 
 // ActionSpec is a kind of action and how far it reaches.
@@ -116,6 +120,19 @@ func (m Manifest) check() error {
 	for _, s := range m.Subscribe {
 		if !slices.Contains(wire.Subscriptions, s) {
 			return fmt.Errorf("subscribe %q: deckd has %s", s, strings.Join(wire.Subscriptions, ", "))
+		}
+	}
+	for screen, rows := range m.Layouts {
+		if screen != "home" && !slices.Contains(m.Pages, screen) {
+			return fmt.Errorf("layouts %q: not home or one of its pages", screen)
+		}
+		if len(rows) != layout.Rows {
+			return fmt.Errorf("layouts %q: %d rows; the MK.2 has %d rows of %d", screen, len(rows), layout.Rows, layout.Cols)
+		}
+		for _, row := range rows {
+			if len(row) != layout.Cols {
+				return fmt.Errorf("layouts %q: a row of %d; the MK.2 has %d rows of %d", screen, len(row), layout.Rows, layout.Cols)
+			}
 		}
 	}
 	return nil

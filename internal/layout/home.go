@@ -123,20 +123,29 @@ func onHome(in Input, name string) bool {
 	return false
 }
 
-// gridOf is the configured grid when it has the device's shape, else the default.
+// gridOf is home's grid: the settings' (layouts' "home", else grid), else one an extension lays out in its code, else
+// the default; one without the device's shape is passed over.
 func gridOf(in Input) [][]string {
-	if in.Cfg != nil {
-		if g := in.Cfg.Grid; len(g) == Rows {
-			ok := true
-			for _, row := range g {
-				ok = ok && len(row) == Cols
-			}
-			if ok {
-				return g
-			}
-		}
+	if g := in.Cfg.HomeGrid(); fits(g) {
+		return g
+	}
+	if _, g, ok := DeclaredHome(); ok && fits(g) {
+		return g
 	}
 	return defaultGrid(in.Cfg)
+}
+
+// fits is whether a grid has the device's shape: Rows rows of Cols names.
+func fits(g [][]string) bool {
+	if len(g) != Rows {
+		return false
+	}
+	for _, row := range g {
+		if len(row) != Cols {
+			return false
+		}
+	}
+	return true
 }
 
 // CheckGrid reports what is wrong with a configured grid: its shape and unknown tiles.
