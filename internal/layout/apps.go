@@ -529,7 +529,11 @@ func callAllowKey(in Input) Key {
 	case "ASKING":
 		return flatKey("lock-key", "ANSWER THE MAC", "TO READ "+app, face.Stall, "call:asking") // its question about System Events
 	case "ACCESSIBILITY":
-		return Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK ZOOM", State: "ADD STREAM DECK", Lane: face.Stall, Mark: face.MarkOut},
+		what := "ZOOM" // Zoom's menus, or the page of a call in Safari: both through Accessibility
+		if c.Browser != "" {
+			what = strings.ToUpper(c.Browser)
+		}
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK " + what, State: "ADD STREAM DECK", Lane: face.Stall, Mark: face.MarkOut},
 			Tap: &Action{Kind: "settings", Text: "accessibility", Label: "accessibility settings"}, Ident: "call:allow"}
 	case "ALLOW":
 		return Key{Face: face.Key{Kind: face.Tile, Icon: "lock-key", Name: "LET THE DECK WORK " + app, State: "OPENS SETTINGS", Lane: face.Stall, Mark: face.MarkOut},
