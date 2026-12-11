@@ -88,7 +88,7 @@ func runScriptHold(ctx context.Context, e *Env, a layout.Action) Result {
 	if !ok || sc.Hold == nil || len(sc.Hold.Run) == 0 {
 		return Result{Word: "NO COMMAND"}
 	}
-	cmd := append([]string{config.Expand(sc.Hold.Run[0])}, sc.Hold.Run[1:]...)
+	cmd := config.ExpandArgs(sc.Hold.Run)
 	if e.DryRun {
 		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
 	}

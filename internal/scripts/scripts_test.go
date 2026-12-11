@@ -2,6 +2,8 @@ package scripts
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -18,6 +20,15 @@ func TestRunReadsTheScriptsJSON(t *testing.T) {
 	}
 	if r := run(context.Background(), config.Script{Command: []string{"/nonexistent/script"}}); r.OK {
 		t.Fatalf("missing program read as good: %+v", r)
+	}
+	// ~/ in an argument is your home, as the settings say: the script reads a file there
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "key.json"), []byte(`{"name":"from home"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(context.Background(), config.Script{Command: []string{"/bin/cat", "~/key.json"}}); !r.OK || r.Out.Name != "from home" {
+		t.Fatalf("an argument under ~/: %+v", r)
 	}
 }
 
