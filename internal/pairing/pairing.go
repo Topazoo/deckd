@@ -1,5 +1,6 @@
-// Package pairing is the key the deckd calls browser extension and deckd share, and the proofs each makes with it
-// (package bridge runs the exchange). It reaches no network, so deckd install can make a key.
+// Package pairing is the keys the deckd calls browser extension and deckd share, and the proofs each makes with them
+// (package bridge runs the exchange): one key per browser, made by pairing on the deck and kept in a Store, and the
+// older key file that deckd install wrote beside the extension. It reaches no network.
 package pairing
 
 import (
@@ -78,3 +79,34 @@ func Prove(key []byte, says, a, b string) string {
 
 // Same compares two proofs in constant time.
 func Same(a, b string) bool { return hmac.Equal([]byte(a), []byte(b)) }
+
+// Pairing on the deck, for a copy of the extension with no key file (one from a store). The extension sends its
+// P-256 public key and a nonce, deckd answers with its own, and both take the ECDH secret z. From z and the
+// transcript of the four values, each side works out the same six digits, which the extension's page and a deck key
+// show; only when they match does the user hold the key, and only then does deckd keep the pairing key Derive makes.
+// A program that asked at the same moment would show other digits.
+
+// PairedSays begins deckd's proof, once the deck's hold paired a browser, that it keeps the same key.
+const PairedSays = "deckd paired|"
+
+// Transcript is what the code and the key are made from: the extension's public key and nonce, then deckd's.
+func Transcript(extPub, deckPub, extNonce, deckNonce string) string {
+	return "deckd pair|" + extPub + "|" + deckPub + "|" + extNonce + "|" + deckNonce
+}
+
+// Code is the six digits both sides show while a browser pairs, as "123 456".
+func Code(z []byte, transcript string) string {
+	m := hmac.New(sha256.New, z)
+	m.Write([]byte("code|" + transcript))
+	sum := m.Sum(nil)
+	n := (uint32(sum[0])<<24 | uint32(sum[1])<<16 | uint32(sum[2])<<8 | uint32(sum[3])) % 1000000
+	s := fmt.Sprintf("%06d", n)
+	return s[:3] + " " + s[3:]
+}
+
+// Derive is the key a pairing on the deck leaves both sides with.
+func Derive(z []byte, transcript string) []byte {
+	m := hmac.New(sha256.New, z)
+	m.Write([]byte("key|" + transcript))
+	return m.Sum(nil)
+}

@@ -78,6 +78,8 @@ func Main() {
 			os.Exit(bundleCmd(os.Args[2:]))
 		case "install":
 			os.Exit(install(os.Args[2:]))
+		case "unpair":
+			os.Exit(unpair(os.Args[2:]))
 		case "replay":
 			os.Exit(replayCmd(os.Args[2:]))
 		case "statusline":
@@ -313,6 +315,7 @@ func previewCmd(args []string) int {
 	calls.Log = logf
 	if *live_ { // a dry run presses nothing, and must not hold the port the deck's own bridge needs
 		callsKey(calls, logf)
+		callsPairings(calls, logf)
 	}
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
@@ -441,7 +444,17 @@ func install(args []string) int {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
 	from := fs.String("from", filepath.Join("dist", bundle.PluginUUID+".sdPlugin"), "the built plugin folder; without one, this deckd builds it")
 	yes := fs.Bool("yes", false, "really copy it")
+	extOnly := fs.Bool("extension", false, "write only the browser extension for Meet and Teams, not the plugin")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	ext := filepath.Join(stateDir(), bundle.ExtensionDir)
+	if *extOnly {
+		if err := bundle.Extension(ext); err != nil {
+			fmt.Fprintln(os.Stderr, "browser extension:", err)
+			return 1
+		}
+		extensionSteps(ext)
+		return 0
+	}
 	given := false
 	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "from" })
 	to := pluginDir()
@@ -466,7 +479,6 @@ func install(args []string) int {
 		}
 		fmt.Println("built the plugin around this deckd:", self)
 	}
-	ext := filepath.Join(stateDir(), bundle.ExtensionDir)
 	fmt.Printf("copy %s\n  to %s\nand write the browser extension for Meet and Teams to %s\n", *from, to, ext)
 	if !*yes {
 		fmt.Println("not copied: run again with -yes, then quit and reopen the Stream Deck app")
@@ -481,19 +493,20 @@ func install(args []string) int {
 		return 1
 	}
 	fmt.Println("copied: quit and reopen the Stream Deck app; deckd asks it for deckd's profile if the device shows none of its keys")
-	made, err := bundle.Extension(ext)
-	if err != nil {
+	if err := bundle.Extension(ext); err != nil {
 		fmt.Fprintln(os.Stderr, "browser extension:", err)
 		return 1
 	}
-	if made {
-		fmt.Println("browser extension written, with a new pairing key. Load it once: dia://extensions or chrome://extensions,")
-		fmt.Println("  Developer mode on, Load unpacked, then Cmd+Shift+G and " + ext)
-	} else {
-		fmt.Println("browser extension updated, its pairing key kept")
-	}
-	fmt.Println("  after each install, press the extension's reload button on that page")
+	extensionSteps(ext)
 	return 0
+}
+
+// extensionSteps says what to do with the browser extension deckd install wrote to ext.
+func extensionSteps(ext string) {
+	fmt.Println("browser extension written to " + ext + ". In each browser you join Meet or Teams calls from: open its")
+	fmt.Println("  extensions page (dia://extensions, chrome://extensions), turn on Developer mode, Load unpacked, then")
+	fmt.Println("  Cmd+Shift+G and " + ext + ". Its pairing page opens: pair it with a hold on the deck.")
+	fmt.Println("  Already loaded: press the extension's reload button on that page.")
 }
 
 // watchSettings follows the settings file while the deck runs: a file that did not read became the defaults with no
@@ -644,6 +657,54 @@ func callsKey(calls *bridge.Bridge, logf func(string, ...any)) {
 	}
 }
 
+// pairingsFile is where deckd keeps the keys of the browsers paired on the deck.
+func pairingsFile() string { return filepath.Join(stateDir(), "pairings.json") }
+
+// callsPairings gives the calls bridge the browsers paired on the deck, so a copy of the extension with no key file
+// (one from a store) can pair. A file deckd cannot use is logged and left alone; the key file still works.
+func callsPairings(calls *bridge.Bridge, logf func(string, ...any)) {
+	s, err := pairing.OpenStore(pairingsFile())
+	if err != nil {
+		logf("calls bridge: %v", err)
+		return
+	}
+	calls.Pairings = s
+}
+
+// unpair lists the browsers paired on the deck and, given an id (or its first letters) or "all", forgets them: that
+// browser's extension pairs again the next time it connects.
+func unpair(args []string) int {
+	s, err := pairing.OpenStore(pairingsFile())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if len(args) == 0 {
+		for _, p := range s.List() {
+			fmt.Printf("%s  %s, paired %s\n", p.ID[:8], p.Browser, p.Added.Local().Format("2006-01-02 15:04"))
+		}
+		if len(s.List()) == 0 {
+			fmt.Println("no browsers paired on the deck")
+		}
+		fmt.Println("deckd unpair <id> forgets one (its first letters will do); deckd unpair all forgets every one")
+		return 0
+	}
+	prefix := args[0]
+	if prefix == "all" {
+		prefix = ""
+	} else if len(prefix) < 4 {
+		fmt.Fprintln(os.Stderr, "give at least the first 4 letters of an id, or all")
+		return 2
+	}
+	n, err := s.Remove(prefix)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Printf("forgot %d %s: each pairs again on the deck at its next connection\n", n, map[bool]string{true: "browser", false: "browsers"}[n == 1])
+	return 0
+}
+
 // pluginDir is where the Stream Deck app keeps deckd's plugin.
 func pluginDir() string {
 	home, _ := os.UserHomeDir()
@@ -784,6 +845,15 @@ func doctor() int {
 		say(rerr == nil, "calendar", fmt.Sprintf("%d events, %d repeating (%d with rules not read), %d in the next day%s", f.Total, f.Repeat, f.Skipped, len(f.Events), errText(rerr)))
 	}
 	fmt.Printf("     %-16s %s\n", "calls extension", extensionWord(filepath.Join(stateDir(), "deckd.log"), filepath.Join(stateDir(), bundle.ExtensionDir)))
+	if ps, err := pairing.OpenStore(pairingsFile()); err != nil {
+		say(false, "paired browsers", err.Error())
+	} else {
+		var names []string
+		for _, p := range ps.List() {
+			names = append(names, p.Browser+" ("+p.Added.Local().Format("Jan 2")+")")
+		}
+		fmt.Printf("     %-16s %s\n", "paired browsers", orNone(strings.Join(names, ", "))+"; deckd unpair lists and forgets them")
+	}
 	fmt.Printf("     %-16s %s\n", "granola", granolaWord(apps.New(cfg, nil, nil, nil).ReadGranola()))
 	say(render.FontError() == nil, "fonts", errText(render.FontError()))
 	_, err = exec.LookPath("claude")
@@ -826,14 +896,14 @@ func extensionWord(path, dir string) string {
 			ext = at + " " + strings.TrimPrefix(msg, "calls extension: ")
 		}
 	}
-	setup := "deckd install -yes writes it to " + dir + "; load it there in dia://extensions or chrome://extensions " +
-		"(Developer mode, Load unpacked)"
+	setup := "deckd install -yes writes it to " + dir + "; load it in each browser you join calls from " +
+		"(dia://extensions, chrome://extensions: Developer mode, Load unpacked), then pair it on the deck"
 	switch {
 	case nokey != "":
 		return "the deck has no pairing key, so it takes no extension (since " + nokey + "): " + setup
 	case len(ext) > 20 && strings.HasPrefix(ext[20:], "refused"): // ext is the line's time, a space, then its words
-		return "refused one that could not pair at " + ext[:19] + ": a copy loaded before deckd's pairing, or from " +
-			"another folder. Load or reload " + dir + " in the browser"
+		return "refused one that could not pair at " + ext[:19] + ": an older copy, or one from another folder. Reload " +
+			dir + " in that browser and pair it on the deck (its toolbar button opens its pairing page)"
 	case ext != "" && strings.HasSuffix(ext, "disconnected"):
 		return "last heard " + ext + "; it connects again when the browser opens"
 	case ext != "":
@@ -996,6 +1066,7 @@ func plugin(args []string) int {
 	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
 	calls.Log = logf
 	callsKey(calls, logf)
+	callsPairings(calls, logf)
 	desk.SetCalls(calls)
 	desk.SetSignIn(hub.SSOUntil) // the role keys follow a sign-in at once
 	desk.SetQuiet(quiet.Load)

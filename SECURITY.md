@@ -135,15 +135,22 @@ other package can reach the network, even through what it imports.
 The calls bridge (package `bridge`) listens on 127.0.0.1 only and takes a WebSocket only from the deckd calls
 extension: its Origin must be `chrome-extension://mfmmeepamehpdbhebaonjpgcnfgmabmf`, an id fixed by the public key in
 the extension's manifest. A browser sets the Origin itself, so no web page can connect. A program that is not a
-browser can send any Origin, so the two also pair: they share a 32-byte key that `deckd install` writes, with the
-extension, to `~/.deckd/browser-extension/pairing.json` (mode 0600). On each connection deckd proves it holds the key
-first (an HMAC-SHA256 of both sides' fresh nonces), and only then does the extension prove the same, report the call
-or take a press; the key never crosses the connection, and web pages cannot read the extension's files. Without a key
-file the bridge does not listen at all, and a dry-run `deckd preview` never takes the port. Each message is at most 4 KB,
+browser can send any Origin, so each browser also pairs, once, with a hold on the deck. The extension's pairing page
+and deckd trade P-256 public keys; both work out six digits from the shared secret and the four values traded, the
+page shows them and a deck key shows them in amber, and only a hold on that key, when the two match, makes deckd keep
+the 32-byte key both derived (in `~/.deckd/pairings.json`, mode 0600, one per browser; `deckd unpair` lists and
+forgets them). A program that asked at the same moment would show other digits; one browser waits at a time, for two
+minutes at most, and a pairing nobody held makes the next wait 10 seconds. On each connection deckd proves it holds
+that browser's key first (an HMAC-SHA256 of both sides' fresh nonces), and only then does the extension prove the
+same, report the call or take a press; the key never crosses the connection after pairing, and the extension keeps it
+in its own storage, which web pages cannot read. Copies of the extension from before pairing on the deck read a key
+file, `~/.deckd/browser-extension/pairing.json`, which deckd still takes while it is there and `deckd install` no
+longer writes. With neither, the bridge does not listen at all, and a dry-run `deckd preview` never takes the port. Each message is at most 4 KB,
 each connection at most 20 messages a second and at most four connections at once; a report is taken only when every
 field is one of the fixed values (a Meet or Teams address, on or off, up or down). Through it the deck can only press
 mic, camera, hand or leave in the call tab; leave needs a hold, and in Meet it chooses "just leave", never "end the
-call for everyone". The extension asks for no browser permissions and runs only on Meet and Teams pages.
+call for everyone". The extension asks for one browser permission, storage (for its key), and runs only on Meet and
+Teams pages.
 
 The preview page (`deckd preview`) listens on 127.0.0.1 only, refuses any request addressed to another host name,
 and needs a token made fresh for each run. A press must come from the page itself, so another web page cannot press
@@ -153,14 +160,15 @@ keys. Presses there are dry runs unless you start it with `-live`.
 
 All in `~/.deckd` (folder mode 0700, files 0600): `spots.json` (which key each session has), `receipts.jsonl`
 (every Go and Do action, before and after), `deckd.log` (started again at 4 MB, keeping one older file), and
-`browser-extension` (the calls extension's files and its pairing key, written by `deckd install`).
+`pairings.json` (each paired browser's key), and `browser-extension` (the calls extension's files, written by
+`deckd install`; an older install's key file stays there until you delete it).
 
 ## What this does not protect against
 
 - **Another program running as you.** It can already do anything you can, including running `gh` itself and reading
-  the calls extension's pairing key. With the key, one that takes port 47391 before deckd starts could hear the call's
-  address and mute state from the extension and press its buttons. Programs running as another user on the Mac, and
-  apps in Apple's sandbox, cannot read the key, so the extension tells them nothing.
+  `~/.deckd/pairings.json` or a browser's extension storage. With a key, one that takes port 47391 before deckd starts
+  could hear the call's address and mute state from that browser's extension and press its buttons. Programs running
+  as another user on the Mac, and apps in Apple's sandbox, cannot read the keys, so the extension tells them nothing.
 - **A `gh` or `aws` that is not what it claims to be.** The deck runs the ones it finds in `/opt/homebrew/bin`,
   `/usr/local/bin` or your `PATH`.
 - **What you run yourself.** A merge you hold is still your merge, and a page you open is still a web page.
