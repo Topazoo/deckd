@@ -129,14 +129,28 @@ show status and copy commands.
 
 ## Install
 
+With [Homebrew](https://brew.sh):
+
+```sh
+brew tap topazoo/deckd
+brew trust --formula topazoo/deckd/deckd   # Homebrew loads formulae from other taps only once trusted
+brew install topazoo/deckd/deckd
+deckd install -yes                         # builds the Stream Deck plugin around deckd and copies it into the app
+```
+
+The formula builds deckd from its tagged source with Go. Run `deckd install -yes` again after each `brew upgrade`.
+
+Or from source:
+
 ```sh
 git clone https://github.com/Topazoo/deckd && cd deckd
 go build -trimpath -o bin/deckd ./cmd/deckd
-bin/deckd bundle            # builds the Stream Deck plugin and its profile
-bin/deckd install -yes      # copies the plugin into the Stream Deck app's plugin folder
+bin/deckd install -yes      # builds the plugin around bin/deckd and copies it into the app's plugin folder
 ```
 
-Then quit and reopen the Stream Deck app. The plugin carries its own profile: the first time deckd starts with none
+`bin/deckd bundle` writes the plugin and its profile to `dist` instead, to look at or to copy by hand.
+
+Either way, quit and reopen the Stream Deck app. The plugin carries its own profile: the first time deckd starts with none
 of its keys on the device, it asks the app to show that profile, and the app asks you once to install it.
 `bin/deckd doctor` checks the setup and prints what is missing; `bin/deckd preview` draws the deck in a browser
 window without the hardware.
