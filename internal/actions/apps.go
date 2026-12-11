@@ -80,7 +80,7 @@ const callReadBack = 2 * time.Second
 // the press is for (a.Want; none: the other one). A press finds it already there and says ALREADY, pressing nothing; or
 // it presses, waits for the call to report that state and says DONE, while the key turns over to it ("DONE" over
 // "MUTED"). A press the call ignores says NO CHANGE. It used to answer OK at once with no word, so the key showed
-// nothing, and a second quick tap undid the first (note 58).
+// nothing, and a second quick tap undid the first.
 func callControl(ctx context.Context, e *Env, a layout.Action) Result {
 	ctl := apps.Control(a.Text)
 	if ctl != apps.Mic && ctl != apps.Cam && ctl != apps.Hand && ctl != apps.Share {

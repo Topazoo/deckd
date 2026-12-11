@@ -14,7 +14,7 @@ type AWS struct {
 	// Roles are profile names in ~/.aws/config, most used first: the AWS page lists them in this order (12 show).
 	// Empty: every profile on the SSO session, in the file's order.
 	Roles []string `json:"roles,omitempty"`
-	// Accounts names account ids on the keys ("550000000000": "Dev CDE"). An account with no name shows its id.
+	// Accounts names account ids on the keys ("111111111111": "Dev"). An account with no name shows its id.
 	Accounts map[string]string `json:"accounts,omitempty"`
 	// RoleDrop are words left out of role names on the keys, such as words that only repeat the account's name.
 	RoleDrop []string `json:"roleDrop,omitempty"`

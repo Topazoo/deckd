@@ -107,7 +107,7 @@ func TestMacMicKeys(t *testing.T) {
 	x.View = View{}
 	for _, k := range Layout(x) {
 		// MORE keeps its tap, the page, and says what a hold does: unmute the Mac. It used to say MAC MIC MUTED with
-		// no way to act on it, so a press meant to unmute opened MORE (note 58).
+		// no way to act on it, so a press meant to unmute opened MORE.
 		if k.Ident == "more" && (k.Face.Name != "MORE" || k.Face.State != "HOLD TO UNMUTE MIC" || k.Tap == nil || k.Tap.View != "more" ||
 			k.Hold == nil || k.Hold.Kind != "macMic" || k.Hold.Text != "on" || k.HoldMs != 1000) {
 			t.Fatalf("home's MORE key with the Mac muted: %+v tap %+v hold %+v %d ms", k.Face, k.Tap, k.Hold, k.HoldMs)

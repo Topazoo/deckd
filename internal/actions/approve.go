@@ -11,7 +11,7 @@ import (
 )
 
 func init() {
-	// A hold that approves an environment a GitHub Actions run waits on, from a run a chat linked to (note 96).
+	// A hold that approves an environment a GitHub Actions run waits on, from a run a chat linked to.
 	Register("approveRun", Handler{Effect: Do, Run: approveRun})
 }
 
@@ -26,7 +26,7 @@ var (
 // run's head commit the key drew. First it reads the chat again when the hold goes into one (askingChat: running in
 // chats is on, the chat is open and still links the run), then the run (gates.CheckedDeploy: the same head, the
 // environment still waiting, still yours to approve). Then it types the gh api call it checked into that chat, so the
-// chat sees it done (note 88), or, held where no chat can take it, runs that call itself. It says APPROVED only once
+// chat sees it done, or, held where no chat can take it, runs that call itself. It says APPROVED only once
 // GitHub's review history holds your approval of that environment: an environment also stops waiting when someone
 // rejects the run or cancels it.
 func approveRun(ctx context.Context, e *Env, a layout.Action) Result {

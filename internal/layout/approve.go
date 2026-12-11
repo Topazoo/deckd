@@ -80,7 +80,7 @@ func approveName(r github.WorkflowRun, w github.Waiting) string {
 }
 
 // approveHold is the hold of an approval key, with "deploy" in the settings' gates. It goes into the chat that linked
-// the run when running in chats is on and the chat can take keys now, so the chat sees it done (note 88); a busy chat
+// the run when running in chats is on and the chat can take keys now, so the chat sees it done; a busy chat
 // makes the key wait (CHAT IS BUSY), as a merge does; a chat the deck cannot type into (no tab, an older Claude Code)
 // has the deck approve it itself. The handler reads the run again before either (gates.CheckedDeploy). chat is the
 // chat it goes into, "" for the deck's own. With "deploy" off there is no hold: a long press opens the run, as a tap
@@ -110,7 +110,7 @@ func approveHold(in Input, c command, r github.WorkflowRun, w github.Waiting, na
 }
 
 // approvalOf is the one approval a chat waits on, when its only open offer is a run that waits for you on one
-// environment: what its key's hold does (note 81).
+// environment: what its key's hold does.
 func approvalOf(in Input, s live.SessionSnap, name string) (Key, bool) {
 	cs := openOffers(s)
 	if len(cs) != 1 || cs[0].Gate.Kind != gates.Deploy {

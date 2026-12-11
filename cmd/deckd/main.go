@@ -1159,7 +1159,7 @@ func approvalLog(r *actions.Receipts) auto.Log {
 }
 
 // ssoCheck is the hub's AWS sign-in check: nil while AWS is off, so the deck asks AWS nothing for someone who does
-// not use it (note 63).
+// not use it.
 func ssoCheck(cfg *config.Config) func(context.Context) (bool, error) {
 	if !cfg.ToolOn("aws") {
 		return nil

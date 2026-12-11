@@ -61,7 +61,7 @@ const (
 	Apply = "apply"
 	Batch = "batch"
 	Raw   = "raw" // shown, never run: you run it by hand
-	// Deploy approves an environment a GitHub Actions run waits on, from a link to the run a chat left you (note 96).
+	// Deploy approves an environment a GitHub Actions run waits on, from a link to the run a chat left you.
 	// It acts on a run, not a PR, so it has no PR key.
 	Deploy = "deploy"
 )

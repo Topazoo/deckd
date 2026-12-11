@@ -28,6 +28,8 @@ jobs:
         run: go test -race ./...
       - name: Layout on random snapshots, all frames (one goroutine, so without the race detector)
         run: go test -count=1 -run TestLayoutHoldsUpOnRandomSnapshots ./internal/layout
+      - name: The README's pictures match the code, animations included (without the race detector)
+        run: go test -count=1 -run TestPicturesMatchTheCode ./internal/media
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - name: Known vulnerabilities (govulncheck)

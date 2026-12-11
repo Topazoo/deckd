@@ -230,7 +230,7 @@ func TestOneShot(t *testing.T) {
 }
 
 // A merge typed into the chat that asked for it shows as a merge, as the deck's own does: MERGING while it runs,
-// MERGED after, and a PR page goes back to its list once MERGED has shown (note 88).
+// MERGED after, and a PR page goes back to its list once MERGED has shown.
 func TestAMergeInItsChatShowsAsAMerge(t *testing.T) {
 	g := newRig(t)
 	block := make(chan struct{})
@@ -354,7 +354,7 @@ func TestBackReturnsThroughThePages(t *testing.T) {
 	}
 }
 
-// BACK from one browser's tabs goes to BROWSERS, a page of the same name without the browser (note 92).
+// BACK from one browser's tabs goes to BROWSERS, a page of the same name without the browser.
 func TestBackFromABrowsersTabsGoesToBrowsers(t *testing.T) {
 	g := newRig(t)
 	press := func(i int, a layout.Action) {
@@ -781,4 +781,26 @@ func TestAResultAfterThePageChangedShowsNoWords(t *testing.T) {
 	if f := g.face(6); f.Name != "HOLD TO APPROVE" {
 		t.Fatalf("the result shows %+v on the page BACK went to, want that page's key", f)
 	}
+}
+
+// Settle waits for an action the deck started and takes its result, so with a fake clock a result lands on the next
+// frame every time; the README's animations are drawn this way, with no sleeps.
+func TestSettleTakesAStartedActionsResult(t *testing.T) {
+	g := newRig(t)
+	g.mu.Lock()
+	g.lines = []string{"MERGED", "IN THE CHAT"}
+	g.mu.Unlock()
+	g.set(6, gateKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(1300 * time.Millisecond) // the hold fires
+	g.r.Settle()
+	g.wait(Frame)
+	if f := g.face(6); f.Name != "MERGED IN THE CHAT" {
+		t.Fatalf("after Settle the key shows %+v, want the result's words", f)
+	}
+	if got := <-g.done; got != "gate hold=true" {
+		t.Fatalf("ran %q", got)
+	}
+	g.up(6)
 }

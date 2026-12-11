@@ -104,7 +104,7 @@ type Hub struct {
 	byPath   map[string]string // transcript path -> session id
 	pending  map[string]bool   // sessions whose transcript does not exist yet
 	prs      map[string]github.PR
-	runs     map[string]github.WorkflowRun // the runs chats linked to (note 96), as GitHub last said
+	runs     map[string]github.WorkflowRun // the runs chats linked to, as GitHub last said
 	sources  map[string]*Source
 	desk     Desk
 	usage    *Usage

@@ -35,7 +35,7 @@ func afternoon(now time.Time) live.Snapshot {
 		x.Ready = gates.Ready(&x)
 		return x
 	}
-	spec := p("ledgerly/api-docs#640", "docs(api): explain the card enrollment error states", nil)
+	spec := p("ledgerly/api-docs#640", "docs(api): explain the export error states", nil)
 	bank := p("ledgerly/bank-sync#563", "fix(bank-sync): retry the bank feed when it is rate limited", func(x *github.PR) {
 		x.Checks, x.Failing, x.PushedAt = "fail", []string{"integration"}, at(3*time.Hour)
 	})
@@ -48,7 +48,7 @@ func afternoon(now time.Time) live.Snapshot {
 	})
 	team := p("ledgerly/bank-sync#77", "feat(banking): invoice export", func(x *github.PR) { x.Author = "teammate" })
 
-	c1 := mk("c01", "receipt upload", "decide", "ANSWER?", 6*time.Minute)
+	c1 := mk("c01", "image upload", "decide", "ANSWER?", 6*time.Minute)
 	c1.Links = []live.LinkSnap{{URL: "https://claude.ai/artifact/0b8e5d9e", Kind: "artifact", At: at(50 * time.Minute), Title: "Consent record plan"}}
 	c2 := withGate(mk("c02", "docs refresh", "decide", "MERGE", 14*time.Minute), "gh pr merge 640 --repo ledgerly/api-docs --squash", &spec)
 	c2.Links = []live.LinkSnap{{URL: "https://sites.example.com/docs/platform/walkthroughs/client-v2-flows.html", Kind: "site", At: at(30 * time.Minute), Title: "SDK v2 flows"}}

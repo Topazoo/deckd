@@ -68,7 +68,7 @@ func runInChat(ctx context.Context, e *Env, a layout.Action) Result {
 }
 
 // gateInChat does a merge, an apply or a chain of them a chat asked for in that chat, so the chat runs it in its own
-// shell and sees it done: a merge the deck ran itself left the chat that asked for it unaware (note 88). The deck checks
+// shell and sees it done: a merge the deck ran itself left the chat that asked for it unaware. The deck checks
 // first, as its own merge or apply would (gates.Checked: the head the key showed, CI, the review, Atlantis), then
 // types gh with the arguments it checked, pinned to the head it read, in place of the chat's own line (checkedLine).
 // Nothing is typed unless the chat still asks for it and can take the keys now (askingChat, typeIntoChat). Merges are

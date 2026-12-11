@@ -44,7 +44,7 @@ type Config struct {
 	// Launchers are what START can begin from a copied link: a new Terminal window in Dir running Claude Code with
 	// Prompt, where {link} is the link.
 	Launchers []Launcher `json:"launchers,omitempty"`
-	// RepoDrop are words dropped from repo names on keys ("service" in service-card-api); RepoShort shortens words.
+	// RepoDrop are words dropped from repo names on keys ("service" in service-billing-api); RepoShort shortens words.
 	RepoDrop  []string          `json:"repoDrop,omitempty"`
 	RepoShort map[string]string `json:"repoShort,omitempty"`
 	// JiraKeys are your ticket projects: "SHIP" finds SHIP-1234 in a chat, and a chat with no better name is named
@@ -216,7 +216,7 @@ func Expand(p string) string {
 
 // Launcher starts a Claude Code session from a copied link.
 type Launcher struct {
-	Name   string `json:"name"`   // shown on START, such as "Pylon case"
+	Name   string `json:"name"`   // shown on START, such as "Support case"
 	Match  string `json:"match"`  // a regular expression the whole link must match
 	Dir    string `json:"dir"`    // the folder the session starts in; ~ is your home
 	Prompt string `json:"prompt"` // the first prompt; {link} is replaced by the link
@@ -259,6 +259,18 @@ func Load(path string) (*Config, error) {
 		} else if jerr := json.Unmarshal(b, c); jerr != nil {
 			c, err = &Config{}, fmt.Errorf("%s: %w", path, jerr)
 		}
+	}
+	c.fill()
+	return c, err
+}
+
+// Parse reads settings from data, as Load reads them from the settings file but without the file's checks: for
+// settings built in code, such as the scenes the README's pictures are drawn from, tests, or an extension's own tool.
+func Parse(data []byte) (*Config, error) {
+	c := &Config{}
+	err := json.Unmarshal(data, c)
+	if err != nil {
+		c = &Config{}
 	}
 	c.fill()
 	return c, err

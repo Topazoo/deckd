@@ -548,10 +548,10 @@ func TestLayoutHoldsUpOnRandomSnapshots(t *testing.T) {
 	lanes := []string{"decide", "stall", "turn", "work", "quiet", ""}
 	states := map[string][]string{"decide": {"APPROVE?", "ANSWER?", "PLAN OK?", "MERGE", "RUN +2", "SIGN IN", "SIGN"}, "stall": {"LIMIT", "API ERROR"},
 		"turn": {"YOUR TURN", "RESUME"}, "work": {"WORKING", "STEP 2/9", "BACKGROUND"}, "quiet": {"IDLE", "UPDATED", "QUIET"}, "": {""}}
-	names := []string{"docs refresh", "receipt upload single card", "a", "investigate-support-case-for-the-invoice-parser-portal", "ABC-7763", "ü ñ 中文"}
+	names := []string{"docs refresh", "image upload single file", "a", "investigate-support-case-for-the-invoice-parser-portal", "ABC-7763", "ü ñ 中文"}
 	views := []string{"home", "chats", "closed", "prs", "pr", "plans", "plan", "commands", "newchat", "docs", "sites", "artifacts", "more", "nope"}
 	cfg := testCfg(t, config.Config{Gates: []string{"merge", "apply", "deploy"}, SSOSession: "work", AWSPortal: "https://example.awsapps.com/start",
-		Docs:    []config.Link{{Name: "Card enrollment", URL: "https://docs.example.com/docs/card-enrollment"}, {Name: "Error states and remediation", URL: "https://docs.example.com/docs/errors"}},
+		Docs:    []config.Link{{Name: "Getting started", URL: "https://docs.example.com/docs/getting-started"}, {Name: "Error codes and what they mean", URL: "https://docs.example.com/docs/errors"}},
 		Folders: []config.Folder{{Name: "All repos", Dir: "/tmp"}}, Apps: []string{"1Password", "Granola"},
 		Launchers: []config.Launcher{{Name: "Support ticket", Match: `https://cases\.example\.com/c/\d+`, Dir: "/tmp", Prompt: "/investigate {link}"}}})
 	m := NewMemory()
@@ -684,7 +684,7 @@ func TestNamesStayWholeWhenTheyFit(t *testing.T) {
 		{"review bot loop", "", "review bot loop"},
 		{"bank linking audit", "", "bank linking audit"},
 		{"", "support ticket 4471", "support ticket 4471"},
-		{"", "Investigate why the invoice upload for the sandbox customer fails on the second retry", ""},
+		{"", "Investigate why the invoice upload for the test account fails on the second retry", ""},
 	}
 	for _, c := range cases {
 		s := chat("cc01", "", "decide", "ANSWER?", time.Minute)

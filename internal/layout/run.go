@@ -17,7 +17,7 @@ import (
 // would, so the chat runs it in its own shell (Claude Code's shell mode), sees what it printed and carries on. The
 // deck runs nothing itself. A merge or an apply a chat asked for goes into that chat too, but only after the deck's
 // own checks (CI, approvals, the head you saw; gates), and as the command the deck checked, pinned to that head: a
-// merge the deck ran itself left the chat that asked for it unaware (note 88). See inChat.
+// merge the deck ran itself left the chat that asked for it unaware. See inChat.
 
 // MaxRunLen is the longest command, in bytes, a hold runs in a chat: the longest tried (1,500 characters,
 // 2026-12-09). A longer one is copied.
@@ -127,7 +127,7 @@ func runAction(s live.SessionSnap, g live.GateSnap, name string) *Action {
 // Code, a long command): those keep their tap to the chat and the hold that sets a chat aside.
 func commandPress(in Input, s live.SessionSnap, name string) (tap, hold *Action, word, ident string) {
 	if s.Lane == model.LaneDecide && !s.Signing && !in.Mem.setAside(s) {
-		// A run that waits for your approval, the one thing the chat waits on: the hold approves it (note 81), as
+		// A run that waits for your approval, the one thing the chat waits on: the hold approves it, as
 		// its key on COMMANDS does.
 		if k, ok := approvalOf(in, s, name); ok && k.Hold != nil {
 			if verb, _, _ := strings.Cut(s.State, " +"); verb == "APPROVE" {
@@ -162,7 +162,7 @@ func commandPress(in Input, s live.SessionSnap, name string) (tap, hold *Action,
 // commandNoHold is why a chat's key cannot run the one command the chat left you, while its face asks to run it (or it
 // is working again with the command still open): held, the key says CHAT IS BUSY or UPDATE CLAUDE, where it would set
 // the chat aside or go to its tab. RUN? over a hold that set the chat aside, or went to its tab, read as a hold that
-// does not work (note 87). Nil while running in chats is off, for a chat with several commands (a tap opens them) or
+// does not work. Nil while running in chats is off, for a chat with several commands (a tap opens them) or
 // a merge or an apply among them (its PR or plan page holds those), and while nothing stops the command.
 func commandNoHold(in Input, s live.SessionSnap) *Refusal {
 	if s.Lane == model.LaneDecide && !s.Signing && !in.Mem.setAside(s) {

@@ -230,6 +230,7 @@ type Runtime struct {
 	again     bool                 // a start again was asked for
 	dirty     chan struct{}
 	actions   chan func()
+	running   sync.WaitGroup // actions started and not yet queued for their follow-up (Settle)
 }
 
 type sayFace struct {
@@ -608,7 +609,7 @@ func (r *Runtime) keyUp(ctx string) {
 			r.says[i] = sayFace{f: sayOf([]string{"CANCELLED"}), until: now.Add(CancelFor), ident: p.key.Ident, on: r.view.Entered}
 		}
 	case p.key.Hold == nil && p.key.NoHold != nil && now.Sub(p.at) >= TapMax:
-		// a hold on a key that cannot hold now: why stays a moment, and the tap does not fire (note 87)
+		// a hold on a key that cannot hold now: why stays a moment, and the tap does not fire
 		r.says[i] = sayFace{f: noHoldFace(p.key), until: now.Add(SayFor), ident: p.key.Ident, on: r.view.Entered}
 	default:
 		tap = p.key.Tap
@@ -1090,12 +1091,22 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 	on := r.view.Entered // the page the key was pressed on, for the result's words
 	r.mu.Unlock()
 	hold := a == key.Hold
+	r.running.Add(1)
 	go func() {
+		defer r.running.Done() // after its follow-up is queued: Settle waits for both
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		out := r.perform(ctx, *a, hold)
 		r.actions <- func() { r.finish(i, key, *a, out, on) }
 	}()
+}
+
+// Settle waits for the actions the deck has started to finish, then runs their follow-ups, as Drain does. With a fake
+// clock it makes a result land on the next frame, every time: the README's animations are drawn this way. Call it
+// from the goroutine that calls Frame and Handle, never while Run runs.
+func (r *Runtime) Settle() {
+	r.running.Wait()
+	r.Drain()
 }
 
 // perform runs an action outside the deck. A panic costs the action (FAILED) and is logged without its value,

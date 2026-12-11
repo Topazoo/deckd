@@ -197,7 +197,7 @@ func mergeAct(head string) layout.Action {
 		Text: mergeOffered, Label: "merge acme/widgets#11 in its chat"}
 }
 
-// A merge a chat asked for is typed into that chat once the deck's checks pass (note 88): the command the deck
+// A merge a chat asked for is typed into that chat once the deck's checks pass: the command the deck
 // checked, pinned to the head it read, so the chat runs it in its own shell and sees it done. GitHub is then read
 // until it says merged. A tap does nothing, and the deck never runs gh itself.
 func TestAMergeIsTypedIntoTheChatThatAskedForIt(t *testing.T) {

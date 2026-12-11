@@ -68,7 +68,7 @@ func TestFetchReadsEveryPRFifteenAtATime(t *testing.T) {
 
 // Comment bodies are most of an answer (1.4 to 1.8 MB of each 60-PR one, audit 2026-12-08), and the deck reads them
 // for two things only: the Review Bot's verdict and Atlantis's plans. With neither on, the query asks for no comments
-// (note 63: not every developer uses Atlantis, and none should pay for it).
+// (not every developer uses Atlantis, and none should pay for it).
 func TestCommentsAreAskedForOnlyWhenSomethingReadsThem(t *testing.T) {
 	t.Cleanup(func() { Bot, AtlantisOn = "", false })
 	for _, c := range []struct {

@@ -87,7 +87,7 @@ type Key struct {
 	HoldMs int      `json:"holdMs,omitempty"`
 	// NoHold, on a key with no hold where a hold is what you would try (a command, a chat stalled on one), says why a
 	// hold does nothing now. Held past a tap, the key shows it and does nothing, where a key with no hold would fire
-	// its tap: six holds on a merge that needed an approval each copied the command and went to its chat (note 87).
+	// its tap: six holds on a merge that needed an approval each copied the command and went to its chat.
 	NoHold *Refusal `json:"noHold,omitempty"`
 	Ident  string   `json:"ident,omitempty"` // what the key is about; a change of ident inside HoldGuard disarms its hold
 }
