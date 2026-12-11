@@ -6,7 +6,7 @@
 //	deckd doctor                                             check the settings and what the deck needs
 //	deckd preview [-port 0] [-live]                          the deck in a browser page on 127.0.0.1 (dry runs unless -live)
 //	deckd bundle [-out dist] [-native]                       build the plugin folder and the profile
-//	deckd install [-yes]                                     copy the built plugin into the Stream Deck app
+//	deckd install [-yes] [-from dist/...]                    copy the plugin into the Stream Deck app (built here if need be)
 //	deckd statusline                                         Claude Code's statusLine command: keep the usage figures for the deck
 //	deckd replay [-turn-debounce 20s]                        answer the replay harness on stdin and stdout
 //	                                                         (tools/replay/ADAPTER.md: replay.mjs --engine "deckd replay")
@@ -408,16 +408,37 @@ func bundleCmd(args []string) int {
 }
 
 // install copies the built plugin folder into the Stream Deck app's plugins folder. Without -yes it only says what it
-// would do. The app loads a new plugin when it starts again; importing the profile is a double click on it.
+// would do. With no -from and no dist folder here (a deckd installed by Homebrew, say), it first builds the plugin
+// around this binary in a folder of its own, as deckd bundle would, so one command sets the deck up. The app loads a
+// new plugin when it starts again; importing the profile is a double click on it.
 func install(args []string) int {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
-	from := fs.String("from", filepath.Join("dist", bundle.PluginUUID+".sdPlugin"), "the built plugin folder")
+	from := fs.String("from", filepath.Join("dist", bundle.PluginUUID+".sdPlugin"), "the built plugin folder; without one, this deckd builds it")
 	yes := fs.Bool("yes", false, "really copy it")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "from" })
 	to := pluginDir()
 	if _, err := os.Stat(filepath.Join(*from, "manifest.json")); err != nil {
-		fmt.Fprintln(os.Stderr, "no built plugin at", *from, "(run deckd bundle first)")
-		return 1
+		if given {
+			fmt.Fprintln(os.Stderr, "no built plugin at", *from, "(run deckd bundle first)")
+			return 1
+		}
+		tmp, err := os.MkdirTemp("", "deckd-install-")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer os.RemoveAll(tmp)
+		self, err := os.Executable()
+		if err == nil {
+			*from, err = bundle.Plugin(tmp, self, false)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "building the plugin around this deckd:", err)
+			return 1
+		}
+		fmt.Println("built the plugin around this deckd:", self)
 	}
 	ext := filepath.Join(stateDir(), bundle.ExtensionDir)
 	fmt.Printf("copy %s\n  to %s\nand write the browser extension for Meet and Teams to %s\n", *from, to, ext)
