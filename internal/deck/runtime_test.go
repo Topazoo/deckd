@@ -32,6 +32,7 @@ type rig struct {
 	r     *Runtime
 	idle  time.Duration
 	lock  bool
+	lines []string // what an action's result says on its key, if anything
 }
 
 func newRig(t *testing.T) *rig {
@@ -55,9 +56,10 @@ func newRig(t *testing.T) *rig {
 			tag := fmt.Sprintf("%s hold=%v", a.Kind, hold)
 			g.mu.Lock()
 			g.ran = append(g.ran, tag)
+			lines := g.lines
 			g.mu.Unlock()
 			g.done <- tag
-			return Outcome{OK: true, Word: "DONE"}
+			return Outcome{OK: true, Word: "DONE", Lines: lines}
 		},
 		Now:    func() time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.now },
 		Idle:   func() (time.Duration, bool) { return g.idle, g.lock },
@@ -697,4 +699,86 @@ func TestWordsOverAnotherKeyTakeNoPress(t *testing.T) {
 	g.wait(1300 * time.Millisecond)
 	g.expect("gate hold=true")
 	g.up(6)
+}
+
+func backKey() layout.Key {
+	return layout.Key{Face: face.Key{Kind: face.Tile, Name: "BACK"}, Tap: &layout.Action{Kind: "back"}, Ident: "back"}
+}
+
+func approveKey() layout.Key {
+	k := gateKey()
+	k.Ident, k.Face.Name = "gate:b", "HOLD TO APPROVE"
+	return k
+}
+
+// Words belong to the page they were said on. A tap's hint, then BACK: the next page's key in that place shows at once
+// and takes a hold once it has shown for HoldGuard, though the words' 5 s are not over. They stayed, over a key of a
+// page they had nothing to do with (MERGED IN THE CHAT on the list after a merge), and that key took no press.
+func TestWordsEndWithTheirPage(t *testing.T) {
+	g := newRig(t)
+	g.set(0, backKey())
+	g.set(6, hintKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(100 * time.Millisecond)
+	g.up(6)
+	g.expect("")
+	g.wait(Frame)
+	if f := g.face(6); f.Name != "HOLD FOR 1 SECOND TO MERGE" {
+		t.Fatalf("the tap shows %+v, want its words", f)
+	}
+	g.down(0)
+	g.wait(100 * time.Millisecond)
+	g.up(0)
+	g.set(6, approveKey()) // the page BACK went to has its own key here
+	g.wait(Frame)
+	if f := g.face(6); f.Name != "HOLD TO APPROVE" {
+		t.Fatalf("after BACK the key shows %+v, want the new page's key", f)
+	}
+	g.wait(layout.HoldGuard)
+	g.down(6)
+	g.wait(1300 * time.Millisecond)
+	g.expect("gate hold=true")
+	g.up(6)
+}
+
+// A result with words shows them in its key's place, on the page it was pressed on.
+func TestAResultShowsItsWordsOnItsPage(t *testing.T) {
+	g := newRig(t)
+	g.mu.Lock()
+	g.lines = []string{"MERGED", "IN THE CHAT"}
+	g.mu.Unlock()
+	g.set(6, gateKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(1300 * time.Millisecond)
+	g.up(6)
+	g.expect("gate hold=true")
+	g.wait(Frame)
+	if f := g.face(6); f.Name != "MERGED IN THE CHAT" {
+		t.Fatalf("the result shows %+v, want its words", f)
+	}
+}
+
+// A result that lands after you left the page says nothing on the page you are on.
+func TestAResultAfterThePageChangedShowsNoWords(t *testing.T) {
+	g := newRig(t)
+	g.mu.Lock()
+	g.lines = []string{"MERGED", "IN THE CHAT"}
+	g.mu.Unlock()
+	g.set(0, backKey())
+	g.set(6, gateKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(1300 * time.Millisecond) // the hold fires; its result waits to be read
+	g.up(6)
+	g.down(0)
+	g.wait(100 * time.Millisecond)
+	g.up(0)
+	g.set(6, approveKey())
+	g.expect("gate hold=true") // the result lands now, on the next page
+	g.wait(Frame)
+	if f := g.face(6); f.Name != "HOLD TO APPROVE" {
+		t.Fatalf("the result shows %+v on the page BACK went to, want that page's key", f)
+	}
 }
