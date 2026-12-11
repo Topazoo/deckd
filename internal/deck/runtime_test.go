@@ -657,3 +657,44 @@ func TestATapDuringARunOrItsResultKeepsThatFace(t *testing.T) {
 		t.Fatalf("a tap while it runs shows the hint over the run: %+v", f)
 	}
 }
+
+// Words a key leaves stay where it was for SayFor. When another key moves in under them (an approved run leaves
+// COMMANDS and the list closes up), a press there was meant for the words, not for a key nobody has seen: it does
+// nothing and the words stay. Once they go, the key under them counts as just shown, so the press guards start then.
+func TestWordsOverAnotherKeyTakeNoPress(t *testing.T) {
+	g := newRig(t)
+	g.set(6, hintKey())
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(100 * time.Millisecond)
+	g.up(6)
+	g.expect("")
+	g.wait(Frame)
+	if f := g.face(6); f.Name != "HOLD FOR 1 SECOND TO MERGE" {
+		t.Fatalf("the tap shows %+v, want its words", f)
+	}
+	other := gateKey()
+	other.Ident, other.Face.Name = "gate:b", "HOLD TO APPROVE"
+	g.set(6, other) // the list closes up under the words
+	g.wait(2 * time.Second)
+	g.down(6)
+	g.wait(1300 * time.Millisecond)
+	g.expect("") // past both guards since the key moved in, but it was never shown
+	if f := g.face(6); f.Name != "HOLD FOR 1 SECOND TO MERGE" || f.HoldFill > 0 {
+		t.Fatalf("held over the words, the key shows %+v, want the words with no fill", f)
+	}
+	g.up(6)
+	g.wait(1700 * time.Millisecond) // the words, said 5.4 s ago, go: the key under them shows from now
+	if f := g.face(6); f.Name != "HOLD TO APPROVE" {
+		t.Fatalf("after the words the key shows %+v", f)
+	}
+	g.down(6)
+	g.wait(1300 * time.Millisecond)
+	g.expect("") // shown for less than HoldGuard: WAIT
+	g.up(6)
+	g.wait(layout.HoldGuard)
+	g.down(6)
+	g.wait(1300 * time.Millisecond)
+	g.expect("gate hold=true")
+	g.up(6)
+}

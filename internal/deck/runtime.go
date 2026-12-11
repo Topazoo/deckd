@@ -235,6 +235,10 @@ type Runtime struct {
 type sayFace struct {
 	f     face.Key
 	until time.Time
+	// ident is the key that said it. When the keys move under it (an approved run leaves COMMANDS, a merged chat leaves
+	// home's row), another key sits below the words: a press there cannot be meant for that key, which nobody has
+	// seen yet, so it does nothing, and the key counts as shown only once the words go.
+	ident string
 }
 
 // New makes a runtime.
@@ -526,10 +530,14 @@ func (r *Runtime) keyDown(ctx string) {
 	}
 	now := r.cfg.Now()
 	p := &press{ctx: ctx, at: now, key: r.keys[i]}
-	onHome := false
+	onHome, covered := false, false
 	if wake {
 		p.wake = true // the first press after away only wakes: its key showed no words
 		r.away = false
+	} else if s, ok := r.says[i]; ok && now.Before(s.until) && s.ident != r.keys[i].Ident {
+		// Words a key left still cover this place, and another key has moved in under them: the press was meant
+		// for the words, not for a key nobody has seen. It does nothing, and the words stay.
+		p.stale, covered = true, true
 	} else if now.Sub(r.timedHome) < layout.HomeGuard && !r.identAt[i].Before(r.timedHome) {
 		// The page went home on its own a moment ago (ViewTimeout): this press was meant for the page, BACK most
 		// likely, and would raise home's chat there and grey it as seen (audit 2026-12-08). It does nothing and
@@ -550,11 +558,11 @@ func (r *Runtime) keyDown(ctx string) {
 		}
 	}
 	r.lastPress = now
-	if !p.wake {
+	if !p.wake && !covered {
 		delete(r.says, i) // a new press ends the key's passing word: after a tap's "hold for 1 second", the hold's fill shows
 	}
 	if onHome {
-		r.says[i] = sayFace{f: face.Key{Kind: face.Flat, Name: "ON HOME", State: "PAGE CLOSED", Lane: face.Quiet}, until: now.Add(layout.HomeGuard)}
+		r.says[i] = sayFace{f: face.Key{Kind: face.Flat, Name: "ON HOME", State: "PAGE CLOSED", Lane: face.Quiet}, until: now.Add(layout.HomeGuard), ident: p.key.Ident}
 	}
 	if r.view.Name == "home" {
 		r.cfg.Memory.Press(i, now) // memory knows which keys are spots (a spot never changes owner just after a press)
@@ -586,18 +594,18 @@ func (r *Runtime) keyUp(ctx string) {
 		// the key it was on has left (a chat set aside leaves home): its word stays a moment where it was
 		f := p.key.Face
 		f.Flash, f.FlashOK = doneAtOnce(p.key.Hold), true
-		r.says[i] = sayFace{f: f, until: now.Add(AsideFor)}
+		r.says[i] = sayFace{f: f, until: now.Add(AsideFor), ident: p.key.Ident}
 	case p == nil || p.wake || p.fired || p.stale:
 	case p.key.Ident != "" && r.inflight[p.key.Ident]:
 		// its action is running: the press showed that and does nothing
 	case p.key.Hold != nil && now.Sub(p.at) >= TapMax:
 		// a hold let go early: cancelled, nothing happens, and the key says so (silence read as a dead key)
 		if p.armed {
-			r.says[i] = sayFace{f: sayOf([]string{"CANCELLED"}), until: now.Add(CancelFor)}
+			r.says[i] = sayFace{f: sayOf([]string{"CANCELLED"}), until: now.Add(CancelFor), ident: p.key.Ident}
 		}
 	case p.key.Hold == nil && p.key.NoHold != nil && now.Sub(p.at) >= TapMax:
 		// a hold on a key that cannot hold now: why stays a moment, and the tap does not fire (note 87)
-		r.says[i] = sayFace{f: noHoldFace(p.key), until: now.Add(SayFor)}
+		r.says[i] = sayFace{f: noHoldFace(p.key), until: now.Add(SayFor), ident: p.key.Ident}
 	default:
 		tap = p.key.Tap
 	}
@@ -896,6 +904,9 @@ func (r *Runtime) faceOf(i int, now time.Time) face.Key {
 			return s.f
 		}
 		delete(r.says, i)
+		if r.keys[i].Ident != s.ident {
+			r.identAt[i] = now // the key under the words shows from now: the press guards count from here
+		}
 	}
 	k := r.keys[i]
 	if p := r.press[i]; p != nil && !p.wake {
@@ -1022,7 +1033,7 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 	case "say":
 		r.mu.Lock()
 		if !r.showsRun(key.Ident, now) { // a passing word would cover the run's word or its result
-			r.says[i] = sayFace{f: sayOf(a.Lines), until: now.Add(SayFor)}
+			r.says[i] = sayFace{f: sayOf(a.Lines), until: now.Add(SayFor), ident: key.Ident}
 		}
 		r.mu.Unlock()
 		return
@@ -1042,7 +1053,7 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 		}
 		if l == nil || !l.Matches(text) {
 			r.mu.Lock()
-			r.says[i] = sayFace{f: sayOf([]string{"COPY A", strings.ToUpper(firstNonEmpty(a.ID, "")), "LINK FIRST"}), until: now.Add(SayFor)}
+			r.says[i] = sayFace{f: sayOf([]string{"COPY A", strings.ToUpper(firstNonEmpty(a.ID, "")), "LINK FIRST"}), until: now.Add(SayFor), ident: key.Ident}
 			r.mu.Unlock()
 			return
 		}
@@ -1105,7 +1116,7 @@ func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome) {
 	}
 	delete(r.inflight, key.Ident)
 	if len(out.Lines) > 0 {
-		r.says[i] = sayFace{f: sayOf(out.Lines), until: now.Add(SayFor)}
+		r.says[i] = sayFace{f: sayOf(out.Lines), until: now.Add(SayFor), ident: key.Ident}
 	}
 	if isGate(&a) && out.OK && out.Word == "MERGED" && (r.view.Name == "pr" || r.view.Name == "plan") {
 		r.popAt, r.popFrom = now.Add(FlashFor), r.view // show MERGED, then back to the list

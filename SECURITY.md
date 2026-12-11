@@ -42,7 +42,9 @@ Every action has one of three reaches, enforced in `internal/actions`:
 A tap can only Look or Go. A **Do** runs only from a completed hold, and these checks all apply:
 
 1. The key must have shown the same thing for 1.5 seconds before the press, and if it changes under your finger the
-   hold is cancelled. You cannot be tricked into confirming something that just appeared.
+   hold is cancelled. You cannot be tricked into confirming something that just appeared. Words an action leaves on a
+   key (APPROVED IN THE CHAT) cover its place for a moment; a key that moves in under them, as a list closes up,
+   takes no press until the words have gone and it has shown for those 1.5 seconds.
 2. A hold fires once. The key says SENT until the result is read back.
 3. Nothing runs while the screen is locked (as macOS reports it through `ioreg`), and the first press after you
    have been away only wakes the deck.
