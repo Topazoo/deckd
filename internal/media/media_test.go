@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/draw"
@@ -9,6 +10,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -99,6 +101,70 @@ func TestPicturesMatchTheCode(t *testing.T) {
 	}
 }
 
+// exampleRuns holds each README example as each language drew it, drawn once for every test that looks at them.
+var exampleRuns struct {
+	once sync.Once
+	imgs map[string]map[string]*image.RGBA // by example, then language
+	errs []error
+}
+
+// drawExamples draws every README example in every language whose interpreter this machine has.
+func drawExamples(t *testing.T) map[string]map[string]*image.RGBA {
+	t.Helper()
+	exampleRuns.once.Do(func() {
+		exampleRuns.imgs = map[string]map[string]*image.RGBA{}
+		for _, e := range Examples() {
+			exampleRuns.imgs[e.Name] = map[string]*image.RGBA{}
+			for _, l := range Languages() {
+				img, err := DrawExample(filepath.Join("..", ".."), e, l)
+				switch {
+				case errors.Is(err, ErrNoInterpreter):
+				case err != nil:
+					exampleRuns.errs = append(exampleRuns.errs, err)
+				default:
+					exampleRuns.imgs[e.Name][l.Name] = img
+				}
+			}
+		}
+	})
+	for _, err := range exampleRuns.errs {
+		t.Error(err)
+	}
+	return exampleRuns.imgs
+}
+
+// Each README example, run as deckd runs any extension, draws the same keys in Python as in TypeScript: the two
+// libraries are the same library in two languages.
+func TestTheExamplesDrawTheSameInEachLanguage(t *testing.T) {
+	for name, byLang := range drawExamples(t) {
+		py, ts := byLang["Python"], byLang["TypeScript"]
+		if py == nil || ts == nil {
+			t.Logf("%s: drawn in %d of 2 languages here", name, len(byLang))
+			continue
+		}
+		if n := changed(py, ts); n != 0 {
+			t.Errorf("%s: the TypeScript example draws %s other than the Python one", name, pixels(n))
+		}
+	}
+}
+
+// The README examples' pictures are what the examples draw now.
+func TestTheExamplePicturesMatchTheCode(t *testing.T) {
+	sameFonts(t)
+	for name, byLang := range drawExamples(t) {
+		want, err := readPNG(filepath.Join(dir, name+".png"))
+		if err != nil {
+			t.Errorf("%s.png: %v (run %s)", name, err, redraw)
+			continue
+		}
+		for lang, got := range byLang {
+			if n := changed(got, want); n != 0 {
+				t.Errorf("%s.png: %s changed in %s; run %s and look at it", name, pixels(n), lang, redraw)
+			}
+		}
+	}
+}
+
 // Every picture has a name of its own and words for readers who cannot see it.
 func TestEveryPictureHasANameAndWords(t *testing.T) {
 	seen := map[string]bool{}
@@ -116,6 +182,9 @@ func TestEveryPictureHasANameAndWords(t *testing.T) {
 	}
 	for _, c := range Clips() {
 		check(c.Name, c.Alt)
+	}
+	for _, e := range Examples() {
+		check(e.Name, e.Alt)
 	}
 }
 
