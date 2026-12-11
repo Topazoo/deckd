@@ -19,10 +19,12 @@ import (
 // is that name, or ends in "/" and that name (the libraries name a page's keys "<page>/<key>").
 
 var (
-	declaredMu    sync.RWMutex
-	declaredHome  = map[string][][]string{} // by extension
-	declaredPages = map[string][][]string{} // by page view: "<extension>:<page>"
-	declaredBy    = map[string][]string{}   // the views each extension declared, to replace them all at once
+	declaredMu     sync.RWMutex
+	declaredHome   = map[string][][]string{} // by extension
+	declaredPages  = map[string][][]string{} // by page view: "<extension>:<page>", or a page of code built into deckd
+	declaredSource = map[string]string{}     // by page view: "extension <name>" or "code"
+	declaredBy     = map[string][]string{}   // the views each extension declared, to replace them all at once
+	codeHome       [][]string                // home as code built into deckd lays it out (package deck)
 )
 
 // SetExtensionLayouts records the layouts an extension's code gives: its home (nil for none) and its pages', by the
@@ -32,6 +34,7 @@ func SetExtensionLayouts(ext string, home [][]string, pages map[string][][]strin
 	defer declaredMu.Unlock()
 	for _, view := range declaredBy[ext] {
 		delete(declaredPages, view)
+		delete(declaredSource, view)
 	}
 	delete(declaredBy, ext)
 	delete(declaredHome, ext)
@@ -41,14 +44,36 @@ func SetExtensionLayouts(ext string, home [][]string, pages map[string][][]strin
 	for page, rows := range pages {
 		view := ext + ":" + page
 		declaredPages[view] = rows
+		declaredSource[view] = "extension " + ext
 		declaredBy[ext] = append(declaredBy[ext], view)
 	}
 }
 
-// DeclaredHome is the home an extension's code lays out, and which extension: the first by name that gives one.
-func DeclaredHome() (ext string, grid [][]string, ok bool) {
+// SetCodeLayout records a layout that code built into deckd gives (package deck): "home", or one of its pages by
+// name. nil takes it away.
+func SetCodeLayout(screen string, rows [][]string) {
+	declaredMu.Lock()
+	defer declaredMu.Unlock()
+	switch {
+	case screen == "home":
+		codeHome = rows
+	case rows == nil:
+		delete(declaredPages, screen)
+		delete(declaredSource, screen)
+	default:
+		declaredPages[screen] = rows
+		declaredSource[screen] = "code"
+	}
+}
+
+// DeclaredHome is the home code lays out, and whose: code built into deckd ("code"), else the first extension by name
+// that gives one ("extension <name>").
+func DeclaredHome() (source string, grid [][]string, ok bool) {
 	declaredMu.RLock()
 	defer declaredMu.RUnlock()
+	if len(codeHome) > 0 {
+		return "code", codeHome, true
+	}
 	names := make([]string, 0, len(declaredHome))
 	for n := range declaredHome {
 		names = append(names, n)
@@ -57,7 +82,7 @@ func DeclaredHome() (ext string, grid [][]string, ok bool) {
 		return "", nil, false
 	}
 	sort.Strings(names)
-	return names[0], declaredHome[names[0]], true
+	return "extension " + names[0], declaredHome[names[0]], true
 }
 
 // LayoutOf is a screen's layout, "home" or a page's view: the settings', else an extension's; nil for none.
@@ -178,8 +203,8 @@ func LayoutSource(cfg *config.Config, screen string) string {
 		if len(cfg.HomeGrid()) > 0 {
 			return "settings"
 		}
-		if ext, _, ok := DeclaredHome(); ok {
-			return "extension " + ext
+		if source, _, ok := DeclaredHome(); ok {
+			return source
 		}
 		return ""
 	}
@@ -188,10 +213,7 @@ func LayoutSource(cfg *config.Config, screen string) string {
 	}
 	declaredMu.RLock()
 	defer declaredMu.RUnlock()
-	if _, ok := declaredPages[screen]; ok {
-		return "extension " + strings.SplitN(screen, ":", 2)[0]
-	}
-	return ""
+	return declaredSource[screen]
 }
 
 // LaidOutScreens are the screens with a layout of their own, from the settings or an extension, home first.
@@ -242,8 +264,8 @@ func CheckLayout(screen string, rows [][]string) []string {
 	if !back {
 		out = append(out, fmt.Sprintf("layout %s: no \"back\": the deck puts BACK in its first free spot", screen))
 	}
-	if !strings.Contains(screen, ":") {
-		out = append(out, fmt.Sprintf("layout %s: a page is laid out as <extension>:<page>; deckd's own pages are not", screen))
+	if builtin[screen] {
+		out = append(out, fmt.Sprintf("layout %s: deckd's own pages are not laid out; an extension's page is <extension>:<page>", screen))
 	}
 	return out
 }

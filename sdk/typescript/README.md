@@ -73,6 +73,48 @@ More keys than fit get NEXT. A page for one of many things takes arguments: a ke
 `opens: week.with({ city: "north" })` opens the week page, and the page's function gets them as its second
 argument: `page("week", (deck, args) => ({ title: args.city.toUpperCase(), keys: [...] }))`.
 
+## A layout
+
+A page's `layout` puts its keys where you want them, three rows of five as the deck shows them, and `home` lays out
+home the same way. deckd's own keys are names, not strings; a page's own keys are the key objects it draws.
+
+```js
+import { AllChats, AWS, Back, Browsers, Camera, Chats, Commands, home, Mic, More, NewChat, page, PRs, run, Slack, tile,
+  Title, Usage } from "./deckd.mjs";
+
+let count = 0;
+
+const addOne = { title: "ADD ONE", icon: "plus-circle", onPress: () => { count++; return "ADDED"; } };
+const reset = { title: "RESET", icon: "clock-counter-clockwise", onHold: () => { count = 0; } };
+
+const counter = page("counter", () => ({ title: "COUNTER", keys: [addOne, reset] }), {
+  layout: [                                  // as the deck shows it: three rows of five
+    [Back, Title, addOne, null, null],
+    [null, null,  null,   null, null],
+    [null, null,  null,   null, reset],      // RESET in the bottom right
+  ],
+});
+
+const counted = tile("count", () => ({ title: String(count), subtitle: "COUNTED", style: "number", opens: counter }));
+
+home([                                       // home, in code
+  [Chats, Chats,    Chats,   AllChats, NewChat],
+  [AWS,   Commands, counted, PRs,      Usage],
+  [Slack, Browsers, Mic,     Camera,   More],
+]);
+
+run();
+```
+
+![The COUNTER page laid out: BACK, the title and ADD ONE across the top, RESET on a hold in the bottom right](../../docs/media/sdk-layout.png)
+
+On a page: the key objects it draws, `Back`, `Title`, `Blank` for a key left empty, and `null` for a spot its other
+keys fill in order. On home: `Chats`, `AllChats`, `NewChat`, `AWS`, `Commands`, `Plans`, `PRs`, `Usage`, `Slack`,
+`Browsers`, `Mic`, `Camera`, `More`, `Docs`, `Sites`, `Artifacts`, `Granola`, your tiles (what `tile` returns),
+`named("focus:timer")` for any other key in the grid, and `null` for a key left empty. A layout that cannot be throws
+as your file loads. Underneath it is JSON, the same as the `layouts` in deckd's settings, and those win: a screen laid
+out there is laid out so, whatever the code says.
+
 ## What a key has
 
 | | |

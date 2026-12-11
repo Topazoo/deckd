@@ -111,7 +111,7 @@ export interface Command {
 }
 
 /** How much of Claude's limits is used, in percent; null for a limit not read yet, or whose reset time has passed. */
-export interface Usage {
+export interface Limits {
   fiveHour: number | null;
   fiveHourResets: Date | null;
   week: number | null;
@@ -119,7 +119,7 @@ export interface Usage {
 }
 
 /** The AWS sign-in. */
-export interface AWS {
+export interface AWSSignIn {
   signedIn: boolean;
   /** When the sign-in ends. */
   until: Date | null;
@@ -149,7 +149,7 @@ export interface Call {
 }
 
 /** The Granola meeting notes app. */
-export interface Granola {
+export interface GranolaApp {
   installed: boolean;
   /** This Mac can say whether it records (macOS 14.2 and later). */
   canTell: boolean;
@@ -158,7 +158,7 @@ export interface Granola {
 }
 
 /** The Slack app. */
-export interface Slack {
+export interface SlackApp {
   running: boolean;
   /** Its Dock badge: a count, "•", or "" for none. */
   badge: string;
@@ -203,20 +203,63 @@ export interface Deck {
   pullRequests: PullRequest[];
   /** The commands chats offered you, newest chat first. */
   commands: Command[];
-  usage: Usage;
-  aws: AWS;
+  usage: Limits;
+  aws: AWSSignIn;
   call: Call;
-  granola: Granola;
-  slack: Slack;
+  granola: GranolaApp;
+  slack: SlackApp;
   tabs: Tab[];
   meetings: Meeting[];
   mac: Mac;
 }
 
+/** One of deckd's own keys in a layout: Back and Title on a page, the home keys (Chats, Mic, More...) on home, Blank
+ * on either; named("focus:timer") is any other home key, by the name deckd's settings grid gives it. */
+export declare class Place {
+  readonly name: string;
+  readonly on: "page" | "home" | "both";
+}
+/** A tile of this extension, as tile(...) returns it, for home(...). */
+export declare class Tile {
+  readonly name: string;
+}
+export declare const Back: Place;
+export declare const Title: Place;
+/** A key left empty, on a page or on home. */
+export declare const Blank: Place;
+export declare const Chats: Place;
+export declare const AllChats: Place;
+export declare const NewChat: Place;
+export declare const AWS: Place;
+export declare const Commands: Place;
+export declare const Plans: Place;
+export declare const PRs: Place;
+export declare const Usage: Place;
+export declare const Slack: Place;
+export declare const Browsers: Place;
+export declare const Mic: Place;
+export declare const Camera: Place;
+export declare const More: Place;
+export declare const Docs: Place;
+export declare const Sites: Place;
+export declare const Artifacts: Place;
+export declare const Granola: Place;
+/** A home key by the name deckd's settings grid gives it: another extension's tile ("focus:timer"), a link
+ * ("link:docs") or a script ("script:deploy"). */
+export declare function named(name: string): Place;
+/** A page's layout: three rows of five, as the deck shows them, of the key objects the page draws, Back, Title,
+ * Blank, and null for a spot its other keys fill in order. */
+export type PageLayout = (Key | Place | null)[][];
+/** Home's layout: three rows of five of deckd's home keys, this extension's tiles, named(...), and null for a key
+ * left empty. */
+export type HomeLayout = (Place | Tile | null)[][];
 /** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time. */
-export declare function tile(name: string, draw: (deck: Deck) => Key): void;
+export declare function tile(name: string, draw: (deck: Deck) => Key): Tile;
 /** Makes a page; what it returns is what a key's opens takes. draw gets the arguments it was opened with. */
-export declare function page(name: string, draw: (deck: Deck, args: Record<string, string | number | boolean>) => Page): Opening;
+export declare function page(name: string, draw: (deck: Deck, args: Record<string, string | number | boolean>) => Page,
+  options?: { layout?: PageLayout }): Opening;
+/** Lays home out in code; deckd's settings win when they lay home out too. */
+export declare function home(rows: HomeLayout): void;
 /** Runs fn once deckd has started the extension and settings holds its settings, before any key is drawn. */
 export declare function onStart(fn: () => void): void;
 /** Runs the extension until deckd stops it. Standard output is deckd's: console.log writes to deckd's log. */
@@ -234,8 +277,9 @@ export declare function png(width: number, height: number, pixels: ArrayLike<num
 export declare class Extension {
   readonly settings: Record<string, unknown>;
   readonly name: string;
-  tile(name: string, draw: (deck: Deck) => Key): void;
-  page(name: string, draw: (deck: Deck, args: Record<string, string | number | boolean>) => Page): Opening;
+  tile(name: string, draw: (deck: Deck) => Key): Tile;
+  page(name: string, draw: (deck: Deck, args: Record<string, string | number | boolean>) => Page, options?: { layout?: PageLayout }): Opening;
+  home(rows: HomeLayout): void;
   onStart(fn: () => void): void;
   /** input and output stand in for standard input and output, in tests: a readable and a writable stream. */
   run(options?: { version?: string; input?: object; output?: { write(text: string): unknown } | null }): Promise<void>;

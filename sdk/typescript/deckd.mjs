@@ -102,18 +102,49 @@ export class Extension {
     this._cache = "";
     this._running = false;
     this._timer = null;
+    this._home = null; // home's rows as given to home(), resolved for the manifest
+    this._pageLayouts = new Map(); // page name -> its layout, as deckd's names
   }
 
-  /** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time. */
+  /** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time.
+   * What it returns stands for the tile in home(...). */
   tile(name, draw) {
-    this.tiles.set(this._newName(name, this.tiles), draw);
+    const n = this._newName(name, this.tiles);
+    this.tiles.set(n, draw);
+    return new Tile(n);
   }
 
-  /** Makes a page; what it returns is what a key's opens takes, and .with({...}) opens it for one of many things. */
-  page(name, draw) {
+  /** Makes a page; what it returns is what a key's opens takes, and .with({...}) opens it for one of many things.
+   * options.layout, three rows of five as the deck shows them, puts keys where you want them: the key objects the
+   * page draws, Back, Title, Blank for a key left empty, and null for a spot its other keys fill in order. */
+  page(name, draw, { layout } = {}) {
     const n = this._newName(name, this.pages);
+    if (layout !== undefined) this._pageLayouts.set(n, pageLayout(n, layout));
     this.pages.set(n, draw);
     return new Opening(n, {});
+  }
+
+  /** Lays home out in code: three rows of five, as the deck shows them, of deckd's own keys (Chats, Mic...), this
+   * extension's tiles (what tile(...) returned), named("focus:timer") for any other key, and null for a key left
+   * empty. deckd's settings win when they lay home out too. */
+  home(rows) {
+    this._home = checkRows("home", rows).map((row) => row.map((v) => {
+      if (v === null || v === undefined) return null;
+      if (v instanceof Place && (v.on === "home" || v.on === "both")) return v;
+      if (v instanceof Tile && this.tiles.has(v.name)) return v;
+      throw new Error(`home: ${describe(v)} is not one of deckd's home keys, a tile of this extension, named(...) or null`);
+    }));
+  }
+
+  /** The layouts for deckd's manifest: home's, with this extension's tiles by their names in the grid, and its
+   * pages'; undefined with none. */
+  _layouts() {
+    const out = {};
+    if (this._home) {
+      out.home = this._home.map((row) => row.map((v) => (v === null ? "blank" : v instanceof Tile ? `${this.name}:${v.name}` : v.name)));
+    }
+    for (const [n, rows] of this._pageLayouts) out[n] = rows;
+    return Object.keys(out).length ? out : undefined;
   }
 
   /** Runs fn once deckd has started the extension and its settings are known, before any key is drawn. */
@@ -171,7 +202,7 @@ export class Extension {
         Object.assign(this.settings, params.settings || {});
         this._cache = join(homedir(), ".deckd", "extensions", this.name || "extension");
         this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], pages: [...this.pages.keys()],
-          actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }], subscribe: SUBSCRIBE }));
+          actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }], subscribe: SUBSCRIBE, layouts: this._layouts() }));
         break;
       case "initialized":
         for (const fn of this._starts) {
@@ -387,6 +418,80 @@ function check(obj, allowed, owner) {
   }
 }
 
+/** One of deckd's own keys in a layout: Back and Title on a page, the home keys (Chats, Mic, More...) on home, Blank
+ * on either. named("focus:timer") is any other home key, by the name deckd's settings grid gives it. */
+export class Place {
+  constructor(name, on) {
+    this.name = name;
+    this.on = on; // "page", "home" or "both"
+    Object.freeze(this);
+  }
+}
+
+/** A tile of this extension, as tile(...) returns it, for home(...). */
+export class Tile {
+  constructor(name) {
+    this.name = name;
+    Object.freeze(this);
+  }
+}
+
+export const Back = new Place("back", "page");
+export const Title = new Place("title", "page");
+export const Blank = new Place("blank", "both");
+export const Chats = new Place("chats", "home");
+export const AllChats = new Place("allchats", "home");
+export const NewChat = new Place("newchat", "home");
+export const AWS = new Place("aws", "home");
+export const Commands = new Place("commands", "home");
+export const Plans = new Place("plans", "home");
+export const PRs = new Place("prs", "home");
+export const Usage = new Place("usage", "home");
+export const Slack = new Place("slack", "home");
+export const Browsers = new Place("browser", "home");
+export const Mic = new Place("mic", "home");
+export const Camera = new Place("camera", "home");
+export const More = new Place("more", "home");
+export const Docs = new Place("docs", "home");
+export const Sites = new Place("sites", "home");
+export const Artifacts = new Place("artifacts", "home");
+export const Granola = new Place("granola", "home");
+
+/** A home key by the name deckd's settings grid gives it: another extension's tile ("focus:timer"), a link
+ * ("link:docs") or a script ("script:deploy"). */
+export function named(name) {
+  if (typeof name !== "string" || !name.trim()) throw new Error(`named(${JSON.stringify(name)}): a key's name in the grid, such as "focus:timer"`);
+  return new Place(name, "home");
+}
+
+/** rows, checked to be three rows of five, as the deck shows them. */
+function checkRows(what, rows) {
+  if (!Array.isArray(rows) || rows.length !== 3 || rows.some((r) => !Array.isArray(r) || r.length !== 5)) {
+    throw new Error(`${what}: a layout is 3 rows of 5 keys, as the deck shows them`);
+  }
+  return rows;
+}
+
+function describe(v) {
+  return typeof v === "string" ? JSON.stringify(v) : v && v.constructor ? v.constructor.name : String(v);
+}
+
+/** A page's layout as deckd's names: its keys by the name in their id (their id, or their title in lower case with
+ * dashes, as keyIds gives it), Back, Title, Blank, and "" for null. */
+function pageLayout(page, rows) {
+  return checkRows(`page ${page}: layout`, rows).map((row) => row.map((v) => {
+    if (v === null || v === undefined) return "";
+    if (v instanceof Place) {
+      if (v.on === "page" || v.on === "both") return v.name;
+      throw new Error(`page ${page}: layout: ${v.name} is a home key; a page has Back, Title, Blank and its own keys`);
+    }
+    if (v && typeof v === "object" && !(v instanceof Tile) && (v.id || v.title)) {
+      return v.id ? String(v.id).split("/").pop() : keyIds(page, [v])[0].split("/").pop();
+    }
+    throw new Error(`page ${page}: layout: ${describe(v)} is not a key object, Back, Title, Blank or null (deckd's own keys are names, not strings)`);
+  }));
+}
+
 function keyIds(page, keys) {
   const seen = new Map();
   return keys.map((k) => {
@@ -455,8 +560,9 @@ function deckOf(d) {
 
 const extension = new Extension();
 export const tile = (name, draw) => extension.tile(name, draw);
-export const page = (name, draw) => extension.page(name, draw);
+export const page = (name, draw, options) => extension.page(name, draw, options);
 export const onStart = (fn) => extension.onStart(fn);
+export const home = (rows) => extension.home(rows);
 export const run = (options) => extension.run(options);
 export const refresh = () => extension.refresh();
 export const settings = extension.settings;

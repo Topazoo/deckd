@@ -224,6 +224,25 @@ right and top to bottom; deckd adds NEXT when they do not fit.
 A page for one of many things takes arguments: `Opens: week.With(deck.Args{"city": "north"})` opens the week page
 for one city, and its draw function gets them as `args["city"]`.
 
+A `deck.Layout` puts keys where you want them, three rows of five as the deck shows them: on a page, the `deck.Key`
+values its draw returns (named by their ID or title), `deck.Back`, `deck.Title`, `deck.Blank` for a key left empty,
+and `nil` for a spot its other keys fill in order. `deck.Home` lays out home the same way, with deckd's own keys
+(`deck.Chats`, `deck.Mic`, `deck.More`...), the tiles `deck.Tile` returns, and `deck.Named("focus:timer")` for any
+other key in the grid. A layout that cannot be stops deckd as it starts, naming it. The settings' `layouts` win.
+
+```go
+var addOne = deck.Key{Title: "ADD ONE", Icon: "plus-circle", OnPress: add}
+var reset = deck.Key{Title: "RESET", Icon: "clock-counter-clockwise", OnHold: zero}
+
+var Counter = deck.NewPage("counter", func(d deck.Deck, _ deck.Args) deck.Page {
+	return deck.Page{Title: "COUNTER", Keys: []deck.Key{addOne, reset}}
+}, deck.Layout{
+	{deck.Back, deck.Title, addOne, nil, nil},
+	{nil, nil, nil, nil, nil},
+	{nil, nil, nil, nil, reset}, // RESET in the bottom right
+})
+```
+
 ### 4. What a press does
 
 `MarkAllRead` is `OnHold` on the page's second key:
