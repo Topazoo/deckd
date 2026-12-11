@@ -154,7 +154,7 @@ If it subscribed to anything, deckd sends what it subscribed to when that change
 its keys or pages is on show:
 
 ```json
-{"jsonrpc":"2.0","method":"state","params":{"page":"home","chats":[{"name":"docs overhaul","state":"ANSWER?","lane":"decide","since":"2026-03-04T10:30:00Z","folder":"/Users/you/repos/docs","repo":"docs"}]}}
+{"jsonrpc":"2.0","method":"state","params":{"page":"home","chats":[{"name":"cloud survey","state":"ANSWER?","lane":"decide","since":"2026-03-04T10:30:00Z","folder":"/Users/you/repos/sky","repo":"sky"}]}}
 ```
 
 `page` and `id` are the page on show. A list it did not subscribe to, or an empty one, is left out.
