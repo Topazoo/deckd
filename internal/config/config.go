@@ -93,9 +93,10 @@ type Config struct {
 	MergeMethod string `json:"mergeMethod,omitempty"`
 	// AwakeHours is how long KEEP AWAKE keeps the Mac awake, 1 to 24. Default: 8.
 	AwakeHours int `json:"awakeHours,omitempty"`
-	// FrameRate is how many frames a second a moving key is drawn at (a running action's circle), 10 to 60. Default
-	// 10: Elgato's guideline for keys a plugin draws through its app. Faster needs the app to keep up; deckd drops a
-	// moving key's frame rather than queue it while the app is behind.
+	// FrameRate is how many frames a second a moving key is drawn at (a running action's circle, a gallery's GIF), 10
+	// to 60. Default 30: on an MK.2, nine keys at 30 a second and one key at 60 stayed smooth through the Stream Deck
+	// app with nothing dropped. deckd drops a moving key's frame rather than queue it while the app is behind; 10 keeps
+	// to Elgato's guideline for keys a plugin draws through its app.
 	FrameRate int `json:"frameRate,omitempty"`
 	// FrameTest puts FRAME RATE on MORE: four keys turning at 10, 20, 30 and 60 frames a second, to see on your own
 	// device which rate looks smooth before you choose frameRate.
@@ -313,7 +314,7 @@ func (c *Config) fill() {
 	switch {
 	case c.FrameRate == 0:
 		c.FrameRate = DefaultFrameRate
-	case c.FrameRate < DefaultFrameRate || c.FrameRate > MaxFrameRate:
+	case c.FrameRate < MinFrameRate || c.FrameRate > MaxFrameRate:
 		c.problems = append(c.problems, fmt.Sprintf("frameRate %d is not 10 to 60 frames a second; %d is used", c.FrameRate, DefaultFrameRate))
 		c.FrameRate = DefaultFrameRate
 	}
@@ -623,16 +624,17 @@ func (c *Config) Login(gh string) string {
 	return ""
 }
 
-// DefaultFrameRate and MaxFrameRate bound frameRate: Elgato's guideline for keys drawn through its app, and the
-// most frames a second a moving key is drawn at.
+// MinFrameRate and MaxFrameRate bound frameRate: Elgato's guideline for keys drawn through its app, and the most
+// frames a second a moving key is drawn at. DefaultFrameRate is the rate seen smooth on an MK.2 (FrameRate).
 const (
-	DefaultFrameRate = 10
+	MinFrameRate     = 10
+	DefaultFrameRate = 30
 	MaxFrameRate     = 60
 )
 
 // Frames is how many frames a second a moving key is drawn at: the settings' frameRate, or the default.
 func (c *Config) Frames() int {
-	if c == nil || c.FrameRate < DefaultFrameRate || c.FrameRate > MaxFrameRate {
+	if c == nil || c.FrameRate < MinFrameRate || c.FrameRate > MaxFrameRate {
 		return DefaultFrameRate
 	}
 	return c.FrameRate

@@ -832,8 +832,8 @@ func (g *rig) animate(d time.Duration) {
 	g.r.AnimFrame()
 }
 
-// A running action's circle turns: the key spins while the action runs, a tenth of a turn a frame at the default
-// 10 frames a second, and the motion clock runs at that rate.
+// A running action's circle turns: the key spins while the action runs, a tenth of a turn every 100 ms, and the
+// motion clock runs at the default frame rate.
 func TestARunningActionsCircleTurns(t *testing.T) {
 	g := newRig(t)
 	g.set(6, gateKey())
@@ -844,14 +844,14 @@ func TestARunningActionsCircleTurns(t *testing.T) {
 	if !f.FlashBusy || f.Anim != face.AnimSpin {
 		t.Fatalf("running key %+v: want its circle spinning", f)
 	}
-	if g.r.Moving() != 10 {
-		t.Fatalf("motion clock rate %d, want 10", g.r.Moving())
+	if g.r.Moving() != config.DefaultFrameRate {
+		t.Fatalf("motion clock rate %d, want %d", g.r.Moving(), config.DefaultFrameRate)
 	}
 	before := f.Phase
 	g.animate(100 * time.Millisecond)
 	after := g.face(6).Phase
 	if d := math.Mod(after-before+1, 1); math.Abs(d-0.1) > 1e-9 {
-		t.Fatalf("phase %v then %v: want a tenth of a turn a frame", before, after)
+		t.Fatalf("phase %v then %v: want a tenth of a turn in 100 ms", before, after)
 	}
 	g.expect("gate hold=true")
 	g.up(6)
