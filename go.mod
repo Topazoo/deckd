@@ -3,7 +3,7 @@ module github.com/topazoo/deckd
 go 1.27
 
 // Builds use at least this Go: earlier 1.27 releases carry standard-library vulnerabilities govulncheck reports.
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/coder/websocket v1.8.16
