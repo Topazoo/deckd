@@ -804,13 +804,19 @@ func doctor() int {
 		say(false, "config", p)
 	}
 	host.Declare(cfg) // the grid may name their tiles
-	for _, p := range layout.CheckGrid(cfg.Grid) {
-		say(false, "grid", p)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	for _, r := range host.Check(ctx, cfg) {
 		say(r.Err == nil && len(r.Missing) == 0, "extension", extensionLine(r))
+	}
+	// Each screen laid out in the settings or an extension's code, where its layout comes from, and what is wrong
+	// with it: after the extensions' check, which reads the layouts in their code.
+	for _, screen := range layout.LaidOutScreens(cfg) {
+		problems := layout.CheckLayout(screen, layout.LayoutOf(cfg, screen))
+		say(len(problems) == 0, "layout", screen+": from "+layout.LayoutSource(cfg, screen))
+		for _, p := range problems {
+			say(false, "layout", p)
+		}
 	}
 	if len(cfg.Gates) == 0 {
 		fmt.Printf("     %-16s %s\n", "gates", "off: gate keys show status only (settings \"gates\": merge, apply, run, deploy)")

@@ -56,6 +56,11 @@ type Config struct {
 	Apps []string `json:"apps,omitempty"`
 	// Grid is the home screen as rows of tile names (deckd doctor lists the tiles). Empty: the default MK.2 grid.
 	Grid [][]string `json:"grid,omitempty"`
+	// Layouts lay screens out, each as rows of names: "home" as Grid does (one of the two), and an extension's page as
+	// "<extension>:<page>", whose names are "back", "title", the page's own keys by name, "blank" for a key left empty,
+	// and "" for a spot the page's other keys fill in order. A screen laid out here is laid out so whatever the
+	// extension's own code says.
+	Layouts map[string][][]string `json:"layouts,omitempty"`
 	// Scripts are keys made by your own commands: put "script:<name>" in the grid. See package scripts.
 	Scripts map[string]Script `json:"scripts,omitempty"`
 	// Extensions are programs in any language that add keys, pages and actions, which deckd runs for as long as it
@@ -332,8 +337,22 @@ func private(path string) error {
 	return nil
 }
 
+// HomeGrid is home as the settings lay it out: layouts' "home", else grid; nil when neither does.
+func (c *Config) HomeGrid() [][]string {
+	if c == nil {
+		return nil
+	}
+	if g := c.Layouts["home"]; len(g) > 0 {
+		return g
+	}
+	return c.Grid
+}
+
 func (c *Config) fill() {
 	c.fillGallery()
+	if len(c.Grid) > 0 && len(c.Layouts["home"]) > 0 {
+		c.problems = append(c.problems, `grid and layouts' "home" both lay out home: layouts' "home" is used`)
+	}
 	switch {
 	case c.FrameRate == 0:
 		c.FrameRate = DefaultFrameRate

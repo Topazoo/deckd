@@ -47,6 +47,9 @@ func fake(mode string) int {
 	if mode == "badproto" {
 		manifest["protocol"] = 2
 	}
+	if mode == "layouts" { // its detail page laid out in its code
+		manifest["layouts"] = map[string]any{"detail": [][]string{{"back", "title", "", "", ""}, {"", "", "", "", ""}, {"", "", "", "", "reset"}}}
+	}
 	tile := func(words, state string, hold any) {
 		k := map[string]any{"face": map[string]any{"icon": "cloud", "words": words, "state": state},
 			"tap": map[string]any{"kind": "page", "page": "detail", "id": "north"}, "id": "now"}
@@ -427,7 +430,15 @@ func TestAManifestIsChecked(t *testing.T) {
 	if err := good.check(); err != nil {
 		t.Fatal(err)
 	}
+	laid := [][]string{{"back", "title", "", "", ""}, {"", "", "", "", ""}, {"", "", "", "", "reset"}}
+	good.Layouts = map[string][][]string{"detail": laid, "home": laid}
+	if err := good.check(); err != nil {
+		t.Fatal(err)
+	}
 	for _, bad := range []Manifest{
+		{Protocol: 1, Pages: []string{"detail"}, Layouts: map[string][][]string{"other": laid}},
+		{Protocol: 1, Pages: []string{"detail"}, Layouts: map[string][][]string{"detail": laid[:2]}},
+		{Protocol: 1, Layouts: map[string][][]string{"home": {{"chats"}, {"chats"}, {"chats"}}}},
 		{Protocol: 2},
 		{Protocol: 1, Tiles: []string{"Now"}},
 		{Protocol: 1, Pages: []string{"a", "a"}},
@@ -472,6 +483,28 @@ func TestAnExtensionHearsOnlyWhatItSubscribedTo(t *testing.T) {
 		if _, ok := got[name]; !ok || len(got) != 2 { // the page, and that part
 			t.Errorf("subscribed to %s: got %s", name, b)
 		}
+	}
+}
+
+// An extension's code may lay out its pages: deckd lays the page out so once the extension starts, and says the layout
+// came from it.
+func TestAnExtensionLaysOutItsPage(t *testing.T) {
+	cfg := settings(t, "fake-laid", "layouts")
+	t.Cleanup(func() { layout.SetExtensionLayouts("fake-laid", nil, nil) })
+	run(t, cfg, &logs{})
+	waitFor(t, "the layout from its code", func() bool { return layout.LayoutSource(cfg, "fake-laid:detail") == "extension fake-laid" })
+	if rows := layout.LayoutOf(cfg, "fake-laid:detail"); len(rows) != 3 || rows[2][4] != "reset" {
+		t.Fatalf("layout %q", rows)
+	}
+
+	// deckd doctor's check reads the layouts too, without running the extension.
+	cfg = settings(t, "fake-laid-check", "layouts")
+	t.Cleanup(func() { layout.SetExtensionLayouts("fake-laid-check", nil, nil) })
+	if r := Check(context.Background(), cfg); len(r) != 1 || r[0].Err != nil {
+		t.Fatalf("check: %+v", r)
+	}
+	if src := layout.LayoutSource(cfg, "fake-laid-check:detail"); src != "extension fake-laid-check" {
+		t.Fatalf("after the check: %q", src)
 	}
 }
 
