@@ -3,8 +3,10 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,14 +16,23 @@ import (
 	"github.com/topazoo/deckd/internal/layout"
 )
 
-// The Python example in examples/python, run as deckd runs it: its key, its page with the state it subscribed to,
-// and its actions through deckd's checks. It needs python3, and is skipped without it.
-func TestThePythonExample(t *testing.T) {
+// python is the Python a Mac has without Homebrew (3.9), else any python3; the test is skipped without one.
+func python(t *testing.T) string {
+	t.Helper()
+	if _, err := os.Stat("/usr/bin/python3"); err == nil {
+		return "/usr/bin/python3"
+	}
 	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("no python3 here")
 	}
-	script, err := filepath.Abs("../../examples/python/counter.py")
+	return py
+}
+
+// pythonExtension runs one of the repository's Python files as the extension name, its tile in the grid's middle.
+func pythonExtension(t *testing.T, name, script, tile, settings string) (*config.Config, *logs) {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("..", "..", script))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,37 +40,87 @@ func TestThePythonExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Extensions = map[string]config.Extension{"counter": {Command: []string{py, "-I", script}, Settings: json.RawMessage(`{"start": 5}`)}}
+	cfg.Extensions = map[string]config.Extension{name: {Command: []string{python(t), "-I", path}, Settings: json.RawMessage(settings)}}
 	blank := []string{"blank", "blank", "blank", "blank", "blank"}
-	cfg.Grid = [][]string{{"counter:count", "blank", "blank", "blank", "more"}, blank, blank}
+	cfg.Grid = [][]string{{name + ":" + tile, "blank", "blank", "blank", "more"}, blank, blank}
 	l := &logs{}
 	run(t, cfg, l)
-	snap := live.Snapshot{Sessions: []live.SessionSnap{{ID: "a", Name: "one", Lane: "decide"}, {ID: "b", Name: "two", Lane: "work"}}}
-	var home [layout.N]layout.Key
-	waitFor(t, "its key, counting from its settings", func() bool {
-		home = draw(cfg, layout.View{}, snap)
-		return home[0].Face.Name == "5"
-	})
-	if home[0].Face.State != "COUNTED" || home[0].Tap == nil || home[0].Tap.View != "counter:count" {
-		t.Fatalf("its key: %+v / %+v", home[0].Face, home[0].Tap)
+	return cfg, l
+}
+
+// The counter, by hand and with deckd.py, as deckd runs it: its key counting from its settings, its page with the
+// chats that wait, ADD ONE from a tap, and RESET only from a hold.
+func TestThePythonCounters(t *testing.T) {
+	for _, c := range []struct{ name, script string }{
+		{"counter", "examples/protocol/counter.py"},
+		{"counter-lib", "sdk/python/examples/counter.py"},
+	} {
+		t.Run(c.script, func(t *testing.T) {
+			cfg, l := pythonExtension(t, c.name, c.script, "count", `{"start": 5}`)
+			snap := live.Snapshot{Sessions: []live.SessionSnap{{ID: "a", Name: "one", Lane: "decide"}, {ID: "b", Name: "two", Lane: "work"}}}
+			var home [layout.N]layout.Key
+			waitFor(t, "its key, counting from its settings", func() bool {
+				home = draw(cfg, layout.View{}, snap)
+				return home[0].Face.Name == "5"
+			})
+			if home[0].Face.State != "COUNTED" || home[0].Tap == nil || home[0].Tap.View != c.name+":count" {
+				t.Fatalf("its key: %+v / %+v", home[0].Face, home[0].Tap)
+			}
+			view := layout.View{Name: c.name + ":count", Entered: time.Now()}
+			var page [layout.N]layout.Key
+			waitFor(t, "its page, with the chats that wait", func() bool {
+				page = draw(cfg, view, snap)
+				return page[2].Face.Name == "ADD ONE" && page[1].Face.State == "1 CHATS WAIT"
+			})
+			env := &actions.Env{Receipts: actions.NewReceipts(filepath.Join(t.TempDir(), "receipts.jsonl"))}
+			ctx := context.Background()
+			if o := env.Perform(ctx, *page[2].Tap, false); o.Word != "ADDED" {
+				t.Fatalf("ADD ONE: %+v (log %q)", o, l.lines)
+			}
+			waitFor(t, "the count", func() bool { return draw(cfg, layout.View{}, snap)[0].Face.Name == "6" })
+			if o := env.Perform(ctx, *page[3].Hold, false); o.Word != "HOLD IT" {
+				t.Fatalf("RESET from a tap: %+v", o)
+			}
+			if o := env.Perform(ctx, *page[3].Hold, true); o.Word != "RESET" {
+				t.Fatalf("RESET from a hold: %+v", o)
+			}
+			waitFor(t, "the count reset", func() bool { return draw(cfg, layout.View{}, snap)[0].Face.Name == "0" })
+		})
 	}
-	view := layout.View{Name: "counter:count", Entered: time.Now()}
-	var page [layout.N]layout.Key
-	waitFor(t, "its page, with the chats that wait", func() bool {
-		page = draw(cfg, view, snap)
-		return page[2].Face.Name == "ADD ONE" && page[1].Face.State == "1 CHATS WAIT"
+}
+
+// The focus timer, a ring drawn in plain Python each second: a tap starts it, and it shows the time left on a
+// picture of its own; a tap cannot stop it, a hold does.
+func TestThePythonFocusTimer(t *testing.T) {
+	cfg, l := pythonExtension(t, "focus", "sdk/python/examples/focus.py", "timer", `{"minutes": 2}`)
+	var k layout.Key
+	waitFor(t, "the timer", func() bool { // its own key, not the host's FOCUS STARTING
+		k = draw(cfg, layout.View{}, live.Snapshot{})[0]
+		return k.Face.Name == "FOCUS" && k.Face.State == "TAP FOR 2 MIN"
 	})
+	if k.Tap == nil {
+		t.Fatalf("the timer: %+v", k.Face)
+	}
 	env := &actions.Env{Receipts: actions.NewReceipts(filepath.Join(t.TempDir(), "receipts.jsonl"))}
 	ctx := context.Background()
-	if o := env.Perform(ctx, *page[2].Tap, false); o.Word != "ADDED" {
-		t.Fatalf("ADD ONE: %+v (log %q)", o, l.lines)
+	if o := env.Perform(ctx, *k.Tap, false); o.Word != "STARTED" {
+		t.Fatalf("a tap: %+v (log %q)", o, l.lines)
 	}
-	waitFor(t, "the count", func() bool { return draw(cfg, layout.View{}, snap)[0].Face.Name == "6" })
-	if o := env.Perform(ctx, *page[3].Hold, false); o.Word != "HOLD IT" {
-		t.Fatalf("RESET from a tap: %+v", o)
+	waitFor(t, "the ring", func() bool {
+		k = draw(cfg, layout.View{}, live.Snapshot{})[0]
+		return strings.HasPrefix(k.Face.Name, "2:00") || strings.HasPrefix(k.Face.Name, "1:5")
+	})
+	if !strings.HasPrefix(k.Face.Image, "data:") || k.Hold == nil {
+		t.Fatalf("running: %+v, hold %+v", k.Face, k.Hold)
 	}
-	if o := env.Perform(ctx, *page[3].Hold, true); o.Word != "RESET" {
-		t.Fatalf("RESET from a hold: %+v", o)
+	if o := env.Perform(ctx, *k.Hold, false); o.Word != "HOLD IT" {
+		t.Fatalf("a tap on stop: %+v", o)
 	}
-	waitFor(t, "the count reset", func() bool { return draw(cfg, layout.View{}, snap)[0].Face.Name == "0" })
+	if o := env.Perform(ctx, *k.Hold, true); o.Word != "STOPPED" {
+		t.Fatalf("a hold on stop: %+v", o)
+	}
+	waitFor(t, "the timer stopped", func() bool {
+		f := draw(cfg, layout.View{}, live.Snapshot{})[0].Face
+		return f.Name == "FOCUS" && f.State == "TAP FOR 2 MIN"
+	})
 }

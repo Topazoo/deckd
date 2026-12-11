@@ -30,6 +30,9 @@ jobs:
         run: go test -count=1 -run TestLayoutHoldsUpOnRandomSnapshots ./internal/layout
       - name: The README's pictures match the code, animations included (without the race detector)
         run: go test -count=1 -run TestPicturesMatchTheCode ./internal/media
+      - name: The Python library's own tests
+        working-directory: sdk/python
+        run: python3 -m unittest test_deckd
       - name: The example extension, a module of its own on the public packages only
         working-directory: examples/unread
         run: go vet ./... && go test -race ./... && go build ./...

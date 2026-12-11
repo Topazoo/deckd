@@ -5,8 +5,11 @@ and actions, as a Go extension does ([EXTENDING.md](../EXTENDING.md)), and deckd
 tap never changes anything, an action that changes something runs only from a completed hold with a receipt written
 first, and an extension that stops costs only its own keys.
 
-[`examples/python/counter.py`](../examples/python/counter.py) is a whole one: under 100 lines of Python with no
-library. It puts a count on a key; a tap opens its page, with ADD ONE (a tap) and RESET (a one-second hold).
+In Python you need not write these messages: [`sdk/python`](../sdk/python/README.md) does, and a tile is a function.
+This page is for another language, or a library of your own.
+[`examples/protocol/counter.py`](../examples/protocol/counter.py) speaks the protocol by hand: under 100 lines of
+Python with no library. It puts a count on a key; a tap opens its page, with ADD ONE (a tap) and RESET (a one-second
+hold).
 
 Words used here:
 
