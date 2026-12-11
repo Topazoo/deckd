@@ -253,7 +253,8 @@ plays it, so it is as smooth from a script as from Go, and a key goes to the dev
 ### Keys, pages, sources and actions in Go
 
 A new key, page or action can come from a program in any language that deckd runs and talks to in JSON on its
-standard input and output ([docs/protocol.md](docs/protocol.md); `examples/python` has one in Python), or from Go code
+standard input and output ([docs/protocol.md](docs/protocol.md); in Python, [`sdk/python`](sdk/python/README.md)
+makes tiles, pages and actions plain functions, with a counter and a focus timer drawn in code), or from Go code
 that registers itself with package `deck`, in a module of your own: its `main` imports your packages and calls
 `app.Main`, which builds a deckd with your keys in it. A key can also be any program that prints JSON, and a browser
 is two AppleScript scripts. [EXTENDING.md](EXTENDING.md) walks

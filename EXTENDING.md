@@ -3,8 +3,9 @@
 An extension adds keys on home, pages and actions. There are two ways to write one, and they add the same things:
 
 - **In any language:** a program deckd runs for as long as it runs, which talks to deckd in JSON on its standard input
-  and output. [docs/protocol.md](docs/protocol.md) is the whole protocol, and
-  [`examples/python/counter.py`](examples/python/counter.py) a whole extension in Python with no library.
+  and output. In Python, [`sdk/python`](sdk/python/README.md) does the talking: tiles, pages and actions are plain
+  functions. For another language, [docs/protocol.md](docs/protocol.md) is the whole protocol, and
+  [`examples/protocol/counter.py`](examples/protocol/counter.py) speaks it by hand in under 100 lines.
 - **In Go:** code that registers itself with package `deck`, the public package for extensions, built into a deckd of
   your own. The rest of this page is about this way, and most of it (what a key shows, lanes, actions and effects)
   holds for the other too: the protocol's JSON has the same names as package `deck`.
