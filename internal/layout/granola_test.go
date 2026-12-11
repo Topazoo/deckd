@@ -33,7 +33,7 @@ func TestGranolaKeys(t *testing.T) {
 		return Layout(x)
 	}
 
-	if k := draw("home")[14]; k.Ident != "call:page" || k.Face.State != "IN CALL 12M" {
+	if k := draw("home")[11]; k.Ident != "call:page" || k.Face.State != "IN CALL 12M" {
 		t.Fatalf("without Granola the call's key is as it was: %+v", k.Face)
 	}
 	for view := range views {
@@ -48,7 +48,7 @@ func TestGranolaKeys(t *testing.T) {
 	}
 
 	x.Apps.Granola = apps.Granola{Installed: true, Known: true}
-	if k := draw("home")[14]; k.Face.State != "NOT RECORDING 12M" || k.Face.Lane != face.Work {
+	if k := draw("home")[11]; k.Face.State != "NOT RECORDING 12M" || k.Face.Lane != face.Work {
 		t.Fatalf("the call's key says it is not recorded: %+v", k.Face)
 	}
 	rec := keyWith(draw("call"), "granola:record")
@@ -64,7 +64,7 @@ func TestGranolaKeys(t *testing.T) {
 	}
 
 	x.Apps.Granola = apps.Granola{Installed: true, Known: true, Recording: true, Since: x.Now.Add(-5 * time.Minute)}
-	if k := draw("home")[14]; k.Face.State != "RECORDING 12M" {
+	if k := draw("home")[11]; k.Face.State != "RECORDING 12M" {
 		t.Fatalf("the call's key says it is recorded: %+v", k.Face)
 	}
 	on := keyWith(draw("call"), "granola:recording")
@@ -74,12 +74,12 @@ func TestGranolaKeys(t *testing.T) {
 	}
 
 	x.Apps.Call.Share = "on"
-	if k := draw("home")[14]; k.Face.State != "SHARING · 12M" {
+	if k := draw("home")[11]; k.Face.State != "SHARING · 12M" {
 		t.Fatalf("sharing the screen says so first: %+v", k.Face)
 	}
 	x.Apps.Call.Share = ""
 	x.Apps.Granola = apps.Granola{Installed: true} // a Mac that cannot say who records (before macOS 14.2)
-	if k := draw("home")[14]; k.Face.State != "IN CALL 12M" {
+	if k := draw("home")[11]; k.Face.State != "IN CALL 12M" {
 		t.Fatalf("not knowing, the call's key says nothing of recording: %+v", k.Face)
 	}
 	if keyWith(draw("call"), "granola:record") == nil {
@@ -88,9 +88,9 @@ func TestGranolaKeys(t *testing.T) {
 
 	x.Apps.Call.Since = x.Now.Add(-59 * time.Minute)
 	x.Apps.Granola = apps.Granola{Installed: true, Known: true}
-	faces := []face.Key{draw("home")[14].Face, granolaTile(x).Face}
+	faces := []face.Key{draw("home")[11].Face, granolaTile(x).Face}
 	x.Apps.Granola = apps.Granola{Installed: true, Known: true, Recording: true, Since: x.Now.Add(-59 * time.Minute)}
-	faces = append(faces, draw("home")[14].Face, granolaTile(x).Face)
+	faces = append(faces, draw("home")[11].Face, granolaTile(x).Face)
 	x.Apps.Granola = apps.Granola{}
 	faces = append(faces, granolaTile(x).Face)
 	for _, f := range faces {

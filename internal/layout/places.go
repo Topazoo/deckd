@@ -192,13 +192,17 @@ func morePage(in Input) [N]Key {
 			Hold:   &Action{Kind: "awakeStop", Label: "stop keeping awake"},
 			HoldMs: int(DoHold.Milliseconds()), Ident: "more:awake:on"}
 	}
+	// First: the call's page when home has no place for it ("callRow": -1, or a call row of MORE, MIC and CAMERA only),
+	// since nothing there opens it (share, hand and leave are on it); a browser waiting to pair; then the keys a call,
+	// or a meeting about to start, covers on home, so nothing is out of reach.
+	var first []Key
+	if callOn(in) && callSpot(in) < 0 && onHome(in, "mic") {
+		first = append(first, callPageKey(in))
+	}
 	if k, ok := pairKey(in); ok {
-		items = append([]Key{k}, items...)
+		first = append(first, k)
 	}
-	if callOn(in) && callRow(in) < 0 && onHome(in, "mic") {
-		// No call row on home ("callRow": -1), so nothing there opens the call's page: share, hand and leave are here.
-		items = append([]Key{callPageKey(in)}, items...)
-	}
+	items = append(append(first, coveredKeys(in)...), items...)
 	if k, ok := macMicKey(in); ok && !onHome(in, "mic") { // with MIC on home, it is the Mac's microphone outside calls
 		items = append(items, k)
 	}

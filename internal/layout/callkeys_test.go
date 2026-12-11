@@ -12,8 +12,9 @@ import (
 )
 
 // Home's MIC and CAMERA. Out of a call, MIC is the Mac's microphone and CAMERA a label saying there is no
-// call. In a call, both are the call's, and the call takes only the bottom row's last key, which opens its page: SLACK
-// and the browsers keep their places. A muted Mac shows on MIC, so MORE no longer needs a hold for it.
+// call. In a call, both are the call's, and the call takes one key, beside them, which opens its page: SLACK keeps its
+// place, MORE keeps the corner, and the browsers, under the call's key, are first on MORE. A muted Mac shows on MIC,
+// so MORE no longer needs a hold for it.
 func TestMicAndCameraOnHome(t *testing.T) {
 	x := inp(t, snapOf(), NewMemory())
 	k := Layout(x)
@@ -47,8 +48,8 @@ func TestMicAndCameraOnHome(t *testing.T) {
 
 	x.Apps.Call = apps.Call{App: "zoom", Mic: "on", Cam: "on", Share: "off", Hand: "down", Leave: true, Since: x.Now.Add(-12 * time.Minute)}
 	k = Layout(x)
-	if k[10].Ident != "slack" || k[11].Ident != "browser" {
-		t.Fatalf("SLACK and the browsers keep their places in a call: %s %s", k[10].Ident, k[11].Ident)
+	if k[10].Ident != "slack" || k[14].Ident != "more" {
+		t.Fatalf("SLACK and MORE keep their places in a call: %s %s", k[10].Ident, k[14].Ident)
 	}
 	if k[12].Face.Name != "MIC ON" || k[12].Tap.Kind != "call" || k[12].Tap.Text != "mic" || k[12].Tap.Want != "off" || k[12].Ident != "call:mic" {
 		t.Fatalf("MIC in a call is the call's: %+v %+v", k[12].Face, k[12].Tap)
@@ -56,15 +57,20 @@ func TestMicAndCameraOnHome(t *testing.T) {
 	if k[13].Face.Name != "CAMERA ON" || k[13].Tap.Text != "cam" || k[13].Tap.Want != "off" {
 		t.Fatalf("CAMERA in a call is the call's: %+v %+v", k[13].Face, k[13].Tap)
 	}
-	if k[14].Face.Name != "ZOOM CALL" || k[14].Face.State != "IN CALL 12M" || k[14].Face.Mark != face.MarkPage || k[14].Tap.View != "call" || k[14].Ident != "call:page" {
-		t.Fatalf("the call in MORE's place opens its page: %+v %+v", k[14].Face, k[14].Tap)
+	if k[11].Face.Name != "ZOOM CALL" || k[11].Face.State != "IN CALL 12M" || k[11].Face.Mark != face.MarkPage || k[11].Tap.View != "call" || k[11].Ident != "call:page" {
+		t.Fatalf("the call, in the browsers' place, opens its page: %+v %+v", k[11].Face, k[11].Tap)
 	}
+	x.View = View{Name: "more"}
+	if p := Layout(x); p[2].Ident != "browser" || p[2].Tap == nil || p[2].Tap.View != "browser" {
+		t.Fatalf("the browsers, under the call's key, are first on MORE: %s %+v", p[2].Ident, p[2].Face)
+	}
+	x.View = View{}
 
 	x.Apps.Call.Mic, x.Apps.Call.Cam, x.Apps.Call.Share = "off", "off", "on"
 	x.Apps.Call.Since = x.Now.Add(-14 * time.Minute)
 	k = Layout(x)
-	if k[12].Face.Name != "MUTED" || k[12].Tap.Want != "on" || k[13].Face.Name != "CAMERA OFF" || k[13].Tap.Want != "on" || k[14].Face.State != "SHARING · 14M" {
-		t.Fatalf("muted, camera off, sharing: %+v / %+v / %+v", k[12].Face, k[13].Face, k[14].Face)
+	if k[12].Face.Name != "MUTED" || k[12].Tap.Want != "on" || k[13].Face.Name != "CAMERA OFF" || k[13].Tap.Want != "on" || k[11].Face.State != "SHARING · 14M" {
+		t.Fatalf("muted, camera off, sharing: %+v / %+v / %+v", k[12].Face, k[13].Face, k[11].Face)
 	}
 	for i, key := range k[10:] {
 		if _, over := render.Draw(key.Face); len(over) > 0 {
@@ -76,18 +82,18 @@ func TestMicAndCameraOnHome(t *testing.T) {
 	// turn on; the call's key still opens its page.
 	x.Apps.Call = apps.Call{App: "zoom", Err: "ACCESSIBILITY", Since: x.Now.Add(-time.Minute)}
 	k = Layout(x)
-	if k[12].Face.Name != "MAC MIC ON" || k[13].Tap == nil || k[13].Tap.Kind != "settings" || k[13].Tap.Text != "accessibility" || k[14].Ident != "call:page" {
-		t.Fatalf("unreadable call: %+v / %+v / %+v", k[12].Face, k[13].Face, k[14].Face)
+	if k[12].Face.Name != "MAC MIC ON" || k[13].Tap == nil || k[13].Tap.Kind != "settings" || k[13].Tap.Text != "accessibility" || k[11].Ident != "call:page" {
+		t.Fatalf("unreadable call: %+v / %+v / %+v", k[12].Face, k[13].Face, k[11].Face)
 	}
 
 	// A Meet meeting open in a tab the extension does not report: no call the deck can work, so MIC is the Mac's and
-	// CAMERA cannot tell, and brings the tab forward like GO TO MEET beside it.
+	// CAMERA cannot tell, and brings the tab forward like GO TO MEET, in the call's place.
 	x.Apps.Call = apps.Call{}
 	x.Apps.Browser.Tabs = []apps.Tab{{App: "Dia", Window: "w1", ID: "t9", Title: "Meet - abc-defg-hij", URL: "https://meet.google.com/abc-defg-hij", Opened: x.Now.Add(-2 * time.Minute)}}
 	k = Layout(x)
 	if k[12].Face.Name != "MAC MIC ON" || k[13].Face.Name != "CAMERA: CAN'T TELL" || k[13].Face.State != "TAP TO SEE MEET" ||
-		k[13].Tap == nil || k[13].Tap.Kind != "tab" || k[13].Tap.ID != "Dia/w1/t9" || k[14].Ident != "call:meettab" {
-		t.Fatalf("Meet tab without the extension: %+v %+v / %s", k[13].Face, k[13].Tap, k[14].Ident)
+		k[13].Tap == nil || k[13].Tap.Kind != "tab" || k[13].Tap.ID != "Dia/w1/t9" || k[11].Ident != "call:meettab" || k[14].Ident != "more" {
+		t.Fatalf("Meet tab without the extension: %+v %+v / %s %s", k[13].Face, k[13].Tap, k[11].Ident, k[14].Ident)
 	}
 }
 

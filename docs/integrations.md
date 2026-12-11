@@ -38,12 +38,15 @@ including calls the deck cannot read, such as a Slack huddle; CAMERA says NO CAL
 microphone is muted while the call's mic is on, the call hears nothing, so MIC says MAC MIC MUTED and a tap unmutes the
 Mac.
 
-In a call, the last key of the call row (the bottom row) names the call and how long it has run (ZOOM CALL, IN CALL
-12M) and opens its page: the mic, the camera, SHARE SCREEN, the hand, LEAVE CALL (a hold) and GO TO ZOOM, with MORE in
-its usual corner. In Zoom, SHARE SCREEN opens Zoom's own picker of what to show, and while you share, the same key
-stops sharing. The deck cannot share in Meet or Teams, so their page has no SHARE SCREEN key; GO TO MEET brings the
-call forward to share there. A `grid` without `mic` gives a call the whole call row instead: mic, camera, hand, leave
-and the call.
+In a call, one key of the call row (the bottom row, unless `callRow` names another) names the call and how long it
+has run (ZOOM CALL, IN CALL 12M) and opens its page: the mic, the camera, SHARE SCREEN, the hand, LEAVE CALL (a hold)
+and GO TO ZOOM, with MORE in its usual corner. The call takes the row's last blank key, or else its last key other
+than MORE, MIC and CAMERA: in the default grid, BROWSER's, beside MIC and CAMERA. MORE stays, since it is the way to
+every page not on home, and what the call covers is first on MORE until the call ends. In Zoom, SHARE SCREEN opens
+Zoom's own picker of what to show, and while you share, the same key stops sharing. The deck cannot share in Meet or
+Teams, so their page has no SHARE SCREEN key; GO TO MEET brings the call forward to share there. A `grid` without
+`mic` gives a call the call row's other keys instead: mic, camera, hand, leave and the call (with MORE in the row:
+mic, camera, leave, and the call's page, which has the hand).
 
 ## Calendar
 
@@ -57,5 +60,5 @@ security add-generic-password -U -s "deckd calendar" -a ics -w
 
 and paste the address when it asks. Set `calendarEmail` to your own address so meetings you declined stay off the
 deck. `bin/deckd doctor` reads the feed once and says how many meetings it found. MORE then has a MEETINGS key, and
-from five minutes before a meeting with a video link until ten minutes after it starts, the last key of the call row
-on the home page says JOIN; once you are in the call, the same key opens the call's page.
+from five minutes before a meeting with a video link until ten minutes after it starts, the key a call takes on the
+home page says JOIN; once you are in the call, the same key opens the call's page.

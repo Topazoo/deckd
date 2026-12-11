@@ -204,27 +204,8 @@ func home(in Input) [N]Key {
 			}
 		}
 	}
-	// Muting has to be one press from home, not behind a page. With MIC on home (it and CAMERA follow the call), a call
-	// takes only the call row's last key, which opens its page (share, hand, leave); SLACK and the rest stay. A grid
-	// without MIC gives the call that whole row instead. Just before a meeting with a video link, the row's last key
-	// is its JOIN key. A Meet meeting open in the browser that the extension does not report puts GO TO MEET there
-	// instead (meetTabKey): its tab is open, so JOIN would open the meeting twice.
-	if r := callRow(in); r >= 0 && callOn(in) && onHome(in, "mic") {
-		safe.Do("call key", func() { k[r*Cols+Cols-1] = callPageKey(in) })
-	} else if r >= 0 && callOn(in) {
-		var keys []Key
-		safe.Do("call row", func() { keys = callKeys(in) })
-		for c := 0; c < Cols && c < len(keys); c++ {
-			k[r*Cols+c] = keys[c]
-		}
-	} else if r >= 0 {
-		safe.Do("join key", func() {
-			if m, ok := meetTabKey(in); ok {
-				k[r*Cols+Cols-1] = m
-			} else if j, ok := joinKey(in); ok {
-				k[r*Cols+Cols-1] = j
-			}
-		})
+	for _, p := range callRowKeys(in) {
+		k[p.at] = p.key
 	}
 	// A browser waiting to pair takes the bottom right while it waits (2 minutes at most): the pairing was asked for in
 	// that browser just then, and its page says where to look.
@@ -232,6 +213,115 @@ func home(in Input) [N]Key {
 		k[N-1] = p
 	}
 	return k
+}
+
+// placed is a key the call row puts over home's grid, and the index of the key it covers.
+type placed struct {
+	at  int
+	key Key
+}
+
+// callSpot is the home key a call's key takes, and a meeting's JOIN or GO TO MEET key: the call row's last blank key,
+// else its last key other than MORE, MIC and CAMERA. MORE is the way to everything not on home, and MIC and CAMERA
+// follow the call, so none of them is covered; what is covered is first on MORE meanwhile (coveredKeys). It used to be
+// the row's last key, which in the default grid is MORE, so a call hid every page behind it. -1 with no call row
+// ("callRow": -1) or one of only those three.
+func callSpot(in Input) int {
+	r := callRow(in)
+	if r < 0 {
+		return -1
+	}
+	row := gridOf(in)[r]
+	for c := Cols - 1; c >= 0; c-- {
+		if row[c] == "blank" {
+			return r*Cols + c
+		}
+	}
+	for c := Cols - 1; c >= 0; c-- {
+		if n := row[c]; n != "more" && n != "mic" && n != "camera" {
+			return r*Cols + c
+		}
+	}
+	return -1
+}
+
+// callRowKeys are the keys the call row puts over home's grid. Muting has to be one press from home, not behind a
+// page. With MIC on home (it and CAMERA follow the call), a call takes one key, callSpot, which opens its page (share,
+// hand, leave). A grid without MIC gives the call the row's other keys instead: mic, camera, hand, leave and the call;
+// when MORE is in the row it keeps its place, and the call's page (which has the hand) takes the last two. Just
+// before a meeting with a video link, callSpot is its JOIN key; a Meet meeting open in the browser that the extension
+// does not report puts GO TO MEET there instead (meetTabKey): its tab is open, so JOIN would open the meeting twice.
+func callRowKeys(in Input) []placed {
+	r := callRow(in)
+	if r < 0 {
+		return nil
+	}
+	var out []placed
+	switch spot := callSpot(in); {
+	case callOn(in) && onHome(in, "mic"):
+		if spot >= 0 {
+			safe.Do("call key", func() { out = []placed{{spot, callPageKey(in)}} })
+		}
+	case callOn(in):
+		var places []int
+		for c, name := range gridOf(in)[r] {
+			if name != "more" {
+				places = append(places, r*Cols+c)
+			}
+		}
+		safe.Do("call row", func() {
+			keys := callKeys(in) // mic, camera, hand, leave, the call
+			if len(places) < len(keys) && len(keys) == Cols {
+				keys = []Key{keys[0], keys[1], keys[3], callPageKey(in)}
+			}
+			for j, i := range places {
+				if j < len(keys) {
+					out = append(out, placed{i, keys[j]})
+				}
+			}
+		})
+	case spot >= 0:
+		safe.Do("join key", func() {
+			if m, ok := meetTabKey(in); ok {
+				out = []placed{{spot, m}}
+			} else if j, ok := joinKey(in); ok {
+				out = []placed{{spot, j}}
+			}
+		})
+	}
+	return out
+}
+
+// coveredKeys are home's keys under the call row's, for MORE to list first, so nothing is out of reach while a call or
+// a meeting about to start covers them. Blank keys, and keys of tools that are off, are left out.
+func coveredKeys(in Input) []Key {
+	var out []Key
+	for _, p := range callRowKeys(in) {
+		if k, ok := gridKeyAt(in, p.at); ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// gridKeyAt is the key home's grid draws at index i before the call row covers it, as home draws it: the tile gets
+// all its places. ok is false for a blank key, or a tile that is missing or off.
+func gridKeyAt(in Input, i int) (Key, bool) {
+	g := gridOf(in)
+	name := g[i/Cols][i%Cols]
+	t, ok := tile(name)
+	if !ok || name == "blank" || !tileOn(name, in.Cfg) {
+		return Key{}, false
+	}
+	_, at := positions(g)
+	idx := at[name]
+	keys := safeKeys(t, in, len(idx), name)
+	for j, place := range idx {
+		if place == i && j < len(keys) && (keys[j].Face.Name != "" || keys[j].Tap != nil) {
+			return keys[j], true
+		}
+	}
+	return Key{}, false
 }
 
 // safeKeys calls a tile; a tile that panics shows its name in red instead of taking the deck down.
