@@ -61,7 +61,11 @@ func scriptExtension(t *testing.T, name string, program []string, script, tile, 
 	blank := []string{"blank", "blank", "blank", "blank", "blank"}
 	cfg.Grid = [][]string{{name + ":" + tile, "blank", "blank", "blank", "more"}, blank, blank}
 	l := &logs{}
-	run(t, cfg, l)
+	// A real interpreter gets deckd's own time to answer initialize, not the fast timings' 2 s: with the whole suite
+	// under -race on a busy Mac, python3 has taken longer than 2 s to start, every time it was started again.
+	started := fast
+	started.initialize = defaults.initialize
+	runWith(t, cfg, l, started)
 	return cfg, l
 }
 
