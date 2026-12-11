@@ -361,20 +361,24 @@ func TestPicturesNotDrawnAreLetGo(t *testing.T) {
 	if got := strings.Join(held(g), " "); got != "b.png" {
 		t.Fatalf("after ten minutes without a: %s", got)
 	}
-	g.budget = 150 // room for one 10 x 10 picture and a half
+	g.budget = 250 // room for two 10 x 10 pictures and a half
 	clock = clock.Add(5 * time.Second)
-	g.Part(tile(addrs[2]))
+	g.Part(tile(addrs[0])) // a again, 5 s after b
+	wait()
+	clock = clock.Add(5 * time.Second)
+	g.Part(tile(addrs[2])) // c, 5 s after that: three pictures, over the budget
 	wait()
 	g.Part(tile(addrs[2]))
-	if got := strings.Join(held(g), " "); got != "c.png" {
-		t.Fatalf("over the budget, b (drawn 5 s ago) should go before c: %s", got)
-	}
-	clock = clock.Add(time.Second)
-	g.Part(tile(addrs[0]))
-	wait()
-	g.Part(tile(addrs[0]))
 	if got := strings.Join(held(g), " "); got != "a.png c.png" {
-		t.Fatalf("c was drawn a second ago, so it stays over the budget: %s", got)
+		t.Fatalf("over the budget, b (drawn 10 s ago) should go before a (5 s ago): %s", got)
+	}
+	g.budget = 150 // room for one and a half
+	clock = clock.Add(time.Second)
+	g.Part(tile(addrs[1]))
+	wait()
+	g.Part(tile(addrs[1]))
+	if got := strings.Join(held(g), " "); got != "b.png c.png" {
+		t.Fatalf("c was drawn a second ago, so it stays over the budget; a goes: %s", got)
 	}
 }
 

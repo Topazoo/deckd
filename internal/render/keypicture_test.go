@@ -73,3 +73,30 @@ func TestATilesPictureStandsWhereItsIconWould(t *testing.T) {
 		t.Fatalf("a still picture at another moment: %v", got)
 	}
 }
+
+// A picture keeps its shape in the icon's square, and one scaled up two times or more keeps its pixels square: a
+// picture half red and half blue, twice as wide as tall, fills the middle band of the square with a sharp edge.
+func TestATilesPictureKeepsItsShapeAndItsPixels(t *testing.T) {
+	red, blue := color.RGBA{220, 30, 40, 255}, color.RGBA{30, 60, 220, 255}
+	pic := image.NewRGBA(image.Rect(0, 0, 2, 1))
+	pic.SetRGBA(0, 0, red)
+	pic.SetRGBA(1, 0, blue)
+	SetPictures(func(k face.Key) (image.Image, bool, string) { return pic, true, "" })
+	defer SetPictures(nil)
+	b, over := Draw(face.Key{Kind: face.Tile, Image: "wide", Name: "SKY", Lane: face.Quiet})
+	if len(over) > 0 {
+		t.Fatal(over)
+	}
+	m, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(x, y int) color.RGBA { return color.RGBAModel.Convert(m.At(x, y)).(color.RGBA) }
+	// the square is 43..101 across and 16..74 down; the picture is 58 x 29, from 30.5 down
+	if at(44, 45) != red || at(70, 45) != red || at(73, 45) != blue || at(100, 45) != blue {
+		t.Fatalf("across the middle: %v %v %v %v", at(44, 45), at(70, 45), at(73, 45), at(100, 45))
+	}
+	if at(72, 20) == red || at(72, 20) == blue || at(72, 70) == red || at(72, 70) == blue {
+		t.Fatal("the picture was stretched to the square's height")
+	}
+}
