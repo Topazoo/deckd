@@ -200,8 +200,14 @@ func settings(t *testing.T, name, mode string) *config.Config {
 // run starts a host and stops it when the test ends.
 func run(t *testing.T, cfg *config.Config, l *logs) (*Host, context.CancelFunc) {
 	t.Helper()
+	return runWith(t, cfg, l, fast)
+}
+
+// runWith is run with the given timings.
+func runWith(t *testing.T, cfg *config.Config, l *logs, tm timing) (*Host, context.CancelFunc) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	h := start(ctx, cfg, l.logf, nil, fast)
+	h := start(ctx, cfg, l.logf, nil, tm)
 	t.Cleanup(func() {
 		cancel()
 		h.Wait()
