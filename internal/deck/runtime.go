@@ -239,6 +239,10 @@ type sayFace struct {
 	// home's row), another key sits below the words: a press there cannot be meant for that key, which nobody has
 	// seen yet, so it does nothing, and the key counts as shown only once the words go.
 	ident string
+	// on is when the page they were said on was entered (View.Entered, which every change of page sets): the words
+	// end with their page. After BACK, or the return to the list after a merge, they stayed over a key of a page they
+	// had nothing to do with, and that key took no press.
+	on time.Time
 }
 
 // New makes a runtime.
@@ -534,7 +538,7 @@ func (r *Runtime) keyDown(ctx string) {
 	if wake {
 		p.wake = true // the first press after away only wakes: its key showed no words
 		r.away = false
-	} else if s, ok := r.says[i]; ok && now.Before(s.until) && s.ident != r.keys[i].Ident {
+	} else if s, ok := r.saying(i, now); ok && s.ident != r.keys[i].Ident {
 		// Words a key left still cover this place, and another key has moved in under them: the press was meant
 		// for the words, not for a key nobody has seen. It does nothing, and the words stay.
 		p.stale, covered = true, true
@@ -562,7 +566,7 @@ func (r *Runtime) keyDown(ctx string) {
 		delete(r.says, i) // a new press ends the key's passing word: after a tap's "hold for 1 second", the hold's fill shows
 	}
 	if onHome {
-		r.says[i] = sayFace{f: face.Key{Kind: face.Flat, Name: "ON HOME", State: "PAGE CLOSED", Lane: face.Quiet}, until: now.Add(layout.HomeGuard), ident: p.key.Ident}
+		r.says[i] = sayFace{f: face.Key{Kind: face.Flat, Name: "ON HOME", State: "PAGE CLOSED", Lane: face.Quiet}, until: now.Add(layout.HomeGuard), ident: p.key.Ident, on: r.view.Entered}
 	}
 	if r.view.Name == "home" {
 		r.cfg.Memory.Press(i, now) // memory knows which keys are spots (a spot never changes owner just after a press)
@@ -594,18 +598,18 @@ func (r *Runtime) keyUp(ctx string) {
 		// the key it was on has left (a chat set aside leaves home): its word stays a moment where it was
 		f := p.key.Face
 		f.Flash, f.FlashOK = doneAtOnce(p.key.Hold), true
-		r.says[i] = sayFace{f: f, until: now.Add(AsideFor), ident: p.key.Ident}
+		r.says[i] = sayFace{f: f, until: now.Add(AsideFor), ident: p.key.Ident, on: r.view.Entered}
 	case p == nil || p.wake || p.fired || p.stale:
 	case p.key.Ident != "" && r.inflight[p.key.Ident]:
 		// its action is running: the press showed that and does nothing
 	case p.key.Hold != nil && now.Sub(p.at) >= TapMax:
 		// a hold let go early: cancelled, nothing happens, and the key says so (silence read as a dead key)
 		if p.armed {
-			r.says[i] = sayFace{f: sayOf([]string{"CANCELLED"}), until: now.Add(CancelFor), ident: p.key.Ident}
+			r.says[i] = sayFace{f: sayOf([]string{"CANCELLED"}), until: now.Add(CancelFor), ident: p.key.Ident, on: r.view.Entered}
 		}
 	case p.key.Hold == nil && p.key.NoHold != nil && now.Sub(p.at) >= TapMax:
 		// a hold on a key that cannot hold now: why stays a moment, and the tap does not fire (note 87)
-		r.says[i] = sayFace{f: noHoldFace(p.key), until: now.Add(SayFor), ident: p.key.Ident}
+		r.says[i] = sayFace{f: noHoldFace(p.key), until: now.Add(SayFor), ident: p.key.Ident, on: r.view.Entered}
 	default:
 		tap = p.key.Tap
 	}
@@ -896,11 +900,17 @@ func (r *Runtime) showsRun(ident string, now time.Time) bool {
 	return r.inflight[ident] || ok && now.Before(fl.until)
 }
 
+// saying is the words key i shows now, if any: said less than their time ago, on the page shown. Called with mu held.
+func (r *Runtime) saying(i int, now time.Time) (sayFace, bool) {
+	s, ok := r.says[i]
+	return s, ok && now.Before(s.until) && s.on.Equal(r.view.Entered)
+}
+
 // faceOf is what key i shows now: the frozen key with its fill while held, a passing word after an action, or the
 // live layout.
 func (r *Runtime) faceOf(i int, now time.Time) face.Key {
 	if s, ok := r.says[i]; ok {
-		if now.Before(s.until) {
+		if _, shown := r.saying(i, now); shown {
 			return s.f
 		}
 		delete(r.says, i)
@@ -1033,7 +1043,7 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 	case "say":
 		r.mu.Lock()
 		if !r.showsRun(key.Ident, now) { // a passing word would cover the run's word or its result
-			r.says[i] = sayFace{f: sayOf(a.Lines), until: now.Add(SayFor), ident: key.Ident}
+			r.says[i] = sayFace{f: sayOf(a.Lines), until: now.Add(SayFor), ident: key.Ident, on: r.view.Entered}
 		}
 		r.mu.Unlock()
 		return
@@ -1053,7 +1063,7 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 		}
 		if l == nil || !l.Matches(text) {
 			r.mu.Lock()
-			r.says[i] = sayFace{f: sayOf([]string{"COPY A", strings.ToUpper(firstNonEmpty(a.ID, "")), "LINK FIRST"}), until: now.Add(SayFor), ident: key.Ident}
+			r.says[i] = sayFace{f: sayOf([]string{"COPY A", strings.ToUpper(firstNonEmpty(a.ID, "")), "LINK FIRST"}), until: now.Add(SayFor), ident: key.Ident, on: r.view.Entered}
 			r.mu.Unlock()
 			return
 		}
@@ -1077,13 +1087,14 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 			}
 		}
 	}
+	on := r.view.Entered // the page the key was pressed on, for the result's words
 	r.mu.Unlock()
 	hold := a == key.Hold
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		out := r.perform(ctx, *a, hold)
-		r.actions <- func() { r.finish(i, key, *a, out) }
+		r.actions <- func() { r.finish(i, key, *a, out, on) }
 	}()
 }
 
@@ -1100,7 +1111,9 @@ func (r *Runtime) perform(ctx context.Context, a layout.Action, hold bool) Outco
 
 var errDraw = errors.New("draw failed")
 
-func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome) {
+// finish takes an action's result. on is the page the key was pressed on (View.Entered): words a result has for a
+// page you have left do not show on the one you are on.
+func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome, on time.Time) {
 	r.mu.Lock()
 	defer r.Kick()
 	defer r.mu.Unlock()
@@ -1116,7 +1129,7 @@ func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome) {
 	}
 	delete(r.inflight, key.Ident)
 	if len(out.Lines) > 0 {
-		r.says[i] = sayFace{f: sayOf(out.Lines), until: now.Add(SayFor), ident: key.Ident}
+		r.says[i] = sayFace{f: sayOf(out.Lines), until: now.Add(SayFor), ident: key.Ident, on: on}
 	}
 	if isGate(&a) && out.OK && out.Word == "MERGED" && (r.view.Name == "pr" || r.view.Name == "plan") {
 		r.popAt, r.popFrom = now.Add(FlashFor), r.view // show MERGED, then back to the list
