@@ -634,8 +634,12 @@ func callPageKey(in Input) Key {
 }
 
 // callPageState is the call key's and page's last line: IN CALL 12M, or SHARING · 14M while the screen is shared.
+// With Granola on the Mac it says whether the call is recorded instead: RECORDING 12M or NOT RECORDING 12M.
 func callPageState(in Input) string {
 	state := "IN CALL"
+	if w := granolaWord(in); w != "" {
+		state = w
+	}
 	if in.Apps.Call.Share == "on" {
 		state = "SHARING"
 		if a := callAge(in); a != "" {
@@ -649,8 +653,9 @@ func callPageState(in Input) string {
 	return state
 }
 
-// callPage is the call's controls: mic, camera and sharing the screen first, then the hand, leaving (a
-// hold) and the call itself. MORE keeps its corner, as on home, where the call has taken its place.
+// callPage is the call's controls: mic, camera and sharing the screen first, then recording in Granola (with Granola
+// on the Mac), the hand, leaving (a hold) and the call itself. MORE keeps its corner, as on home, where the call has
+// taken its place.
 func callPage(in Input) [N]Key {
 	more := moreKey(in)
 	if !callOn(in) {
@@ -658,7 +663,8 @@ func callPage(in Input) [N]Key {
 	}
 	c := in.Apps.Call
 	var items []Key
-	for _, k := range []Key{micKey(in), cameraKey(in), shareKey(in), handKey(c), leaveKey(c), callFrontKey(in)} {
+	granola, _ := granolaKey(in) // blank without Granola, so left out
+	for _, k := range []Key{micKey(in), cameraKey(in), shareKey(in), granola, handKey(c), leaveKey(c), callFrontKey(in)} {
 		if k.Tap != nil || k.Face.Name != "" { // a hand or leave the call does not show is left out
 			items = append(items, k)
 		}

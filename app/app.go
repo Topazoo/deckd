@@ -784,6 +784,7 @@ func doctor() int {
 		say(rerr == nil, "calendar", fmt.Sprintf("%d events, %d repeating (%d with rules not read), %d in the next day%s", f.Total, f.Repeat, f.Skipped, len(f.Events), errText(rerr)))
 	}
 	fmt.Printf("     %-16s %s\n", "calls extension", extensionWord(filepath.Join(stateDir(), "deckd.log"), filepath.Join(stateDir(), bundle.ExtensionDir)))
+	fmt.Printf("     %-16s %s\n", "granola", granolaWord(apps.New(cfg, nil, nil, nil).ReadGranola()))
 	say(render.FontError() == nil, "fonts", errText(render.FontError()))
 	_, err = exec.LookPath("claude")
 	say(err == nil, "claude", errText(err))
@@ -1311,4 +1312,17 @@ func loadPictures(pics *pictures.Store, faces []face.Key, d time.Duration) {
 			faces[i].Phase, _ = pics.Clock(f, 0)
 		}
 	}
+}
+
+// granolaWord is doctor's line for Granola: whether it is on this Mac and records now, and how the deck can tell.
+func granolaWord(g apps.Granola) string {
+	switch {
+	case !g.Installed:
+		return "not on this Mac: no Granola keys"
+	case !g.Known:
+		return "installed; this macOS cannot say who records (14.2 and later can), so a hold starts a recording but no key says one runs"
+	case g.Recording:
+		return "installed, recording now (it takes audio input)"
+	}
+	return "installed, not recording; a hold on RECORD IN GRANOLA starts a note that records"
 }
