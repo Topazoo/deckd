@@ -414,7 +414,21 @@ func bundleCmd(args []string) int {
 	fs := flag.NewFlagSet("bundle", flag.ExitOnError)
 	out := fs.String("out", "dist", "folder to write into")
 	native := fs.Bool("native", false, "let the app run the binary directly instead of through the Node starter")
+	extZip := fs.String("extension-zip", "", "write only the calls extension, as the zip the Chrome Web Store takes, to this file")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	if *extZip != "" {
+		var buf bytes.Buffer
+		err := bundle.ExtensionZip(&buf)
+		if err == nil {
+			err = os.WriteFile(*extZip, buf.Bytes(), 0o600)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "calls extension zip:", err)
+			return 1
+		}
+		fmt.Println(*extZip)
+		return 0
+	}
 	self, err := os.Executable()
 	if err == nil {
 		dir, err2 := bundle.Plugin(*out, self, *native)

@@ -43,7 +43,18 @@ after pairing, or reload a call tab that was already open. After each `deckd ins
 button on the extensions page. A Meet tab's key that says OLD DECK EXTENSION means the browser runs a copy that could
 not pair; reload it and pair it again. `deckd doctor` lists the paired browsers and what it last saw, and
 `deckd unpair` forgets one. When a step fails, the extension's service worker console (the "service worker" link on the
-extensions page) says which.
+extensions page) says which, in lines that start with `deckd calls:`.
+
+## Icons and the Chrome Web Store
+
+The icons are not in this folder: deckd draws them when it writes the extension (`render.ExtensionIcon`, a microphone
+on the deck's amber key), at the sizes `manifest.json` names, as it draws the Stream Deck plugin's. So load the folder
+deckd writes, not this one.
+
+`deckd bundle -extension-zip deckd-calls.zip` writes the zip the Chrome Web Store takes: these files and the icons,
+with the manifest's `key` left out, since the store gives the extension an id of its own. The store's listing links
+to [the privacy policy](../../docs/privacy.md). A copy installed from the store has the store's id, which deckd does
+not accept yet; until it does, load the extension unpacked as above.
 
 ## Checks
 
