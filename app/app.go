@@ -311,7 +311,7 @@ func previewCmd(args []string) int {
 		}
 	})
 	desk := apps.New(cfg, apps.SystemRun, func() string { return hub.Snapshot().Focus.App }, kick)
-	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
+	calls := bridge.New(bridge.ExtensionIDs, func() { desk.Refresh("call") })
 	calls.Log = logf
 	if *live_ { // a dry run presses nothing, and must not hold the port the deck's own bridge needs
 		callsKey(calls, logf)
@@ -1083,7 +1083,7 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	})
-	calls := bridge.New(bridge.ExtensionID, func() { desk.Refresh("call") })
+	calls := bridge.New(bridge.ExtensionIDs, func() { desk.Refresh("call") })
 	calls.Log = logf
 	callsKey(calls, logf)
 	callsPairings(calls, logf)

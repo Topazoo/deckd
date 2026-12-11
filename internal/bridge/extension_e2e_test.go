@@ -112,7 +112,7 @@ func TestTheRealExtensionPairsAndPresses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		b := New(ExtensionID, nil)
+		b := New([]string{ExtensionID}, nil)
 		b.Pairings = store
 		lines, done := runWorker(t, b, "stored", p.ID, base64.RawURLEncoding.EncodeToString(c.key))
 		heard, pressed := heardAndPressed(b, lines, done)
@@ -130,7 +130,7 @@ func TestTheRealExtensionPairsOnTheDeck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New(ExtensionID, func() {})
+	b := New([]string{ExtensionID}, func() {})
 	b.Pairings = store
 	lines, done := runWorker(t, b, "pair")
 	var shown string

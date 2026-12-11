@@ -133,8 +133,9 @@ settings list. A test (`app/boundary_test.go`) fails if any
 other package can reach the network, even through what it imports.
 
 The calls bridge (package `bridge`) listens on 127.0.0.1 only and takes a WebSocket only from the deckd calls
-extension: its Origin must be `chrome-extension://mfmmeepamehpdbhebaonjpgcnfgmabmf`, an id fixed by the public key in
-the extension's manifest. A browser sets the Origin itself, so no web page can connect. A program that is not a
+extension: its Origin must be `chrome-extension://` and one of the extension's two ids, `mfmmeepamehpdbhebaonjpgcnfgmabmf`
+for the copy deckd writes to its folder (an id fixed by the public key in that copy's manifest) or
+`fkkacheaknlijmbenbdadndfkdhdgodn` for the Chrome Web Store's copy. A browser sets the Origin itself, so no web page can connect. A program that is not a
 browser can send any Origin, so each browser also pairs, once, with a hold on the deck. The extension's pairing page
 and deckd trade P-256 public keys; both work out six digits from the shared secret and the four values traded, the
 page shows them and a deck key shows them in amber, and only a hold on that key, when the two match, makes deckd keep

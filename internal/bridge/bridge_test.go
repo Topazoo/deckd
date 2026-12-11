@@ -40,7 +40,7 @@ func waitFor(t *testing.T, ok func() bool) {
 // the call; a report goes stale when the extension stops talking.
 func TestTheExtensionReportsAndPresses(t *testing.T) {
 	var kicks atomic.Int32
-	b := New(ExtensionID, func() { kicks.Add(1) })
+	b := New([]string{ExtensionID}, func() { kicks.Add(1) })
 	b.Key = testKey
 	b.now = func() time.Time { return t0 }
 	srv := httptest.NewServer(b)
@@ -92,7 +92,7 @@ func TestTheExtensionReportsAndPresses(t *testing.T) {
 
 // Anything that is not a clean report is dropped.
 func TestBadReportsAreDropped(t *testing.T) {
-	b := New(ExtensionID, nil)
+	b := New([]string{ExtensionID}, nil)
 	b.now = func() time.Time { return t0 }
 	cn := &conn{send: make(chan []byte, 4)}
 	b.conns[cn] = true
@@ -115,7 +115,7 @@ func TestBadReportsAreDropped(t *testing.T) {
 // Two browsers: the one in a call wins, and one that closes its last call tab does not blank the other's call.
 // Presses go to the browser with the call. A fifth connection is refused, and a flood is cut off.
 func TestTwoBrowsers(t *testing.T) {
-	b := New(ExtensionID, nil)
+	b := New([]string{ExtensionID}, nil)
 	now := t0
 	b.now = func() time.Time { return now }
 	dia, chrome := &conn{send: make(chan []byte, 4)}, &conn{send: make(chan []byte, 4)}
@@ -147,7 +147,7 @@ func TestTwoBrowsers(t *testing.T) {
 	}
 
 	flood := &conn{send: make(chan []byte, 4)}
-	b2 := New(ExtensionID, nil)
+	b2 := New([]string{ExtensionID}, nil)
 	b2.now = func() time.Time { return t0 }
 	b2.conns[flood] = true
 	for i := 0; i < maxPerSecond; i++ {

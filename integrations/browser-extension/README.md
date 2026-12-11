@@ -10,8 +10,9 @@ press a key on the deck.
 - It reads the call's own buttons and clicks one when deckd asks for mic, camera, hand or leave. Leave needs a hold on
   the deck; when Meet asks whether to leave or end the call for everyone, it chooses "just leave the call".
 - It talks only to deckd on this Mac, over `ws://127.0.0.1:47391/meet`. deckd accepts that connection only from this
-  extension's id (`mfmmeepamehpdbhebaonjpgcnfgmabmf`), which the `key` in `manifest.json` fixes; the browser sets the
-  Origin of a connection itself, so no web page can pretend to be the extension.
+  extension's two ids: `mfmmeepamehpdbhebaonjpgcnfgmabmf` for the copy deckd writes (the `key` in `manifest.json`
+  fixes it) and `fkkacheaknlijmbenbdadndfkdhdgodn` for the Chrome Web Store's copy. The browser sets the Origin of a
+  connection itself, so no web page can pretend to be the extension.
 - It pairs with deckd before it says anything. Another program can take the port, or send the extension's Origin, so
   each browser and deckd share a key: deckd proves it holds the key first, and only then does the extension prove the
   same, report the call and take presses. The key comes from pairing on the deck, once per browser: the extension's
@@ -34,7 +35,8 @@ browsers, and each pairs on its own):
 2. Turn on **Developer mode**.
 3. Click **Load unpacked**. In the folder picker press Cmd+Shift+G, type `~/.deckd/browser-extension`, press Return,
    then choose the folder.
-4. Check that the id under "deckd calls" is `mfmmeepamehpdbhebaonjpgcnfgmabmf`. deckd refuses any other id.
+4. Check that the id under "deckd calls" is `mfmmeepamehpdbhebaonjpgcnfgmabmf`. deckd refuses any other id but the
+   Chrome Web Store copy's, `fkkacheaknlijmbenbdadndfkdhdgodn`.
 5. Its pairing page opens. Click **Pair with deckd**; the page shows six digits, and the bottom-right key of the deck's
    home shows the same six in amber. Hold that key for one second. Once paired, the page says so and has nothing to
    press: pairing again would only make the deck ask for another hold.
