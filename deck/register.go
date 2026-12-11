@@ -22,6 +22,16 @@ func RegisterTile(name string, keys func(s State, n int) []Key) {
 	}))
 }
 
+// RegisterTiles adds a family of tiles: every name in the grid that starts with prefix and a colon, such as
+// "weather:london" and "weather:paris" for prefix "weather". keys gets the part after the colon, the state and how many
+// places the grid gives that name, as a tile's keys do. A prefix is unique, has no colon, and is not script or link,
+// which deckd's own keys use; anything else stops deckd as it starts, naming it.
+func RegisterTiles(prefix string, keys func(name string, s State, n int) []Key) {
+	layout.RegisterTileFamily(prefix, func(name string) layout.Tile {
+		return layout.TileFunc(func(in layout.Input, n int) []layout.Key { return toKeys(keys(name, stateOf(in), n)) })
+	})
+}
+
 // RegisterPage adds a page, which GoTo(name, id) opens. BACK and the title come first on their own; the keys follow,
 // in reading order, and a list longer than the page gets NEXT.
 func RegisterPage(name string, page func(s State) (title, state string, keys []Key)) {
@@ -39,8 +49,11 @@ func RegisterSource(name string, run func(ctx context.Context, publish func(v an
 }
 
 // RegisterAction adds a kind of action, for Run. effect says how far it reaches: Go, or Do, which only a completed
-// hold runs. Anything else counts as Do.
+// hold runs. Anything else counts as Do. open, copy and page are the deck's own kinds, and taken.
 func RegisterAction(kind string, effect Effect, run func(ctx context.Context, env Env, a Action) Outcome) {
+	if internalKinds[kind] != "" {
+		panic("deck: action " + kind + " is the deck's own")
+	}
 	e := actions.Do
 	if effect == Go {
 		e = actions.Go
@@ -84,7 +97,7 @@ func toKeys(keys []Key) []layout.Key {
 func toKey(k Key) layout.Key {
 	out := layout.Key{Face: toFace(k.Face), Tap: toAction(k.Tap), Hold: toAction(k.Hold), Ident: k.ID}
 	if out.Hold != nil {
-		d := k.HoldFor
+		d := min(k.HoldFor, maxHold)
 		if d <= 0 {
 			d = time.Second
 		}
@@ -98,15 +111,18 @@ func toKey(k Key) layout.Key {
 
 // toFace is a face as the deck draws it.
 func toFace(f Face) face.Key {
-	k := face.Key{Kind: face.Tile, Icon: f.Icon, Name: f.Words, State: f.State, Lane: face.Lane(f.Lane), Mark: string(f.Mark), Dim: f.Dim}
+	k := face.Key{Kind: face.Tile, Icon: f.Icon, Name: f.Words, State: f.State, Lane: face.Quiet, Dim: f.Dim}
 	switch f.Kind {
 	case Count:
 		k.Kind = face.Count
 	case Label:
 		k.Kind = face.Flat
 	}
-	if k.Lane == "" {
-		k.Lane = face.Quiet
+	if lanes[f.Lane] {
+		k.Lane = face.Lane(f.Lane)
+	}
+	if f.Mark == MarkPage || f.Mark == MarkOut {
+		k.Mark = string(f.Mark)
 	}
 	if f.Spin {
 		k.Anim = face.AnimSpin
@@ -114,15 +130,31 @@ func toFace(f Face) face.Key {
 	return k
 }
 
+// lanes are the lanes a face may name; any other draws as Quiet.
+var lanes = map[Lane]bool{Quiet: true, Turn: true, Decide: true, Work: true, Stall: true, OK: true, Notice: true, Warn: true}
+
+// internalKinds are the deck's own kinds of action as the core names them.
+var internalKinds = map[string]string{kindOpen: "url", kindCopy: "copy", kindPage: "view"}
+
 func toAction(a *Action) *layout.Action {
 	if a == nil {
 		return nil
 	}
-	return &layout.Action{Kind: a.Kind, URL: a.Link, Text: a.Text, View: a.Page, ID: a.ID, Label: a.Label}
+	kind := a.Kind
+	if k := internalKinds[kind]; k != "" {
+		kind = k
+	}
+	return &layout.Action{Kind: kind, URL: a.Link, Text: a.Text, View: a.Page, ID: a.ID, Label: a.Label}
 }
 
 func fromAction(a layout.Action) Action {
-	return Action{Kind: a.Kind, Link: a.URL, Text: a.Text, Page: a.View, ID: a.ID, Label: a.Label}
+	kind := a.Kind
+	for public, k := range internalKinds {
+		if k == kind {
+			kind = public
+		}
+	}
+	return Action{Kind: kind, Link: a.URL, Text: a.Text, Page: a.View, ID: a.ID, Label: a.Label}
 }
 
 // stateOf is what a key may read of what the deck reads.

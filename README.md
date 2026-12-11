@@ -244,9 +244,11 @@ GIF, PNG and JPEG files, in name order.
 
 ### Keys, pages, sources and actions in Go
 
-A new key, page, data source or action is Go code that registers itself with package `deck`, in a module of your
-own: its `main` imports your packages and calls `app.Main`, which builds a deckd with your keys in it. A key can also
-be any program that prints JSON, and a browser is two AppleScript scripts. [EXTENDING.md](EXTENDING.md) walks
+A new key, page or action can come from a program in any language that deckd runs and talks to in JSON on its
+standard input and output ([docs/protocol.md](docs/protocol.md); `examples/python` has one in Python), or from Go code
+that registers itself with package `deck`, in a module of your own: its `main` imports your packages and calls
+`app.Main`, which builds a deckd with your keys in it. A key can also be any program that prints JSON, and a browser
+is two AppleScript scripts. [EXTENDING.md](EXTENDING.md) walks
 through `examples/unread`, a tested extension that has every part, and [ARCHITECTURE.md](ARCHITECTURE.md) shows how
 a change on your Mac reaches a key and how a press reaches an action.
 

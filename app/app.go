@@ -49,6 +49,7 @@ import (
 	_ "github.com/topazoo/deckd/internal/extensions" // files there register themselves (EXTENDING.md)
 	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/gallery"
+	"github.com/topazoo/deckd/internal/host"
 	"github.com/topazoo/deckd/internal/intake/safe"
 	"github.com/topazoo/deckd/internal/layout"
 	"github.com/topazoo/deckd/internal/pairing"
@@ -207,7 +208,7 @@ func frame(args []string) int {
 	fs := flag.NewFlagSet("frame", flag.ExitOnError)
 	wait := fs.Duration("wait", 12*time.Second, "how long to watch before drawing (GitHub's first read takes a few seconds)")
 	out := fs.String("out", "deck.png", "where to write the picture")
-	view := fs.String("view", "home", "a page: home, chats, closed, prs, plans, commands, newchat, docs, sites, artifacts, more; or pr:<owner/repo#n>, plan:<command>")
+	view := fs.String("view", "home", "a page: home, chats, closed, prs, plans, commands, newchat, docs, sites, artifacts, more; or pr:<owner/repo#n>, plan:<command>; an extension's page as <extension>:<page>[:<id>]")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
 	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
 	cfg := setup(logf)
@@ -229,16 +230,33 @@ func frame(args []string) int {
 	desk := apps.New(cfg, apps.SystemRun, nil, nil).Only("slack", "mic", "aws")
 	go desk.Run(ctx)
 	extSources := sources.Start(ctx, nil)
-	<-ctx.Done()
-	v := layout.View{Name: *view, Entered: time.Now()}
-	if name, id, ok := strings.Cut(*view, ":"); ok {
-		v = layout.View{Name: name, ID: id, Entered: time.Now()}
-	}
+	// The extensions in other languages run until the picture is drawn, not only while it waits.
+	extCtx, stopExts := context.WithCancel(context.Background())
+	exts := host.Start(extCtx, cfg, logf, nil)
+	defer func() {
+		stopExts()
+		exts.Wait()
+	}()
+	v := frameView(*view, cfg)
 	mem := layout.Load(filepath.Join(stateDir(), "spots.json"))
 	// The keep-awake the deck started, read the way the device reads it (only reads: awake.json and a signal-0 check).
 	awake := (&actions.Env{AwakePath: filepath.Join(stateDir(), "awake.json"), Run: actions.SystemRunner()}).AwakeUntil(time.Now())
-	keys := layout.Layout(layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg, Auto: approver.State(), Calendar: meetings.State(),
-		Apps: desk.State(), Ext: extSources.Values(), AwakeUntil: awake})
+	input := func() layout.Input {
+		return layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg, Auto: approver.State(), Calendar: meetings.State(),
+			Apps: desk.State(), Ext: extSources.Values(), AwakeUntil: awake}
+	}
+	// Drawn while it waits too, as the deck draws: an extension's page hears it is on show and sends its keys.
+	tick := time.NewTicker(500 * time.Millisecond)
+	for waiting := true; waiting; {
+		select {
+		case <-ctx.Done():
+			waiting = false
+		case <-tick.C:
+			layout.Layout(input())
+		}
+	}
+	tick.Stop()
+	keys := layout.Layout(input())
 	faces := make([]face.Key, len(keys))
 	for i, k := range keys {
 		faces[i] = k.Face
@@ -358,6 +376,7 @@ func previewCmd(args []string) int {
 		return 1
 	}
 	scriptRunner.Start(ctx)
+	exts := host.Start(ctx, cfg, logf, kick)
 	go hub.Run(ctx)
 	go loginLater(ctx, cfg, logf, kick)
 	slept := &sleeper{logf: logf, hub: hub, desk: desk, zoneAtStart: zoneLink(), zoneNow: zoneLink, redraw: kick}
@@ -381,6 +400,7 @@ func previewCmd(args []string) int {
 	}
 	fmt.Printf("%s\n%s\nopen the address above in your browser; it carries this run's token. Ctrl-C stops.\n", url, mode)
 	<-ctx.Done()
+	exts.Wait()
 	return 0
 }
 
@@ -706,8 +726,14 @@ func doctor() int {
 	for _, p := range append(cfg.Check(), browserProblems(cfg)...) {
 		say(false, "config", p)
 	}
+	host.Declare(cfg) // the grid may name their tiles
 	for _, p := range layout.CheckGrid(cfg.Grid) {
 		say(false, "grid", p)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for _, r := range host.Check(ctx, cfg) {
+		say(r.Err == nil && len(r.Missing) == 0, "extension", extensionLine(r))
 	}
 	if len(cfg.Gates) == 0 {
 		fmt.Printf("     %-16s %s\n", "gates", "off: gate keys show status only (settings \"gates\": merge, apply, run, deploy)")
@@ -1045,6 +1071,11 @@ func plugin(args []string) int {
 	})
 	rt.Store(r)
 	scriptRunner.Start(ctx)
+	exts := host.Start(ctx, cfg, logf, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	})
 	go hub.Run(ctx)
 	go watchSettings(ctx, cfg, nil, logf, func() {
 		if r := rt.Load(); r != nil {
@@ -1088,6 +1119,8 @@ func plugin(args []string) int {
 	err = conn.Read(ctx, r.Handle)
 	logf("stop: %v", err)
 	r.SaveMemory(spots)
+	cancel() // the extensions are asked to stop, and given a moment to
+	exts.Wait()
 	if again.Load() {
 		return startAgainStatus
 	}
@@ -1203,4 +1236,38 @@ func runInChatWord(cfg *config.Config) string {
 		return "off: ~/.claude/keybindings.json may change ctrl+s, backspace or Return, so a hold copies instead"
 	}
 	return "on: a hold types a chat's command into its Terminal tab (Claude Code 2.1.333 or later)"
+}
+
+// frameView is the page deckd frame draws: an extension's page is <extension>:<page>, with :<id> after it when the
+// page shows one of many things; deckd's own pages take one :<id>, as pr:<owner/repo#n>.
+func frameView(view string, cfg *config.Config) layout.View {
+	v := layout.View{Name: view, Entered: time.Now()}
+	name, rest, ok := strings.Cut(view, ":")
+	if !ok {
+		return v
+	}
+	if _, isExt := cfg.Extensions[name]; isExt {
+		page, id, _ := strings.Cut(rest, ":")
+		return layout.View{Name: name + ":" + page, ID: id, Entered: time.Now()}
+	}
+	return layout.View{Name: name, ID: rest, Entered: time.Now()}
+}
+
+// extensionLine is what deckd doctor says of an extension: what it adds, or why it would not start.
+func extensionLine(r host.Report) string {
+	if r.Err != nil {
+		return r.Name + ": " + r.Err.Error()
+	}
+	m := r.Manifest
+	kinds := make([]string, 0, len(m.Actions))
+	for _, a := range m.Actions {
+		e, _ := a.Effect.MarshalText()
+		kinds = append(kinds, a.Kind+" ("+string(e)+")")
+	}
+	line := fmt.Sprintf("%s: protocol %d, version %s; tiles %s; pages %s; actions %s", r.Name, m.Protocol, orNone(m.Version),
+		orNone(strings.Join(m.Tiles, ", ")), orNone(strings.Join(m.Pages, ", ")), orNone(strings.Join(kinds, ", ")))
+	if len(r.Missing) > 0 {
+		line += "; the grid names " + strings.Join(r.Missing, ", ") + ", which it does not have"
+	}
+	return line
 }

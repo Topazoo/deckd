@@ -1,0 +1,150 @@
+package host
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+
+	"github.com/topazoo/deckd/deck"
+)
+
+// Protocol is the version of the extension protocol this deckd speaks. An extension answers initialize with the
+// version it speaks, and deckd stops one that speaks another.
+const Protocol = 1
+
+// The methods, by who sends them.
+const (
+	// deckd to the extension
+	mInitialize  = "initialize"  // a request: InitializeParams, answered with a Manifest
+	mInitialized = "initialized" // a notification: deckd has the manifest; the extension's keys show from now
+	mState       = "state"       // a notification: deck.State, when what it subscribed to changes
+	mPageOpen    = "page/open"   // a notification: PageRef, one of its pages is on show
+	mPageClose   = "page/close"  // a notification: PageRef, that page is no longer on show
+	mActionRun   = "action/run"  // a request: ActionRun, answered with a deck.Outcome
+	mShutdown    = "shutdown"    // a request with no params: deckd stops; answer, then exit when standard input closes
+	// the extension to deckd
+	mTilesSet = "tiles/set" // a notification: TilesSet, a tile's keys from now on
+	mPageSet  = "page/set"  // a notification: PageSet, a page's keys from now on
+)
+
+// InitializeParams is what deckd sends first.
+type InitializeParams struct {
+	Protocol int             `json:"protocol"`           // the version deckd speaks
+	Deckd    string          `json:"deckd"`              // deckd's version
+	Name     string          `json:"name"`               // the extension's name in the settings: the prefix of its tiles
+	Settings json.RawMessage `json:"settings,omitempty"` // its settings object, as the settings file has it
+	Tiles    []Places        `json:"tiles"`              // its tiles in the grid, with how many places each has
+}
+
+// Places is a tile of the extension in the grid and how many places the grid gives it.
+type Places struct {
+	Tile   string `json:"tile"`
+	Places int    `json:"places"`
+}
+
+// Manifest is an extension's answer to initialize: what it adds.
+type Manifest struct {
+	Protocol  int          `json:"protocol"`            // the version it speaks
+	Version   string       `json:"version,omitempty"`   // its own version, for deckd doctor
+	Tiles     []string     `json:"tiles,omitempty"`     // its tiles: "now" is "<name>:now" in the grid
+	Pages     []string     `json:"pages,omitempty"`     // its pages, which its keys open with a page action
+	Actions   []ActionSpec `json:"actions,omitempty"`   // its kinds of action, each with its effect
+	Subscribe []string     `json:"subscribe,omitempty"` // what of the state it wants: chats, pullRequests
+}
+
+// ActionSpec is a kind of action and how far it reaches.
+type ActionSpec struct {
+	Kind   string      `json:"kind"`
+	Effect deck.Effect `json:"effect"`
+}
+
+// TilesSet is a tile's keys, from now until the next.
+type TilesSet struct {
+	Tile string     `json:"tile"`
+	Keys []deck.Key `json:"keys"`
+}
+
+// PageSet is a page's title, the line under it and its keys, for one id, from now until the next.
+type PageSet struct {
+	Page  string     `json:"page"`
+	ID    string     `json:"id,omitempty"`
+	Title string     `json:"title"`
+	State string     `json:"state,omitempty"`
+	Keys  []deck.Key `json:"keys"`
+}
+
+// PageRef names one of an extension's pages, for one id.
+type PageRef struct {
+	Page string `json:"page"`
+	ID   string `json:"id,omitempty"`
+}
+
+// ActionRun is an action deckd asks the extension to run, after its own checks.
+type ActionRun struct {
+	Kind   string `json:"kind"`
+	ID     string `json:"id,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Label  string `json:"label,omitempty"`
+	DryRun bool   `json:"dryRun"` // say what you would do, and do nothing
+}
+
+// partName is what a tile, page or kind of action may be called: it follows the extension's name and a colon.
+var partName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// subscriptions are what of the state an extension may ask for.
+var subscriptions = []string{"chats", "pullRequests"}
+
+// check says what is wrong with a manifest, or nil.
+func (m Manifest) check() error {
+	if m.Protocol != Protocol {
+		return fmt.Errorf("it speaks protocol %d, deckd speaks %d", m.Protocol, Protocol)
+	}
+	for _, list := range []struct {
+		what  string
+		names []string
+	}{{"tile", m.Tiles}, {"page", m.Pages}, {"action", kindsOf(m.Actions)}} {
+		seen := map[string]bool{}
+		for _, n := range list.names {
+			if !partName.MatchString(n) {
+				return fmt.Errorf("%s %q: a name is lower-case letters, digits and dashes", list.what, n)
+			}
+			if seen[n] {
+				return fmt.Errorf("%s %q: named twice", list.what, n)
+			}
+			seen[n] = true
+		}
+	}
+	for _, s := range m.Subscribe {
+		if !slices.Contains(subscriptions, s) {
+			return fmt.Errorf("subscribe %q: deckd has chats and pullRequests", s)
+		}
+	}
+	return nil
+}
+
+func kindsOf(specs []ActionSpec) []string {
+	out := make([]string, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, s.Kind)
+	}
+	return out
+}
+
+// message is one JSON-RPC 2.0 message: a request, a notification or a response.
+type message struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+// rpcError is a JSON-RPC error.
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *rpcError) Error() string { return fmt.Sprintf("%s (%d)", e.Message, e.Code) }

@@ -1,0 +1,214 @@
+# The extension protocol
+
+An extension in any language is a program deckd runs for as long as it runs. It adds keys on home (tiles), pages
+and actions, as a Go extension does ([EXTENDING.md](../EXTENDING.md)), and deckd's rules hold for it the same way: a
+tap never changes anything, an action that changes something runs only from a completed hold with a receipt written
+first, and an extension that stops costs only its own keys.
+
+[`examples/python/counter.py`](../examples/python/counter.py) is a whole one: under 100 lines of Python with no
+library. It puts a count on a key; a tap opens its page, with ADD ONE (a tap) and RESET (a one-second hold).
+
+## Running one
+
+In your settings (`~/.config/deckd/config.json`):
+
+```json
+{
+  "extensions": {
+    "counter": {
+      "command": ["/usr/bin/python3", "~/deck/counter.py"],
+      "settings": {"start": 10}
+    }
+  },
+  "grid": [
+    ["chats", "chats", "chats", "allchats", "newchat"],
+    ["aws", "commands", "counter:count", "prs", "usage"],
+    ["slack", "browser", "mic", "camera", "more"]
+  ]
+}
+```
+
+- The name, here `counter`, is lower-case letters, digits and dashes, at most 32; `script` and `link` are taken. Its
+  tiles are named after it in the grid: `counter:count` is its tile `count`.
+- `command` is the program and its arguments, run without a shell; `~` is your home folder. Name the program by its
+  full path: the Stream Deck app starts deckd with a short PATH. `command -v python3` in Terminal prints the full path.
+- `settings` is any JSON object. The extension gets it as it starts, in `initialize`.
+- deckd starts it in your home folder, with deckd's own environment and `DECKD_PROTOCOL=1`.
+- A change to the settings starts deckd again, and with it every extension.
+
+`deckd doctor` starts each extension once, reads what it adds and stops it:
+
+```text
+ok   extension        counter: protocol 1, version 1.0.0; tiles count; pages count; actions add (go), reset (do)
+```
+
+## Messages
+
+JSON-RPC 2.0, one message per line: a JSON object with no newline inside it, then a newline. deckd writes to the
+extension's standard input and reads its standard output. What it prints on standard error goes to deckd's log
+(`~/.deckd/deckd.log`), at most 20 lines a minute.
+
+| Method | Sent by | Kind | What it carries | Answer |
+| --- | --- | --- | --- | --- |
+| `initialize` | deckd | request | deckd's protocol and version, the extension's name, settings and tiles in the grid | the manifest: what it adds |
+| `initialized` | deckd | notification | nothing | |
+| `tiles/set` | extension | notification | a tile's keys | |
+| `page/open` | deckd | notification | one of its pages is on show | |
+| `page/set` | extension | notification | a page's title, line and keys | |
+| `page/close` | deckd | notification | that page is no longer on show | |
+| `state` | deckd | notification | what it subscribed to, when it changes | |
+| `action/run` | deckd | request | one of its actions, after deckd's checks | what happened |
+| `shutdown` | deckd | request | nothing | `null` |
+
+deckd answers any request from an extension with error -32601: it takes notifications only.
+
+### initialize
+
+The first message. Answer within 10 seconds.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1,"deckd":"v1.2.3, commit 24990bb39b35, sha256 a31362f60e9c6589","name":"counter","settings":{"start":10},"tiles":[{"tile":"count","places":1}]}}
+```
+
+`tiles` are its tiles the grid names, with how many places each has (a name repeated in the grid gets more). The
+answer is the manifest:
+
+```json
+{"jsonrpc":"2.0","id":1,"result":{"protocol":1,"version":"1.0.0","tiles":["count"],"pages":["count"],"actions":[{"kind":"add","effect":"go"},{"kind":"reset","effect":"do"}],"subscribe":["chats"]}}
+```
+
+| Field | What it is |
+| --- | --- |
+| `protocol` | the version it speaks: 1. deckd stops an extension that speaks another |
+| `version` | its own version, for `deckd doctor` |
+| `tiles`, `pages` | its tiles and pages, each named once: lower-case letters, digits and dashes, at most 32 |
+| `actions` | its kinds of action, named the same way, each with its `effect`: `go` for one that opens, brings forward or copies, which a tap may run; `do` for one that changes something, which only a completed hold runs |
+| `subscribe` | what it wants of deckd's state: `chats`, `pullRequests`, both, or neither |
+
+Then deckd sends `initialized`, and the extension's keys show. Send keys only after the answer: deckd drops any that
+come before it, since it does not yet know the extension's tiles.
+
+### Keys: tiles/set and page/set
+
+deckd keeps the last keys of each tile and page and draws from them, so send them again when something changes.
+Until the first `tiles/set`, a tile shows LOADING.
+
+```json
+{"jsonrpc":"2.0","method":"tiles/set","params":{"tile":"count","keys":[{"face":{"kind":"count","words":"3","state":"COUNTED","mark":"page"},"tap":{"kind":"page","page":"count"},"id":"count"}]}}
+```
+
+A tile shows as many keys as the grid gives it places. A page shows BACK and its title first, then its keys, and adds
+NEXT when they do not fit; it keeps 120 at most.
+
+A key:
+
+| Field | What it is |
+| --- | --- |
+| `face` | what it shows (below) |
+| `tap` | what a short press does: an action (below) |
+| `hold` | what a completed hold does |
+| `holdMs` | how long the hold takes: 1000 when left out, 5000 at most. Say it in the bottom line (HOLD 1 SECOND) |
+| `noHold` | on a key with no hold where a hold is what you would try: `{"word": "CAN'T CLEAR", "why": "OFFLINE"}`. A press held past a tap shows it and does nothing |
+| `id` | what the key is about, unique on its page. When the key in a place gets another id, deckd ignores presses on it for a moment, so a press meant for the old key never acts on the new one |
+
+A face:
+
+| Field | What it is |
+| --- | --- |
+| `kind` | `tile` (the default: an icon, words and a bottom line, a button), `count` (a number set large, with what it counts as the bottom line) or `label` (words on black, no box: information, not a button) |
+| `words` | at most two lines; deckd picks the size and never cuts a word |
+| `state` | the bottom line |
+| `icon` | an icon's name: the files in [`internal/render/icons`](../internal/render/icons), without `.svg` |
+| `lane` | the key's colour, which always means a state: `quiet` (the default), `turn`, `decide`, `work`, `stall`, `ok`, `notice`, `warn`; [EXTENDING.md](../EXTENDING.md#2-a-home-key) shows what each looks like and means |
+| `mark` | `page` (a chevron: it opens a page of keys) or `out` (an arrow: it opens something on the Mac) |
+| `dim` | seen, or not for now: drawn at about half brightness |
+| `spin` | the icon turns once a second: something is running |
+
+An action:
+
+| `kind` | Fields | Does |
+| --- | --- | --- |
+| `open` | `link`, an https address | opens it in the browser your settings name |
+| `copy` | `text` | puts it on the clipboard |
+| `page` | `page`, and `id` for a page that shows one of many things | opens one of its pages by its name, or one of deckd's (`home`, `more`) |
+| one of its own | `id`, `text` | deckd sends it `action/run` |
+
+Each may have a `label`: a few words for deckd's log of what it did. A key whose action is any other kind loses that
+action, and the log says so: an extension cannot run deckd's own actions, such as a merge.
+
+### page/open and page/close
+
+When one of its pages comes on show, deckd sends `page/open`; answer with `page/set` for that page and id. Until then
+the page shows LOADING.
+
+```json
+{"jsonrpc":"2.0","method":"page/open","params":{"page":"count"}}
+{"jsonrpc":"2.0","method":"page/set","params":{"page":"count","title":"COUNTER","state":"1 CHATS WAIT","keys":[{"face":{"icon":"plus-circle","words":"ADD ONE"},"tap":{"kind":"add"},"id":"add"},{"face":{"icon":"clock-counter-clockwise","words":"RESET","state":"HOLD 1 SECOND"},"hold":{"kind":"reset"},"id":"reset"}]}}
+```
+
+`page/close` comes a second after the page was last drawn. Keep a page fresh between the two.
+
+### state
+
+If it subscribed to anything, deckd sends what it subscribed to when that changes, at most every 250 ms, while one of
+its keys or pages is on show:
+
+```json
+{"jsonrpc":"2.0","method":"state","params":{"page":"home","chats":[{"name":"docs overhaul","state":"ANSWER?","lane":"decide","since":"2026-03-04T10:30:00Z","folder":"/Users/you/repos/docs","repo":"docs"}]}}
+```
+
+`page` and `id` are the page on show. A list it did not subscribe to, or an empty one, is left out.
+
+| A chat | |
+| --- | --- |
+| `name` | as deckd names it on its key |
+| `state` | what it waits for or does: ANSWER?, YOUR TURN, WORKING... |
+| `lane` | what its key's colour says |
+| `since` | since when, as an RFC 3339 time |
+| `folder` | where it runs |
+| `repo` | its repository's name, when it runs in one |
+
+| A pull request | |
+| --- | --- |
+| `repo` | owner/name |
+| `number`, `title`, `link` | |
+| `open` | not merged or closed |
+| `checks` | `pass`, `fail`, `pending` or `none` |
+| `review` | `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or left out |
+| `ready` | nothing stands in the way of merging it |
+
+### action/run
+
+deckd sends it only after its own checks: an action of effect `do` only from a completed hold, one press at a time
+per key, and a receipt written to `~/.deckd/receipts.jsonl` first.
+
+```json
+{"jsonrpc":"2.0","id":7,"method":"action/run","params":{"kind":"reset","dryRun":false}}
+{"jsonrpc":"2.0","id":7,"result":{"ok":true,"word":"RESET"}}
+```
+
+- `dryRun` is true in `deckd preview` (unless it was started with `-live`): say what you would do, and do nothing.
+- `word` replaces the key's words for 3 seconds: a word or two in capitals, at most 24 characters. `lines`, up to 4
+  of up to 40 characters, show on the key for a moment instead.
+- Answer within 30 seconds, or the key says NO ANSWER.
+
+### shutdown
+
+deckd sends `shutdown` when it stops. Answer `null`, then exit when your standard input closes. An extension that has
+not exited two seconds after its input closes is stopped, with any program it started.
+
+## When something goes wrong
+
+| What happens | What deckd does |
+| --- | --- |
+| It cannot start, exits, does not answer `initialize` in 10 seconds, or speaks another protocol | Its tiles show its name and STOPPED in red, and the log says why. deckd starts it again a second later, then after 2, 4 and so on up to a minute; after five stops in five minutes it stays stopped until deckd starts again |
+| A line that is not JSON-RPC 2.0 or is over 1 MiB, a message with a field deckd cannot read (a face `kind` it does not have, `holdMs` over 5000), a notification deckd does not take, or keys for a tile or page it did not name | Dropped, and logged the first time. After 100 of them deckd stops it |
+| A key that would not draw whole: an unknown icon, words too long | Logged once, and drawn as it is |
+| An action's effect changed since deckd started (go before, do now, say) | That action is refused, RESTART DECKD, until deckd starts again |
+
+## Trying one
+
+- `deckd doctor` checks the settings and the grid and reads each extension's manifest.
+- `deckd preview` shows the deck in a browser page, with every action a dry run unless it was started with `-live`.
+- `deckd frame -view counter:count -out counter.png` draws a page of an extension to a picture; add `:<id>` for a
+  page that shows one of many things.

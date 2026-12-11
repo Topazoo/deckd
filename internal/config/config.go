@@ -58,6 +58,9 @@ type Config struct {
 	Grid [][]string `json:"grid,omitempty"`
 	// Scripts are keys made by your own commands: put "script:<name>" in the grid. See package scripts.
 	Scripts map[string]Script `json:"scripts,omitempty"`
+	// Extensions are programs in any language that add keys, pages and actions, which deckd runs for as long as it
+	// runs and talks to over the extension protocol (docs/protocol.md): put "<name>:<tile>" in the grid.
+	Extensions map[string]Extension `json:"extensions,omitempty"`
 	// Gates turns on the hold-to-run gates: "merge" runs gh pr merge, "apply" comments "atlantis apply" on the PR
 	// (only with the atlantis tool on), "run" types any other command a chat left you into that chat, which runs it,
 	// and "deploy" approves a deployment a GitHub Actions run a chat linked to waits on, where GitHub says you may.
@@ -195,6 +198,15 @@ type Script struct {
 	Every   string      `json:"every"`          // how often, such as "30s" or "5m"; default 1m, at least 5s
 	Hold    *ScriptHold `json:"hold,omitempty"` // what a hold runs while the script says "armed": true
 }
+
+// Extension is a program deckd runs for as long as it runs, an extension in any language.
+type Extension struct {
+	Command  []string        `json:"command"`            // the program and its arguments, run without a shell; ~ is your home
+	Settings json.RawMessage `json:"settings,omitempty"` // a JSON object deckd hands it as it starts
+}
+
+// extensionName is a name an extension may have: it is the prefix of its tiles in the grid.
+var extensionName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // ScriptHold is the command a script tile's hold runs. It lives only here, never in a script's output.
 type ScriptHold struct {
@@ -473,6 +485,21 @@ func (c *Config) Check() []string {
 			out = append(out, fmt.Sprintf("script %q: hold has no run command", name))
 		}
 	}
+	for name, x := range c.Extensions {
+		switch {
+		case !extensionName.MatchString(name) || name == "script" || name == "link":
+			out = append(out, fmt.Sprintf("extension %q: a name is lower-case letters, digits and dashes, and not script or link", name))
+		case len(x.Command) == 0:
+			out = append(out, fmt.Sprintf("extension %q: no command", name))
+		default:
+			if _, err := exec.LookPath(Expand(x.Command[0])); err != nil {
+				out = append(out, fmt.Sprintf("extension %q: %s not found", name, x.Command[0]))
+			}
+		}
+		if len(x.Settings) > 0 && !isObject(x.Settings) {
+			out = append(out, fmt.Sprintf("extension %q: settings is not a JSON object", name))
+		}
+	}
 	return out
 }
 
@@ -646,4 +673,10 @@ func (c *Config) KeepAwakeHours() int {
 		return 8
 	}
 	return c.AwakeHours
+}
+
+// isObject reports whether b is a JSON object.
+func isObject(b json.RawMessage) bool {
+	var m map[string]json.RawMessage
+	return json.Unmarshal(b, &m) == nil && m != nil
 }
