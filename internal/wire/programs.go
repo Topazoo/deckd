@@ -1,0 +1,128 @@
+package wire
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/render"
+	"github.com/topazoo/deckd/internal/sources"
+)
+
+// programDirs are where Program looks: Homebrew on Apple silicon and on Intel, then the system's own.
+var programDirs = []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}
+
+// Program is the full path of a program by its name ("gh"): the Stream Deck app starts deckd with a short PATH, so a
+// program is named by where it is. It is the first of /opt/homebrew/bin, /usr/local/bin, /usr/bin and /bin that has
+// it, or name as it is when none does or name already has a slash.
+func Program(name string) string {
+	if strings.Contains(name, "/") {
+		return name
+	}
+	for _, dir := range programDirs {
+		p := filepath.Join(dir, name)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			return p
+		}
+	}
+	return name
+}
+
+// RunProgram runs a program without a shell and returns what it printed; what it printed on standard error goes
+// into the error. A source runs its programs with it. An action uses its Env's Run instead, which a dry run keeps
+// from running.
+func RunProgram(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return sources.Run(ctx, name, args...)
+}
+
+// Icons returns the names a Face's Icon may take, in name order.
+func Icons() []string {
+	names := render.Icons()
+	slices.Sort(names)
+	return names
+}
+
+// Problems says what in a key would not draw: words too long for it, an icon deckd does not have. It is empty when
+// the key draws whole. Call it from your tests, for every key and for the words its actions leave on it.
+func Problems(k Key) []string {
+	_, over := render.Draw(toFace(k.Face))
+	var out []string
+	for _, o := range over {
+		out = append(out, o.Where+": "+o.Text)
+	}
+	if _, ok := kindNames[k.Face.Kind]; !ok {
+		out = append(out, fmt.Sprintf("kind: %d is not a kind, and draws as a tile", int(k.Face.Kind)))
+	}
+	if k.Face.Lane != "" && !lanes[k.Face.Lane] {
+		out = append(out, "lane: "+strconv.Quote(string(k.Face.Lane))+" is not a lane, and draws as quiet")
+	}
+	if k.Face.Mark != NoMark && k.Face.Mark != MarkPage && k.Face.Mark != MarkOut {
+		out = append(out, "mark: "+strconv.Quote(string(k.Face.Mark))+" is not a mark, and draws as none")
+	}
+	out = append(out, pictureProblems(k.Face)...)
+	for _, p := range []struct {
+		what string
+		a    *Action
+	}{{"tap", k.Tap}, {"hold", k.Hold}} {
+		if p.a != nil && p.a.Kind == kindOpen && !config.WebURL(p.a.Link) {
+			out = append(out, p.what+": "+strconv.Quote(p.a.Link)+" is not an https link")
+		}
+	}
+	return out
+}
+
+// pictureProblems says what in a face's picture deckd cannot use: an address of no kind it reads, too many frames,
+// a frame rate out of range, a picture on a key that shows none, or a picture key without one.
+func pictureProblems(f Face) []string {
+	var out []string
+	shows := f.Kind == Tile || f.Kind == Picture
+	switch {
+	case !shows && (f.Image != "" || len(f.Frames) > 0):
+		out = append(out, fmt.Sprintf("image: a %s key shows no picture", kindNames[f.Kind]))
+	case f.Kind == Picture && f.Image == "" && len(f.Frames) == 0:
+		out = append(out, "image: a picture key with no image or frames")
+	}
+	if f.Image != "" && !pictureAddress(f.Image) {
+		out = append(out, "image: "+strconv.Quote(clip(f.Image))+" is not a file, an https address or a data: picture")
+	}
+	if len(f.Frames) > maxFrames {
+		out = append(out, fmt.Sprintf("frames: %d, the most is %d", len(f.Frames), maxFrames))
+	}
+	for i, a := range f.Frames {
+		if !pictureAddress(a) {
+			out = append(out, fmt.Sprintf("frames: frame %d, %s, is not a file, an https address or a data: picture", i+1, strconv.Quote(clip(a))))
+			break
+		}
+	}
+	if f.Fps < 0 || f.Fps > 60 {
+		out = append(out, fmt.Sprintf("fps: %d is not 1 to 60, and plays as %d", f.Fps, min(max(framesFps(f.Fps), 1), 60)))
+	}
+	return out
+}
+
+// maxFrames is the most frames a face may have.
+const maxFrames = 240
+
+// pictureAddress reports whether a is an address deckd reads a picture from.
+func pictureAddress(a string) bool {
+	switch {
+	case strings.HasPrefix(a, "https://"):
+		return config.WebURL(a)
+	case strings.HasPrefix(a, "data:"):
+		return strings.HasPrefix(a, "data:image/") && strings.Contains(a, ";base64,")
+	}
+	return strings.HasPrefix(a, "/") || strings.HasPrefix(a, "~/")
+}
+
+// clip keeps an address short enough to name in a problem.
+func clip(a string) string {
+	if len(a) > 60 {
+		return a[:60] + "..."
+	}
+	return a
+}

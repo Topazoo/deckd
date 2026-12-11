@@ -1,203 +1,249 @@
 package deck
 
 import (
+	"bytes"
 	"context"
-	"errors"
-	"sort"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/png"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
-	"github.com/topazoo/deckd/internal/actions"
-	"github.com/topazoo/deckd/internal/apps"
-	"github.com/topazoo/deckd/internal/face"
-	"github.com/topazoo/deckd/internal/layout"
-	"github.com/topazoo/deckd/internal/pictures"
-	"github.com/topazoo/deckd/internal/sources"
+	"github.com/topazoo/deckd/internal/wire"
 )
 
-// RegisterTile adds a tile: keys to place on the home screen where the settings' grid names the tile. keys gets the
-// state and how many places the grid gives the tile, and returns at most that many. Names are unique: a name used
-// twice stops deckd as it starts, naming it.
-func RegisterTile(name string, keys func(s State, n int) []Key) {
-	layout.RegisterTile(name, layout.TileFunc(func(in layout.Input, n int) []layout.Key {
-		return toKeys(keys(stateOf(in), n))
-	}))
-}
-
-// RegisterTiles adds a family of tiles: every name in the grid that starts with prefix and a colon, such as
-// "weather:london" and "weather:paris" for prefix "weather". keys gets the part after the colon, the state and how many
-// places the grid gives that name, as a tile's keys do. A prefix is unique, has no colon, and is not script or link,
-// which deckd's own keys use; anything else stops deckd as it starts, naming it.
-func RegisterTiles(prefix string, keys func(name string, s State, n int) []Key) {
-	layout.RegisterTileFamily(prefix, func(name string) layout.Tile {
-		return layout.TileFunc(func(in layout.Input, n int) []layout.Key { return toKeys(keys(name, stateOf(in), n)) })
+// Tile puts a key on home, in the place deckd's settings grid names name. draw works out the key each time the deck
+// draws it. A name is used once: a second stops deckd as it starts, naming it.
+func Tile(name string, draw func(d Deck) Key) {
+	wire.RegisterTile(name, func(s wire.State, n int) []wire.Key {
+		k := draw(deckOf(s))
+		id := k.ID
+		if id == "" {
+			id = name
+		}
+		return own("tile:"+name, []Key{k}, []string{id})
 	})
 }
 
-// RegisterPage adds a page, which GoTo(name, id) opens. BACK and the title come first on their own; the keys follow,
-// in reading order, and a list longer than the page gets NEXT.
-func RegisterPage(name string, page func(s State) (title, state string, keys []Key)) {
-	layout.RegisterPage(name, func(in layout.Input) (string, string, []layout.Key) {
-		title, state, keys := page(stateOf(in))
-		return title, state, toKeys(keys)
+// NewPage makes a page of keys, which a key opens with Opens. draw works out what the page shows each time the deck
+// draws it, given the arguments it was opened with (none for the plain page).
+func NewPage(name string, draw func(d Deck, args Args) Page) Opening {
+	wire.RegisterPage(name, func(s wire.State) (string, string, []wire.Key) {
+		p := draw(deckOf(s), argsOf(s.ID))
+		title := p.Title
+		if title == "" {
+			title = strings.ToUpper(name)
+		}
+		return title, p.Subtitle, own("page:"+name+":"+s.ID, p.Keys, keyIDs(name, p.Keys))
 	})
+	return Opening{page: name}
 }
 
-// RegisterSource adds a source of data. run runs on its own goroutine while the deck runs, until ctx ends, and calls
-// publish with each new value; keys read the latest from State.Data[name]. Publish a plain value or a copy: keys read
-// it from other goroutines. A source only reads: anything that changes something is an action.
-func RegisterSource(name string, run func(ctx context.Context, publish func(v any))) {
-	sources.Register(name, sources.Source(run))
+// Source adds a source of data: run runs on its own goroutine while deckd runs, until ctx ends, and calls publish with
+// each new value, which keys read as Deck.Data[name]. Publish a plain value or a copy: keys read it from other
+// goroutines. A source only reads; anything that changes something is a key's OnHold.
+func Source(name string, run func(ctx context.Context, publish func(v any))) {
+	wire.RegisterSource(name, run)
 }
 
-// RegisterAction adds a kind of action, for Run. effect says how far it reaches: Go, or Do, which only a completed
-// hold runs. Anything else counts as Do. open, copy and page are the deck's own kinds, and taken.
-func RegisterAction(kind string, effect Effect, run func(ctx context.Context, env Env, a Action) Outcome) {
-	if internalKinds[kind] != "" {
-		panic("deck: action " + kind + " is the deck's own")
+// Browser adds a browser deckd reads tabs from and opens links in, by its app's name, as two AppleScript scripts:
+// list prints one record per tab (records split by character 30, fields by character 31: window id, tab id, "true"
+// for the tab in front of its window, "true" when pinned, URL, title), or NOTRUNNING; focus runs with a window id and
+// a tab id as arguments, brings that tab forward and prints "ok". The settings' "browser" names the one deckd uses.
+func Browser(app, list, focus string) { wire.RegisterBrowser(app, list, focus) }
+
+// ImageOf is a picture as an address a key's Image or an Animation's frame takes.
+func ImageOf(img image.Image) string {
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		return "data:invalid" // shows why on the key
 	}
-	e := actions.Do
-	if effect == Go {
-		e = actions.Go
-	}
-	actions.Register(kind, actions.Handler{Effect: e, Run: func(ctx context.Context, env *actions.Env, a layout.Action) actions.Result {
-		o := run(ctx, Env{DryRun: env.DryRun, Run: runnerOf(env)}, fromAction(a))
-		return actions.Result{OK: o.OK, Word: o.Word, Lines: o.Lines}
-	}})
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b.Bytes())
 }
 
-// RegisterBrowser adds a browser the deck reads tabs from and opens links in, by its app's name ("Some Browser"), as
-// two AppleScript scripts. list prints one record per tab, records split by character 30 and fields by character 31:
-// window id, tab id, "true" for the tab in front of its window, "true" when pinned, URL, title; it prints NOTRUNNING
-// when the browser is not open. focus runs with two arguments, a window id and a tab id (always arguments, never put
-// into the script's text), brings that tab and its window forward and prints "ok". The settings' "browser" names the
-// browser the deck uses.
-func RegisterBrowser(app, list, focus string) {
-	registerBrowser(app, apps.Browser{List: list, Focus: focus})
+// The two kinds of action every Go key's presses run through: deckd refuses a hold's kind on a tap, and writes a
+// receipt before either runs.
+const (
+	pressKind = "deck:press"
+	holdKind  = "deck:hold"
+)
+
+func init() {
+	wire.RegisterAction(pressKind, wire.Go, pressed(false))
+	wire.RegisterAction(holdKind, wire.Do, pressed(true))
 }
 
-var registerBrowser = apps.RegisterBrowser // a test sees what reaches it
-
-func runnerOf(env *actions.Env) func(ctx context.Context, name string, args ...string) ([]byte, error) {
-	if env.Run.Output != nil {
-		return env.Run.Output
-	}
-	return func(context.Context, string, ...string) ([]byte, error) {
-		return nil, errors.New("no way to run programs here")
+// pressed runs the handler of the key a press reached, as drawn last. In deckd preview no handler runs.
+func pressed(hold bool) func(context.Context, wire.Env, wire.Action) wire.Outcome {
+	return func(_ context.Context, env wire.Env, a wire.Action) wire.Outcome {
+		if env.DryRun {
+			return wire.Outcome{OK: true, Word: "DRY RUN"}
+		}
+		fn := handlerOf(a.ID, hold)
+		if fn == nil {
+			return wire.Outcome{Word: "GONE"} // the key changed under the press
+		}
+		return wire.Outcome{OK: true, Word: fn()}
 	}
 }
 
-func toKeys(keys []Key) []layout.Key {
-	out := make([]layout.Key, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, toKey(k))
+type pair struct{ press, hold func() string }
+
+// handlers are the presses of the keys as drawn last, by action id; drawn tells which ids each tile and page made, so
+// a page drawn again lets go of its keys' old ones.
+var handlers = struct {
+	sync.Mutex
+	by    map[string]pair
+	drawn map[string][]string
+}{by: map[string]pair{}, drawn: map[string][]string{}}
+
+func handlerOf(id string, hold bool) func() string {
+	handlers.Lock()
+	defer handlers.Unlock()
+	p := handlers.by[id]
+	if hold {
+		return p.hold
 	}
+	return p.press
+}
+
+// own turns keys drawn for owner (a tile, or a page opened for its arguments) into the deck's, and keeps their presses.
+func own(owner string, keys []Key, ids []string) []wire.Key {
+	out := make([]wire.Key, len(keys))
+	made := make(map[string]pair, len(keys))
+	for i, k := range keys {
+		action := owner + "\x00" + ids[i]
+		out[i] = toWire(k, ids[i], action)
+		made[action] = pair{press: k.OnPress, hold: k.OnHold}
+	}
+	handlers.Lock()
+	defer handlers.Unlock()
+	for _, id := range handlers.drawn[owner] {
+		delete(handlers.by, id)
+	}
+	ids2 := make([]string, 0, len(made))
+	for id, p := range made {
+		handlers.by[id] = p
+		ids2 = append(ids2, id)
+	}
+	handlers.drawn[owner] = ids2
 	return out
 }
 
-// toKey is a key as the deck runs it.
-func toKey(k Key) layout.Key {
-	out := layout.Key{Face: toFace(k.Face), Tap: toAction(k.Tap), Hold: toAction(k.Hold), Ident: k.ID}
-	if out.Hold != nil {
-		d := min(k.HoldFor, maxHold)
-		if d <= 0 {
-			d = time.Second
-		}
-		out.HoldMs = int(d.Milliseconds())
-	}
-	if k.NoHold != nil {
-		out.NoHold = &layout.Refusal{Word: k.NoHold.Word, Why: k.NoHold.Why}
-	}
-	return out
-}
+var (
+	kinds = map[Style]wire.Kind{Button: wire.Tile, Number: wire.Count, Note: wire.Label, Picture: wire.Picture}
+	lanes = map[Status]wire.Lane{Idle: wire.Quiet, YourTurn: wire.Turn, Decide: wire.Decide, Busy: wire.Work,
+		Stuck: wire.Stall, Done: wire.OK, Alert: wire.Notice, Warning: wire.Warn}
+)
 
-// toFace is a face as the deck draws it.
-func toFace(f Face) face.Key {
-	k := face.Key{Kind: face.Tile, Icon: f.Icon, Name: f.Words, State: f.State, Lane: face.Quiet, Dim: f.Dim}
-	switch f.Kind {
-	case Count:
-		k.Kind = face.Count
-	case Label:
-		k.Kind = face.Flat
-	case Picture:
-		k.Kind = face.Picture
+// toWire is a key as deckd runs it: id is what it is about, action the id its presses carry.
+func toWire(k Key, id, action string) wire.Key {
+	f := wire.Face{Kind: kinds[k.Style], Icon: k.Icon, Image: k.Image, Words: k.Title, State: k.Subtitle,
+		Lane: lanes[k.Status], Dim: k.Dim, Spin: k.Spin}
+	if k.Animation != nil {
+		f.Image, f.Frames, f.Fps = "", k.Animation.Frames, k.Animation.Fps
 	}
-	if k.Kind == face.Tile || k.Kind == face.Picture { // a count and a label show no picture
-		switch {
-		case len(f.Frames) > 0:
-			k.Image = pictures.Frames(f.Frames, framesFps(f.Fps))
-		case f.Image != "":
-			k.Image = pictures.Name(f.Image)
+	w := wire.Key{Face: f, HoldFor: k.HoldFor, ID: id}
+	switch {
+	case k.Opens.page != "":
+		w.Tap = wire.GoTo(k.Opens.page, argsID(k.Opens.args))
+		w.Face.Mark = wire.MarkPage
+	case k.Link != "":
+		w.Tap = wire.Open(k.Link, k.Title)
+		w.Face.Mark = wire.MarkOut
+	case k.Copy != "":
+		w.Tap = wire.Copy(k.Copy, k.Title)
+	case k.OnPress != nil:
+		w.Tap = wire.Run(pressKind, action, "", k.Title)
+	}
+	if k.OnHold != nil {
+		w.Hold = wire.Run(holdKind, action, "", k.Title)
+		if k.Subtitle == "" {
+			w.Face.State = holdWords(k.HoldFor)
 		}
 	}
-	if lanes[f.Lane] {
-		k.Lane = face.Lane(f.Lane)
-	}
-	if f.Mark == MarkPage || f.Mark == MarkOut {
-		k.Mark = string(f.Mark)
-	}
-	if f.Spin {
-		k.Anim = face.AnimSpin
-	}
-	return k
+	return w
 }
 
-// lanes are the lanes a face may name; any other draws as Quiet.
-var lanes = map[Lane]bool{Quiet: true, Turn: true, Decide: true, Work: true, Stall: true, OK: true, Notice: true, Warn: true}
-
-// internalKinds are the deck's own kinds of action as the core names them.
-var internalKinds = map[string]string{kindOpen: "url", kindCopy: "copy", kindPage: "view"}
-
-func toAction(a *Action) *layout.Action {
-	if a == nil {
-		return nil
+// holdWords is what a key with a hold says when it says nothing else: how long to hold it.
+func holdWords(d time.Duration) string {
+	if d <= time.Second {
+		return "HOLD 1 SECOND"
 	}
-	kind := a.Kind
-	if k := internalKinds[kind]; k != "" {
-		kind = k
-	}
-	return &layout.Action{Kind: kind, URL: a.Link, Text: a.Text, View: a.Page, ID: a.ID, Label: a.Label}
+	return "HOLD " + strings.TrimSuffix(strings.TrimSuffix(d.Round(100*time.Millisecond).String(), "s"), ".0") + " SECONDS"
 }
 
-func fromAction(a layout.Action) Action {
-	kind := a.Kind
-	for public, k := range internalKinds {
-		if k == kind {
-			kind = public
+var slug = regexp.MustCompile(`[^a-z0-9]+`)
+
+// keyIDs names a page's keys by their titles (or their places, untitled), unique on the page, unless they say.
+func keyIDs(page string, keys []Key) []string {
+	ids := make([]string, len(keys))
+	seen := map[string]int{}
+	for i, k := range keys {
+		id := k.ID
+		if id == "" {
+			id = strings.Trim(slug.ReplaceAllString(strings.ToLower(k.Title), "-"), "-")
+			if id == "" {
+				id = "key"
+			}
+			id = page + "/" + id
+		}
+		if seen[id]++; seen[id] > 1 {
+			id += "-" + strconv.Itoa(seen[id])
+		}
+		ids[i] = id
+	}
+	return ids
+}
+
+// argsID is how a page's arguments travel: as JSON, keys sorted, or nothing for none.
+func argsID(a Args) string {
+	if len(a) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(a)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func argsOf(id string) Args {
+	a := Args{}
+	if id != "" {
+		_ = json.Unmarshal([]byte(id), &a) // an id deckd made from argsID; another reads as no arguments
+	}
+	return a
+}
+
+// deckOf is what a key may read of the state deckd hands a draw.
+func deckOf(s wire.State) Deck {
+	d := Deck{Now: s.Now, Page: s.Page, Data: s.Data}
+	for _, c := range s.Chats {
+		st := statusOf(c.Lane)
+		ch := Chat{Name: c.Name, State: c.State, Status: st, Waiting: st == YourTurn || st == Decide, Since: c.Since,
+			Folder: c.Folder, Repo: c.Repo}
+		d.Chats = append(d.Chats, ch)
+		if ch.Waiting {
+			d.WaitingChats = append(d.WaitingChats, ch)
 		}
 	}
-	return Action{Kind: kind, Link: a.URL, Text: a.Text, Page: a.View, ID: a.ID, Label: a.Label}
+	for _, p := range s.PullRequests {
+		d.PullRequests = append(d.PullRequests, PullRequest{Repo: p.Repo, Number: p.Number, Title: p.Title, Link: p.Link,
+			Open: p.Open, Checks: p.Checks, Review: p.Review, Ready: p.Ready})
+	}
+	return d
 }
 
-// stateOf is what a key may read of what the deck reads.
-func stateOf(in layout.Input) State {
-	s := State{Now: in.Now, Page: in.View.Name, ID: in.View.ID, Data: map[string]any{}}
-	if s.Page == "" {
-		s.Page = "home"
+func statusOf(l wire.Lane) Status {
+	for s, lane := range lanes {
+		if lane == l {
+			return s
+		}
 	}
-	for name, v := range in.Ext {
-		s.Data[name] = v
-	}
-	for _, c := range in.Snap.Sessions {
-		s.Chats = append(s.Chats, Chat{Name: layout.DisplayName(c), State: c.State, Lane: Lane(c.Lane), Since: c.Since,
-			Folder: c.Cwd, Repo: c.Repo})
-	}
-	keys := make([]string, 0, len(in.Snap.PRs))
-	for k := range in.Snap.PRs {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		p := in.Snap.PRs[k]
-		s.PullRequests = append(s.PullRequests, PullRequest{Repo: p.Repo, Number: p.Number, Title: p.Title, Link: p.URL,
-			Open: p.State == "OPEN", Checks: p.Checks, Review: p.Review, Ready: p.Ready})
-	}
-	return s
-}
-
-// framesFps is the rate frames play at: 10 a second when a face does not say.
-func framesFps(fps int) int {
-	if fps <= 0 {
-		return 10
-	}
-	return fps
+	return Idle
 }

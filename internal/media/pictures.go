@@ -10,26 +10,26 @@ import (
 	"sync"
 	"time"
 
-	"github.com/topazoo/deckd/deck"
 	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/layout"
 	"github.com/topazoo/deckd/internal/pictures"
+	"github.com/topazoo/deckd/internal/wire"
 )
 
 // The pictures clip's own keys: pictures drawn here in code, as an extension in any language would send them (data:
 // addresses), so the README's animation needs no file and shows nothing anyone owns.
 func init() {
-	deck.RegisterTile("media-sky", func(deck.State, int) []deck.Key {
-		return []deck.Key{{Face: deck.Face{Frames: pics().sun, Fps: 8, Words: "21°", State: "OUTSIDE"}, ID: "sky"}}
+	wire.RegisterTile("media-sky", func(wire.State, int) []wire.Key {
+		return []wire.Key{{Face: wire.Face{Frames: pics().sun, Fps: 8, Words: "21°", State: "OUTSIDE"}, ID: "sky"}}
 	})
-	deck.RegisterTile("media-build", func(deck.State, int) []deck.Key {
-		return []deck.Key{{Face: deck.Face{Frames: pics().ring, Fps: 12, Words: "BUILD", State: "RUNNING", Lane: deck.Work}, ID: "build"}}
+	wire.RegisterTile("media-build", func(wire.State, int) []wire.Key {
+		return []wire.Key{{Face: wire.Face{Frames: pics().ring, Fps: 12, Words: "BUILD", State: "RUNNING", Lane: wire.Work}, ID: "build"}}
 	})
-	deck.RegisterTile("media-game", func(deck.State, int) []deck.Key {
-		return []deck.Key{{Face: deck.Face{Frames: pics().sprite, Fps: 4, Words: "LEVEL 3"}, ID: "game"}}
+	wire.RegisterTile("media-game", func(wire.State, int) []wire.Key {
+		return []wire.Key{{Face: wire.Face{Frames: pics().sprite, Fps: 4, Words: "LEVEL 3"}, ID: "game"}}
 	})
-	deck.RegisterTile("media-music", func(deck.State, int) []deck.Key {
-		return []deck.Key{{Face: deck.Face{Kind: deck.Picture, Image: pics().cover}, ID: "music"}}
+	wire.RegisterTile("media-music", func(wire.State, int) []wire.Key {
+		return []wire.Key{{Face: wire.Face{Kind: wire.Picture, Image: pics().cover}, ID: "music"}}
 	})
 }
 

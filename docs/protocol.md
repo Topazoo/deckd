@@ -41,8 +41,9 @@ In your settings (`~/.config/deckd/config.json`):
 }
 ```
 
-- The name, here `counter`, is lower-case letters, digits and dashes, at most 32. `script` and `link` are taken:
-  deckd's own script keys and links are named `script:<name>` and `link:<name>` in the grid. An extension's tiles
+- The name, here `counter`, is lower-case letters, digits and dashes, at most 32. `script`, `link` and `deck` are taken:
+  deckd's own script keys and links are named `script:<name>` and `link:<name>` in the grid, and Go keys' presses
+  `deck:press` and `deck:hold`. An extension's tiles
   are named after it the same way: `counter:count` is its tile `count`.
 - `command` is the program and its arguments, run without a shell; `~/` at the start of the program or of any
   argument is your home folder. Name the program by its full path: the Stream Deck app starts deckd with a short
