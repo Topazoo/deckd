@@ -2,11 +2,14 @@ package deck
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/render"
 	"github.com/topazoo/deckd/internal/sources"
 )
@@ -51,6 +54,23 @@ func Problems(k Key) []string {
 	var out []string
 	for _, o := range over {
 		out = append(out, o.Where+": "+o.Text)
+	}
+	if _, ok := kindNames[k.Face.Kind]; !ok {
+		out = append(out, fmt.Sprintf("kind: %d is not a kind, and draws as a tile", int(k.Face.Kind)))
+	}
+	if k.Face.Lane != "" && !lanes[k.Face.Lane] {
+		out = append(out, "lane: "+strconv.Quote(string(k.Face.Lane))+" is not a lane, and draws as quiet")
+	}
+	if k.Face.Mark != NoMark && k.Face.Mark != MarkPage && k.Face.Mark != MarkOut {
+		out = append(out, "mark: "+strconv.Quote(string(k.Face.Mark))+" is not a mark, and draws as none")
+	}
+	for _, p := range []struct {
+		what string
+		a    *Action
+	}{{"tap", k.Tap}, {"hold", k.Hold}} {
+		if p.a != nil && p.a.Kind == kindOpen && !config.WebURL(p.a.Link) {
+			out = append(out, p.what+": "+strconv.Quote(p.a.Link)+" is not an https link")
+		}
 	}
 	return out
 }

@@ -1,0 +1,956 @@
+// Package host runs extensions in any language: programs the settings name, which add keys, pages and actions over
+// the extension protocol (docs/protocol.md), JSON-RPC 2.0 with one message per line on their standard input and
+// output.
+//
+// It is an ordinary user of package deck. An extension's tiles are a family named after it ("weather:now" in the
+// grid); its pages and actions are registered by name as its manifest arrives; and deckd's rules (a tap never changes
+// anything, a receipt before an action) hold for it as for any Go extension. An extension only describes keys: it
+// never draws, never touches the device, and can name no action but its own and deckd's open, copy and page.
+package host
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"reflect"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/topazoo/deckd/deck"
+	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/version"
+)
+
+// timing is how long deckd waits for things; tests shorten it.
+type timing struct {
+	backoff, maxBackoff time.Duration // between restarts, doubling from backoff to maxBackoff
+	initialize          time.Duration // for the answer to initialize
+	action              time.Duration // for the answer to action/run
+	shutdown            time.Duration // for the answer to shutdown, and again for it to exit
+	state               time.Duration // the least time between two state messages
+	pageGone            time.Duration // a page not drawn for this long is closed
+}
+
+var defaults = timing{backoff: time.Second, maxBackoff: time.Minute, initialize: 10 * time.Second,
+	action: 30 * time.Second, shutdown: 2 * time.Second, state: 250 * time.Millisecond, pageGone: time.Second}
+
+const (
+	maxLine     = 1 << 20 // the longest line deckd reads from an extension
+	maxBad      = 100     // lines deckd could not use before it stops the extension
+	crashes     = 5       // stops within crashWindow after which deckd gives up until it starts again
+	crashWindow = 5 * time.Minute
+	maxPages    = 32  // pages (one per id) kept per extension
+	maxKeys     = 120 // keys kept per tile or page
+	logLines    = 20  // lines of an extension's standard error logged per minute
+	logBytes    = 1 << 10
+	maxWarned   = 200  // problems remembered so each is logged once
+	maxChecked  = 1000 // keys remembered as checked
+)
+
+// errTooManyBad stops an extension that keeps sending what deckd cannot use.
+var errTooManyBad = fmt.Errorf("it sent %d lines deckd could not use", maxBad)
+
+// What deckd has registered for the life of the process: registries take a name once, and a restarted extension,
+// or a second Host in a test, finds its names taken. The registered functions find the extension by name.
+var (
+	regMu    sync.Mutex
+	current  = map[string]*ext{}
+	families = map[string]bool{}
+	pagesReg = map[string]bool{}
+	kindsReg = map[string]deck.Effect{}
+)
+
+func lookup(name string) *ext {
+	regMu.Lock()
+	defer regMu.Unlock()
+	return current[name]
+}
+
+type status int
+
+const (
+	notStarted status = iota
+	starting
+	running
+	stopped
+	gaveUp
+)
+
+// Host runs the extensions the settings name.
+type Host struct {
+	exts []*ext
+	wg   sync.WaitGroup
+}
+
+// Declare registers the tiles of every extension in cfg without starting any: deckd doctor does it before it checks
+// the grid.
+func Declare(cfg *config.Config) { newHost(cfg, nil, nil, defaults) }
+
+// Start registers the extensions in cfg and runs each until ctx ends. One that stops starts again, a second later
+// and then twice as long each time up to a minute, until it stops five times in five minutes. log writes a line to
+// deckd's log; kick asks the deck to draw again.
+func Start(ctx context.Context, cfg *config.Config, log func(string, ...any), kick func()) *Host {
+	return start(ctx, cfg, log, kick, defaults)
+}
+
+func start(ctx context.Context, cfg *config.Config, log func(string, ...any), kick func(), t timing) *Host {
+	h := newHost(cfg, log, kick, t)
+	for _, x := range h.exts {
+		h.wg.Add(1)
+		go func() {
+			defer h.wg.Done()
+			x.supervise(ctx)
+		}()
+	}
+	return h
+}
+
+// Wait waits until every extension has stopped, after Start's ctx ended.
+func (h *Host) Wait() { h.wg.Wait() }
+
+func newHost(cfg *config.Config, log func(string, ...any), kick func(), t timing) *Host {
+	if log == nil {
+		log = func(string, ...any) {}
+	}
+	if kick == nil {
+		kick = func() {}
+	}
+	h := &Host{}
+	if cfg == nil {
+		return h
+	}
+	names := make([]string, 0, len(cfg.Extensions))
+	for n := range cfg.Extensions {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		xc := cfg.Extensions[name]
+		if len(xc.Command) == 0 || name == "script" || name == "link" || !partName.MatchString(name) {
+			log("extension %q: not started (deckd doctor says why)", name)
+			continue
+		}
+		x := &ext{name: name, command: xc.Command, settings: xc.Settings, places: placesOf(cfg.Grid, name), log: log,
+			kick: kick, t: t, warned: map[string]bool{}}
+		regMu.Lock()
+		current[name] = x
+		known := families[name]
+		families[name] = true
+		regMu.Unlock()
+		if !known {
+			if err := register(func() { deck.RegisterTiles(name, tileFunc(name)) }); err != nil {
+				log("extension %s: its tiles: %v", name, err)
+			}
+		}
+		h.exts = append(h.exts, x)
+	}
+	return h
+}
+
+// register runs a registration, turning the panic of a name already taken into an error.
+func register(f func()) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%v", r)
+		}
+	}()
+	f()
+	return nil
+}
+
+// placesOf is how many places the grid gives each of the extension's tiles.
+func placesOf(grid [][]string, name string) []Places {
+	count := map[string]int{}
+	var order []string
+	for _, row := range grid {
+		for _, cell := range row {
+			if tile, ok := strings.CutPrefix(cell, name+":"); ok && tile != "" {
+				if count[tile] == 0 {
+					order = append(order, tile)
+				}
+				count[tile]++
+			}
+		}
+	}
+	out := make([]Places, 0, len(order))
+	for _, t := range order {
+		out = append(out, Places{Tile: t, Places: count[t]})
+	}
+	return out
+}
+
+// ext is one extension, across its restarts.
+type ext struct {
+	name     string
+	command  []string
+	settings json.RawMessage
+	places   []Places
+	log      func(string, ...any)
+	kick     func()
+	t        timing
+
+	mu      sync.Mutex
+	status  status
+	why     string // why it stopped
+	man     Manifest
+	c       *conn // nil while it is not running
+	tiles   map[string][]deck.Key
+	pages   map[PageRef]PageSet
+	order   []PageRef  // the pages in the order they came, to drop the oldest
+	open    PageRef    // the page on show, as page/open said; zero when none
+	drawn   time.Time  // when that page was last drawn
+	view    deck.State // the state as it subscribed to it, from the latest frame
+	viewSet bool
+	sent    *deck.State     // the state last sent; nil before the first
+	stale   map[string]bool // kinds whose effect changed since deckd registered them
+	bad     int
+	warned  map[string]bool
+	checked map[vetted]bool // keys already checked for what would not draw: checking one draws it
+}
+
+// vetted is what decides whether a key draws whole: its face and its actions' kinds and links.
+type vetted struct {
+	face      deck.Face
+	tap, hold string
+}
+
+func actionKey(a *deck.Action) string {
+	if a == nil {
+		return ""
+	}
+	return a.Kind + " " + a.Link
+}
+
+// supervise runs the extension, and again after it stops, until ctx ends or it stops too often.
+func (x *ext) supervise(ctx context.Context) {
+	backoff := x.t.backoff
+	var stops []time.Time
+	for {
+		x.set(starting, "")
+		began := time.Now()
+		err := x.once(ctx)
+		if ctx.Err() != nil {
+			x.set(stopped, "deckd stopped")
+			return
+		}
+		why := "it exited"
+		if err != nil {
+			why = err.Error()
+		}
+		now := time.Now()
+		stops = append(slices.DeleteFunc(stops, func(t time.Time) bool { return now.Sub(t) > crashWindow }), now)
+		if len(stops) >= crashes {
+			x.set(gaveUp, why)
+			x.log("extension %s stopped %d times in %s, the last because %s: deckd starts it again when deckd starts again",
+				x.name, crashes, crashWindow, why)
+			return
+		}
+		x.set(stopped, why)
+		x.log("extension %s stopped: %s; starting it again in %s", x.name, why, backoff)
+		if now.Sub(began) > time.Minute {
+			backoff = x.t.backoff
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, x.t.maxBackoff)
+	}
+}
+
+func (x *ext) set(s status, why string) {
+	x.mu.Lock()
+	x.status, x.why = s, why
+	if s != running {
+		x.c = nil
+	}
+	x.mu.Unlock()
+	x.kick()
+}
+
+// session is one run of the extension's program.
+type session struct {
+	cmd    *exec.Cmd
+	c      *conn
+	read   chan error    // what ended the reader
+	exited chan error    // what cmd.Wait said
+	errLog chan struct{} // closed when its standard error ends
+	out    *os.File      // our end of its standard output, closed to stop the reader
+	waited atomic.Bool   // cmd.Wait has returned: its process id may belong to another process now
+}
+
+// launch starts the program with its own pipes: Wait never closes them under the reader, and a child it started
+// that keeps them open cannot hide that it exited.
+func (x *ext) launch() (*session, error) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		closeAll(inR, inW)
+		return nil, err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		closeAll(inR, inW, outR, outW)
+		return nil, err
+	}
+	cmd := exec.Command(config.Expand(x.command[0]), x.command[1:]...) // #nosec G204 -- the person's own command from their private settings file; no shell
+	cmd.Dir = home()
+	cmd.Env = append(os.Environ(), "DECKD_PROTOCOL="+strconv.Itoa(Protocol))
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // its own process group, so what it starts stops with it
+	if err := cmd.Start(); err != nil {
+		closeAll(inR, inW, outR, outW, errR, errW)
+		return nil, err
+	}
+	closeAll(inR, outW, errW) // the child has them now
+	s := &session{cmd: cmd, c: newConn(), read: make(chan error, 1), exited: make(chan error, 1),
+		errLog: make(chan struct{}), out: outR}
+	go s.c.writeTo(inW)
+	go func() {
+		defer close(s.errLog)
+		x.logStderr(errR)
+		_ = errR.Close()
+	}()
+	go func() {
+		err := x.read(bufio.NewReaderSize(outR, 64<<10), s.c)
+		s.c.end()
+		s.read <- err
+	}()
+	go func() {
+		err := cmd.Wait()
+		s.waited.Store(true)
+		s.exited <- err
+	}()
+	return s, nil
+}
+
+func closeAll(fs ...*os.File) {
+	for _, f := range fs {
+		_ = f.Close()
+	}
+}
+
+func home() string {
+	if h, err := os.UserHomeDir(); err == nil {
+		return h
+	}
+	return "/"
+}
+
+// kill stops the program and everything in its process group, while it has not been waited for.
+func (s *session) kill() {
+	if p := s.cmd.Process; p != nil && !s.waited.Load() {
+		_ = syscall.Kill(-p.Pid, syscall.SIGKILL)
+		_ = p.Kill()
+	}
+}
+
+// finish waits for the program to exit (killing it if it does not within d), then for the reader and its standard
+// error, and says how it exited.
+func (s *session) finish(d time.Duration) error {
+	var werr error
+	select {
+	case werr = <-s.exited:
+	case <-time.After(d):
+		s.kill()
+		werr = <-s.exited
+	}
+	select {
+	case <-s.read:
+	case <-time.After(d):
+		_ = s.out.Close() // a child holds its output open: stop reading
+		<-s.read
+	}
+	_ = s.out.Close()
+	select {
+	case <-s.errLog:
+	case <-time.After(d):
+	}
+	s.c.end()
+	return werr
+}
+
+// initialize asks for the manifest and checks it.
+func (x *ext) initialize(ctx context.Context, s *session) (Manifest, error) {
+	ctx, cancel := context.WithTimeout(ctx, x.t.initialize)
+	defer cancel()
+	res, err := s.c.call(ctx, mInitialize, InitializeParams{Protocol: Protocol, Deckd: version.Self().String(), Name: x.name,
+		Settings: x.settings, Tiles: x.places})
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("no answer to initialize in %s", x.t.initialize)
+	}
+	var m Manifest
+	if err == nil {
+		err = json.Unmarshal(res, &m)
+	}
+	if err == nil {
+		err = m.check()
+	}
+	return m, err
+}
+
+// stop asks the extension to shut down, closes its input, and kills it if it has not exited after that.
+func (x *ext) stop(s *session) {
+	ctx, cancel := context.WithTimeout(context.Background(), x.t.shutdown)
+	_, _ = s.c.call(ctx, mShutdown, nil)
+	cancel()
+	s.c.closeInput()
+	_ = s.finish(x.t.shutdown)
+}
+
+// once runs the program until it stops or ctx ends.
+func (x *ext) once(ctx context.Context) error {
+	s, err := x.launch()
+	if err != nil {
+		return err
+	}
+	m, err := x.initialize(ctx, s)
+	if err != nil {
+		close(s.c.ready)
+		s.kill()
+		_ = s.finish(x.t.shutdown)
+		return fmt.Errorf("initialize: %w", err)
+	}
+	x.accept(s.c, m)
+	close(s.c.ready)
+	s.c.notify(mInitialized, struct{}{})
+	go x.keepUp(s.c)
+	select {
+	case err := <-s.read:
+		s.read <- err // finish reads it again
+		if errors.Is(err, errTooManyBad) {
+			s.kill()
+			_ = s.finish(x.t.shutdown)
+			return err
+		}
+		werr := s.finish(x.t.shutdown)
+		if werr != nil {
+			return fmt.Errorf("it exited: %w", werr)
+		}
+		return errors.New("it exited")
+	case err := <-s.exited:
+		s.exited <- err // finish reads it again
+		werr := s.finish(x.t.shutdown)
+		if werr != nil {
+			return fmt.Errorf("it exited: %w", werr)
+		}
+		return errors.New("it exited")
+	case <-ctx.Done():
+		x.stop(s)
+		return nil
+	}
+}
+
+// accept takes a manifest: it registers the pages and actions deckd has not seen, and the extension's keys show from
+// now on.
+func (x *ext) accept(c *conn, m Manifest) {
+	for _, p := range m.Pages {
+		full := x.name + ":" + p
+		regMu.Lock()
+		known := pagesReg[full]
+		pagesReg[full] = true
+		regMu.Unlock()
+		if !known {
+			if err := register(func() { deck.RegisterPage(full, pageFunc(x.name, p)) }); err != nil {
+				x.log("extension %s: page %s: %v", x.name, p, err)
+			}
+		}
+	}
+	stale := map[string]bool{}
+	for _, a := range m.Actions {
+		full := x.name + ":" + a.Kind
+		regMu.Lock()
+		was, known := kindsReg[full]
+		if !known {
+			kindsReg[full] = a.Effect
+		}
+		regMu.Unlock()
+		switch {
+		case !known:
+			if err := register(func() { deck.RegisterAction(full, a.Effect, actionFunc(x.name, a.Kind)) }); err != nil {
+				x.log("extension %s: action %s: %v", x.name, a.Kind, err)
+			}
+		case was != a.Effect:
+			stale[a.Kind] = true
+			x.log("extension %s: action %s changed its effect since deckd started: it is refused until deckd starts again",
+				x.name, a.Kind)
+		}
+	}
+	x.mu.Lock()
+	x.man, x.c, x.status, x.why = m, c, running, ""
+	x.tiles, x.pages, x.order = map[string][]deck.Key{}, map[PageRef]PageSet{}, nil
+	x.open, x.sent, x.stale, x.bad = PageRef{}, nil, stale, 0
+	x.mu.Unlock()
+	x.kick()
+}
+
+// keepUp sends the state when what the extension subscribed to changes, at most every t.state, and closes a page
+// that is no longer drawn, until the connection ends.
+func (x *ext) keepUp(c *conn) {
+	tick := time.NewTicker(x.t.state)
+	defer tick.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-tick.C:
+		}
+		x.mu.Lock()
+		if x.c != c {
+			x.mu.Unlock()
+			return
+		}
+		var state *deck.State
+		if x.viewSet && len(x.man.Subscribe) > 0 && (x.sent == nil || !reflect.DeepEqual(*x.sent, x.view)) {
+			v := x.view
+			state, x.sent = &v, &v
+		}
+		var gone *PageRef
+		if x.open != (PageRef{}) && time.Since(x.drawn) > x.t.pageGone {
+			p := x.open
+			gone, x.open = &p, PageRef{}
+		}
+		x.mu.Unlock()
+		if state != nil {
+			c.notify(mState, state)
+		}
+		if gone != nil {
+			c.notify(mPageClose, gone)
+		}
+	}
+}
+
+// seeLocked keeps the state the extension subscribed to, from a frame.
+func (x *ext) seeLocked(s deck.State) {
+	if len(x.man.Subscribe) == 0 {
+		return
+	}
+	v := deck.State{Page: s.Page, ID: s.ID}
+	if slices.Contains(x.man.Subscribe, "chats") {
+		v.Chats = s.Chats
+	}
+	if slices.Contains(x.man.Subscribe, "pullRequests") {
+		v.PullRequests = s.PullRequests
+	}
+	x.view, x.viewSet = v, true
+}
+
+func tileFunc(name string) func(tile string, s deck.State, n int) []deck.Key {
+	return func(tile string, s deck.State, n int) []deck.Key {
+		if x := lookup(name); x != nil {
+			return x.tileKeys(tile, s, n)
+		}
+		return nil
+	}
+}
+
+// tileKeys is what one of the extension's tiles shows: its keys, or why there are none.
+func (x *ext) tileKeys(tile string, s deck.State, n int) []deck.Key {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.seeLocked(s)
+	switch x.status {
+	case running:
+	case notStarted, starting:
+		return []deck.Key{x.notice(tile, "STARTING", deck.Quiet)}
+	default:
+		return []deck.Key{x.notice(tile, "STOPPED", deck.Notice)}
+	}
+	if !slices.Contains(x.man.Tiles, tile) {
+		return []deck.Key{x.notice(tile, "NO TILE", deck.Notice)}
+	}
+	keys, ok := x.tiles[tile]
+	if !ok {
+		return []deck.Key{x.notice(tile, "LOADING", deck.Quiet)}
+	}
+	return keys[:min(n, len(keys))]
+}
+
+// notice is a key that says what is going on with the extension, in one of its tile's places.
+func (x *ext) notice(tile, word string, lane deck.Lane) deck.Key {
+	return deck.Key{Face: deck.Face{Kind: deck.Label, Words: strings.ToUpper(x.name), State: word, Lane: lane},
+		ID: x.name + ":" + tile + ":" + strings.ToLower(word)}
+}
+
+func pageFunc(name, page string) func(s deck.State) (string, string, []deck.Key) {
+	return func(s deck.State) (string, string, []deck.Key) {
+		if x := lookup(name); x != nil {
+			return x.pageKeys(page, s)
+		}
+		return strings.ToUpper(name), "STOPPED", nil
+	}
+}
+
+// pageKeys is what one of the extension's pages shows; the first time it shows for an id, the extension hears of it.
+func (x *ext) pageKeys(page string, s deck.State) (title, state string, keys []deck.Key) {
+	ref := PageRef{Page: page, ID: s.ID}
+	x.mu.Lock()
+	x.seeLocked(s)
+	x.drawn = time.Now()
+	title = strings.ToUpper(x.name)
+	if x.status != running {
+		word := "STOPPED"
+		if x.status == starting || x.status == notStarted {
+			word = "STARTING"
+		}
+		x.mu.Unlock()
+		return title, word, nil
+	}
+	if !slices.Contains(x.man.Pages, page) {
+		x.mu.Unlock()
+		return title, "NO PAGE", nil
+	}
+	var c *conn
+	if x.open != ref {
+		x.open, c = ref, x.c
+	}
+	ps, ok := x.pages[ref]
+	x.mu.Unlock()
+	if c != nil {
+		c.notify(mPageOpen, ref)
+	}
+	if !ok {
+		return title, "LOADING", nil
+	}
+	return ps.Title, ps.State, ps.Keys
+}
+
+func actionFunc(name, kind string) func(ctx context.Context, env deck.Env, a deck.Action) deck.Outcome {
+	return func(ctx context.Context, env deck.Env, a deck.Action) deck.Outcome {
+		if x := lookup(name); x != nil {
+			return x.run(ctx, kind, env.DryRun, a)
+		}
+		return deck.Outcome{Word: "STOPPED"}
+	}
+}
+
+// run asks the extension to run one of its actions, which deckd's checks have let through.
+func (x *ext) run(ctx context.Context, kind string, dry bool, a deck.Action) deck.Outcome {
+	x.mu.Lock()
+	c, stale, has := x.c, x.stale[kind], slices.Contains(kindsOf(x.man.Actions), kind)
+	x.mu.Unlock()
+	switch {
+	case c == nil:
+		return deck.Outcome{Word: "STOPPED"}
+	case stale:
+		return deck.Outcome{Word: "RESTART DECKD"}
+	case !has:
+		return deck.Outcome{Word: "UNKNOWN"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, x.t.action)
+	defer cancel()
+	res, err := c.call(ctx, mActionRun, ActionRun{Kind: kind, ID: a.ID, Text: a.Text, Label: a.Label, DryRun: dry})
+	if errors.Is(err, context.DeadlineExceeded) {
+		x.log("extension %s: no answer to action %s in %s", x.name, kind, x.t.action)
+		return deck.Outcome{Word: "NO ANSWER"}
+	}
+	if err != nil {
+		x.log("extension %s: action %s: %v", x.name, kind, err)
+		return deck.Outcome{Word: "FAILED"}
+	}
+	var o deck.Outcome
+	if err := json.Unmarshal(res, &o); err != nil {
+		x.log("extension %s: action %s answered %v", x.name, kind, err)
+		return deck.Outcome{Word: "FAILED"}
+	}
+	return tidy(o)
+}
+
+// tidy keeps an outcome to what a key can show: a word of at most 24 characters, and at most 4 lines of at most 40.
+func tidy(o deck.Outcome) deck.Outcome {
+	if utf8.RuneCountInString(o.Word) > 24 {
+		o.Word = map[bool]string{true: "DONE", false: "FAILED"}[o.OK]
+	}
+	var lines []string
+	for _, l := range o.Lines {
+		if len(lines) < 4 && utf8.RuneCountInString(l) <= 40 {
+			lines = append(lines, l)
+		}
+	}
+	o.Lines = lines
+	return o
+}
+
+// read reads what the extension prints until it closes its output, handing answers to their requests and taking
+// notifications once deckd has the manifest. A notification before its answer to initialize is dropped: waiting for
+// the manifest there would wait for the answer behind it.
+func (x *ext) read(r *bufio.Reader, c *conn) error {
+	answered := false
+	for {
+		line, long, err := readLine(r, maxLine)
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		if long {
+			if x.badLine("a line over 1 MiB") {
+				return errTooManyBad
+			}
+			continue
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var m message
+		if err := json.Unmarshal(line, &m); err != nil || m.JSONRPC != "2.0" {
+			if x.badLine("a line that is not JSON-RPC 2.0") {
+				return errTooManyBad
+			}
+			continue
+		}
+		var problem string
+		switch {
+		case m.Method == "" && len(m.ID) > 0:
+			if !c.answer(m.ID, m.Result, m.Error) {
+				problem = "an answer to nothing deckd asked"
+			}
+			answered = true
+		case m.Method != "" && len(m.ID) > 0:
+			c.refuse(m.ID, -32601, "deckd takes notifications only")
+		case m.Method != "" && !answered:
+			problem = "a notification before its answer to initialize"
+		case m.Method != "":
+			select {
+			case <-c.ready:
+			case <-c.done:
+				return nil
+			}
+			if err := x.handle(c, m.Method, m.Params); err != nil {
+				problem = err.Error()
+			}
+		default:
+			problem = "a message with no method and no id"
+		}
+		if problem != "" && x.badLine(problem) {
+			return errTooManyBad
+		}
+	}
+}
+
+// badLine counts a line deckd could not use, logs the first of each problem, and says when there have been too many.
+func (x *ext) badLine(why string) bool {
+	x.mu.Lock()
+	x.bad++
+	n := x.bad
+	x.mu.Unlock()
+	x.warnOnce(why, "extension %s sent %s", x.name, why)
+	return n >= maxBad
+}
+
+func (x *ext) warnOnce(key, format string, args ...any) {
+	x.mu.Lock()
+	seen := x.warned[key]
+	if !seen && len(x.warned) < maxWarned {
+		x.warned[key] = true
+	}
+	x.mu.Unlock()
+	if !seen {
+		x.log(format, args...)
+	}
+}
+
+// handle takes a notification.
+func (x *ext) handle(c *conn, method string, params json.RawMessage) error {
+	switch method {
+	case mTilesSet:
+		var p TilesSet
+		if err := json.Unmarshal(params, &p); err != nil {
+			return fmt.Errorf("tiles/set it could not read: %v", err)
+		}
+		x.mu.Lock()
+		if x.c != c || !slices.Contains(x.man.Tiles, p.Tile) {
+			x.mu.Unlock()
+			return fmt.Errorf("tiles/set for a tile it does not have: %q", p.Tile)
+		}
+		keys := x.vetLocked(p.Keys)
+		x.tiles[p.Tile] = keys
+		x.mu.Unlock()
+	case mPageSet:
+		var p PageSet
+		if err := json.Unmarshal(params, &p); err != nil {
+			return fmt.Errorf("page/set it could not read: %v", err)
+		}
+		x.mu.Lock()
+		if x.c != c || !slices.Contains(x.man.Pages, p.Page) {
+			x.mu.Unlock()
+			return fmt.Errorf("page/set for a page it does not have: %q", p.Page)
+		}
+		p.Keys = x.vetLocked(p.Keys)
+		ref := PageRef{Page: p.Page, ID: p.ID}
+		if _, ok := x.pages[ref]; !ok {
+			x.order = append(x.order, ref)
+		}
+		x.pages[ref] = p
+		for len(x.order) > maxPages {
+			old := x.order[0]
+			x.order = x.order[1:]
+			if old != x.open {
+				delete(x.pages, old)
+			} else {
+				x.order = append(x.order, old)
+			}
+		}
+		x.mu.Unlock()
+	default:
+		return fmt.Errorf("a notification deckd does not take: %q", method)
+	}
+	x.kick()
+	return nil
+}
+
+// vetLocked makes an extension's keys safe to show: at most maxKeys, and each action one of its own or deckd's open,
+// copy and page, named as deckd registered them. A key that would not draw whole is logged once and shown anyway;
+// each different key is checked once, since checking draws it.
+func (x *ext) vetLocked(keys []deck.Key) []deck.Key {
+	keys = keys[:min(len(keys), maxKeys)]
+	out := make([]deck.Key, len(keys))
+	for i, k := range keys {
+		k.Tap = x.vetAction(k.Tap, "tap", k.ID)
+		k.Hold = x.vetAction(k.Hold, "hold", k.ID)
+		if x.checked == nil || len(x.checked) >= maxChecked {
+			x.checked = map[vetted]bool{}
+		}
+		if v := (vetted{face: k.Face, tap: actionKey(k.Tap), hold: actionKey(k.Hold)}); !x.checked[v] {
+			x.checked[v] = true
+			for _, p := range deck.Problems(k) {
+				x.warnLocked(k.ID+"\x00"+p, "extension %s: key %q: %s", x.name, k.ID, p)
+			}
+		}
+		out[i] = k
+	}
+	return out
+}
+
+func (x *ext) vetAction(a *deck.Action, what, id string) *deck.Action {
+	if a == nil {
+		return nil
+	}
+	b := *a
+	switch b.Kind {
+	case "open", "copy":
+	case "page":
+		if slices.Contains(x.man.Pages, b.Page) {
+			b.Page = x.name + ":" + b.Page
+		}
+	default:
+		if !slices.Contains(kindsOf(x.man.Actions), b.Kind) {
+			x.warnLocked(id+"\x00"+what, "extension %s: key %q: its %s names action %q, which is not one of its own: dropped",
+				x.name, id, what, b.Kind)
+			return nil
+		}
+		b.Kind = x.name + ":" + b.Kind
+	}
+	return &b
+}
+
+// warnLocked is warnOnce for a caller that holds x.mu.
+func (x *ext) warnLocked(key, format string, args ...any) {
+	if x.warned[key] {
+		return
+	}
+	if len(x.warned) < maxWarned {
+		x.warned[key] = true
+	}
+	go x.log(format, args...) // the log may take a lock of its own: never under x.mu
+}
+
+// logStderr writes what the extension prints on its standard error to deckd's log, a line at most 1 KiB, at most 20
+// lines a minute, and reads the rest so it never blocks on a full pipe.
+func (x *ext) logStderr(r io.Reader) {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 4096), 64<<10)
+	var since time.Time
+	n, dropped := 0, 0
+	for sc.Scan() {
+		now := time.Now()
+		if now.Sub(since) > time.Minute {
+			if dropped > 0 {
+				x.log("extension %s: %d more lines on its standard error", x.name, dropped)
+			}
+			since, n, dropped = now, 0, 0
+		}
+		if n >= logLines {
+			dropped++
+			continue
+		}
+		n++
+		x.log("extension %s: %s", x.name, printable(sc.Text()))
+	}
+	if dropped > 0 {
+		x.log("extension %s: %d more lines on its standard error", x.name, dropped)
+	}
+	_, _ = io.Copy(io.Discard, r)
+}
+
+// printable keeps a line to logBytes of printable text.
+func printable(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return '?'
+	}, s)
+	if len(s) > logBytes {
+		s = s[:logBytes] + "..."
+	}
+	return s
+}
+
+// Report is what deckd doctor says of one extension.
+type Report struct {
+	Name     string
+	Manifest Manifest
+	Err      error
+	Missing  []string // tiles the grid names that it does not have
+}
+
+// Check starts each extension in cfg, reads its manifest and stops it: what deckd doctor shows.
+func Check(ctx context.Context, cfg *config.Config) []Report {
+	h := newHost(cfg, nil, nil, defaults)
+	out := make([]Report, 0, len(h.exts))
+	for _, x := range h.exts {
+		r := Report{Name: x.name}
+		r.Manifest, r.Err = x.probe(ctx)
+		if r.Err == nil {
+			for _, p := range x.places {
+				if !slices.Contains(r.Manifest.Tiles, p.Tile) {
+					r.Missing = append(r.Missing, p.Tile)
+				}
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// probe starts the program, asks for its manifest and stops it.
+func (x *ext) probe(ctx context.Context) (Manifest, error) {
+	s, err := x.launch()
+	if err != nil {
+		return Manifest{}, err
+	}
+	m, err := x.initialize(ctx, s)
+	close(s.c.ready)
+	x.stop(s)
+	return m, err
+}

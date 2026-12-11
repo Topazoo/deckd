@@ -1,12 +1,20 @@
 # Extending deckd
 
-A new key, page, data source or action is Go code that registers itself with package `deck`, the public package for
-extensions. The deck's rules (a tap never changes anything, a change only from a completed hold, a receipt before it
-runs, a crash contained to its own key) live in deckd itself, so an extension gets them without writing them and
-cannot switch them off.
+An extension adds keys on home, pages and actions. There are two ways to write one, and they add the same things:
 
-There are also two ways to add things without Go: a **script key** (any program that prints JSON) and a **browser**
-(two AppleScript scripts). Both are below.
+- **In any language:** a program deckd runs for as long as it runs, which talks to deckd in JSON on its standard input
+  and output. [docs/protocol.md](docs/protocol.md) is the whole protocol, and
+  [`examples/python/counter.py`](examples/python/counter.py) a whole extension in Python with no library.
+- **In Go:** code that registers itself with package `deck`, the public package for extensions, built into a deckd of
+  your own. The rest of this page is about this way, and most of it (what a key shows, lanes, actions and effects)
+  holds for the other too: the protocol's JSON has the same names as package `deck`.
+
+The deck's rules (a tap never changes anything, a change only from a completed hold, a receipt before it runs, a crash
+contained to its own keys) live in deckd itself, so an extension gets them without writing them and cannot switch them
+off, in either language.
+
+There are also two smaller ways in: a **script key** (any program that prints one key as JSON, run every so often) and
+a **browser** (two AppleScript scripts). Both are below.
 
 Package `deck` is at v0: its names may still change while deckd's own keys move onto it.
 
@@ -19,6 +27,23 @@ Words used here:
 - An **action** is what a press does. A **tap** is a short press; a **hold** is a press kept down for a set time,
   one second unless the key says otherwise. Only a hold may change something.
 - A **receipt** is a line deckd writes to `~/.deckd/receipts.jsonl` before an action runs, and another after.
+
+## An extension in any language
+
+Name the program in your settings, and its tiles in the grid after its name:
+
+```json
+{
+  "extensions": {
+    "counter": {"command": ["/usr/bin/python3", "~/deck/counter.py"]}
+  }
+}
+```
+
+With `"counter:count"` in the grid, the key shows. deckd sends the program `initialize`, and it answers with what it
+adds (its tiles, pages and actions, each action with its effect); it sends its keys when they change, and deckd asks it
+to run its actions after deckd's own checks. [docs/protocol.md](docs/protocol.md) has every message with an example,
+and what deckd does when an extension stops or sends what it cannot use.
 
 ## Your own deckd
 

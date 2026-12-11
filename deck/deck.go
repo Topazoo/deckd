@@ -8,6 +8,9 @@
 // deck's rules hold for every extension, whatever it asks: a tap never changes anything, a change happens only after a
 // completed hold, and a receipt is written before it runs.
 //
+// The same types, as JSON, are what an extension in another language sends and receives (docs/protocol.md), so
+// their field names are the protocol's.
+//
 // This package is at v0: names may still change while deckd's own keys move onto it.
 package deck
 
@@ -53,49 +56,50 @@ const (
 
 // Face is what a key shows.
 type Face struct {
-	Kind  Kind
-	Icon  string // an icon's name (deckd doctor lists them); "" for none
-	Words string // the key's words: two lines at most; the deck picks the size and never cuts a word
-	State string // the bottom line
-	Lane  Lane   // the key's colour, which always means a state; "" is Quiet
-	Mark  Mark
-	Dim   bool // seen, or not for now: drawn at about half brightness
-	Spin  bool // the icon turns once a second: something is running
+	Kind  Kind   `json:"kind,omitempty"`
+	Icon  string `json:"icon,omitempty"`  // an icon's name (Icons lists them); "" for none
+	Words string `json:"words,omitempty"` // the key's words: two lines at most; the deck picks the size and never cuts a word
+	State string `json:"state,omitempty"` // the bottom line
+	Lane  Lane   `json:"lane,omitempty"`  // the key's colour, which always means a state; "" is Quiet
+	Mark  Mark   `json:"mark,omitempty"`
+	Dim   bool   `json:"dim,omitempty"`  // seen, or not for now: drawn at about half brightness
+	Spin  bool   `json:"spin,omitempty"` // the icon turns once a second: something is running
 }
 
 // Key is one key: what it shows, what a tap and a hold do, and what it is.
 type Key struct {
-	Face Face
+	Face Face `json:"face"`
 	// Tap is what a short press does: Open, Copy or GoTo. A tap never changes anything outside the deck; an action of
 	// effect Do on a tap is refused.
-	Tap *Action
+	Tap *Action `json:"tap,omitempty"`
 	// Hold is what a press held for HoldFor does: it may change something (an action of effect Do).
-	Hold *Action
-	// HoldFor is how long a hold takes; 0 is one second.
-	HoldFor time.Duration
+	Hold *Action `json:"hold,omitempty"`
+	// HoldFor is how long a hold takes: 0 is one second, and 5 seconds is the most. In JSON it is holdMs, in
+	// milliseconds.
+	HoldFor time.Duration `json:"-"`
 	// NoHold, on a key with no Hold where a hold is what you would try, is why a hold does nothing now: a press held
 	// past a tap shows it and does nothing, where it would otherwise fire the tap. A short tap still fires.
-	NoHold *Refusal
+	NoHold *Refusal `json:"noHold,omitempty"`
 	// ID names what the key is about, unique on its page. When the key in a place gets another ID, the deck counts it as
 	// new, and it ignores presses for a moment, so a press meant for the old key never acts on the new one.
-	ID string
+	ID string `json:"id,omitempty"`
 }
 
 // Action is what a press does. Make one with Open, Copy, GoTo or Run.
 type Action struct {
-	Kind  string // what it does: the deck's own (open, copy, a page) or a kind your package registered
-	Link  string // Open: an https address
-	Text  string // Copy: the text. Your own kinds may use it.
-	Page  string // GoTo: the page's name
-	ID    string // GoTo: which one, for a page that shows one of many things. Your own kinds may use it.
-	Label string // a few words for the deck's log of what it did
+	Kind  string `json:"kind"`            // what it does: the deck's own (open, copy, page) or a kind you registered
+	Link  string `json:"link,omitempty"`  // open: an https address
+	Text  string `json:"text,omitempty"`  // copy: the text. Your own kinds may use it.
+	Page  string `json:"page,omitempty"`  // page: the page's name
+	ID    string `json:"id,omitempty"`    // page: which one, for a page that shows one of many things. Your own kinds may use it.
+	Label string `json:"label,omitempty"` // a few words for the deck's log of what it did
 }
 
-// The deck's own kinds of action.
+// The deck's own kinds of action, which RegisterAction refuses.
 const (
-	kindOpen = "url"
+	kindOpen = "open"
 	kindCopy = "copy"
-	kindPage = "view"
+	kindPage = "page"
 )
 
 // Open opens an https address in the browser your settings name.
@@ -114,19 +118,19 @@ func Run(kind, id, text, label string) *Action {
 
 // Refusal is why a hold cannot go now: a word in red, and why under it.
 type Refusal struct {
-	Word string // CAN'T MERGE
-	Why  string // NEEDS A REVIEW
+	Word string `json:"word"`          // CAN'T MERGE
+	Why  string `json:"why,omitempty"` // NEEDS A REVIEW
 }
 
 // Outcome is what an action did: whether it worked, a word for the key (DONE, SENT, FAILED: empty is fine when it
 // worked), and lines to show on the key for a moment.
 type Outcome struct {
-	OK    bool
-	Word  string
-	Lines []string
+	OK    bool     `json:"ok"`
+	Word  string   `json:"word,omitempty"`
+	Lines []string `json:"lines,omitempty"`
 }
 
-// Effect is how far an action reaches.
+// Effect is how far an action reaches. In JSON it is "go" or "do".
 type Effect int
 
 // The effects.
@@ -149,34 +153,34 @@ type Env struct {
 
 // State is what a key may read: the time, the page on show, the chats, the pull requests and what sources published.
 // Its lists and map are new for each call. The values in Data are what the sources published, shared with every key:
-// read them, and leave them as they are.
+// read them, and leave them as they are. An extension in another language gets it without Now and Data.
 type State struct {
-	Now          time.Time
-	Page         string // the page on show: "home", or a page's name
-	ID           string // which one, for a page that shows one of many things
-	Chats        []Chat
-	PullRequests []PullRequest
-	Data         map[string]any // what each source published last, by the source's name
+	Now          time.Time      `json:"-"`
+	Page         string         `json:"page"`                   // the page on show: "home", or a page's name
+	ID           string         `json:"id,omitempty"`           // which one, for a page that shows one of many things
+	Chats        []Chat         `json:"chats,omitempty"`        // in JSON, left out when empty or not subscribed to
+	PullRequests []PullRequest  `json:"pullRequests,omitempty"` // likewise
+	Data         map[string]any `json:"-"`                      // what each source published last, by the source's name
 }
 
 // Chat is a Claude Code chat the deck sees.
 type Chat struct {
-	Name   string    // as the deck names it on its key
-	State  string    // what it waits for or does: ANSWER?, YOUR TURN, WORKING...
-	Lane   Lane      // what its key's colour says
-	Since  time.Time // since when
-	Folder string    // where it runs
-	Repo   string    // its repository's name, when it runs in one
+	Name   string    `json:"name"`           // as the deck names it on its key
+	State  string    `json:"state"`          // what it waits for or does: ANSWER?, YOUR TURN, WORKING...
+	Lane   Lane      `json:"lane"`           // what its key's colour says
+	Since  time.Time `json:"since"`          // since when
+	Folder string    `json:"folder"`         // where it runs
+	Repo   string    `json:"repo,omitempty"` // its repository's name, when it runs in one
 }
 
 // PullRequest is one of the pull requests the deck reads.
 type PullRequest struct {
-	Repo   string // owner/name
-	Number int
-	Title  string
-	Link   string
-	Open   bool   // not merged or closed
-	Checks string // pass, fail, pending or none
-	Review string // APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED or ""
-	Ready  bool   // nothing stands in the way of merging it
+	Repo   string `json:"repo"` // owner/name
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	Link   string `json:"link"`
+	Open   bool   `json:"open"`             // not merged or closed
+	Checks string `json:"checks"`           // pass, fail, pending or none
+	Review string `json:"review,omitempty"` // APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED or ""
+	Ready  bool   `json:"ready"`            // nothing stands in the way of merging it
 }

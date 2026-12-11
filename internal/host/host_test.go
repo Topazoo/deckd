@@ -1,0 +1,519 @@
+package host
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/topazoo/deckd/deck"
+	"github.com/topazoo/deckd/internal/actions"
+	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/engine/live"
+	"github.com/topazoo/deckd/internal/layout"
+)
+
+// The test binary started with these arguments is a fake extension: a program on the other end of the protocol, as
+// one in Python or TypeScript would be.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 2 && os.Args[1] == "deckd-test-extension" {
+		os.Exit(fake(os.Args[2]))
+	}
+	os.Exit(m.Run())
+}
+
+// fake speaks the protocol on its standard input and output; mode picks how it behaves.
+func fake(mode string) int {
+	in := bufio.NewReader(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	send := func(m map[string]any) {
+		m["jsonrpc"] = "2.0"
+		_ = enc.Encode(m)
+	}
+	notify := func(method string, params any) { send(map[string]any{"method": method, "params": params}) }
+	answer := func(id json.RawMessage, result any) { send(map[string]any{"id": id, "result": result}) }
+	manifest := map[string]any{"protocol": 1, "version": "1.0", "tiles": []string{"now"}, "pages": []string{"detail"},
+		"actions":   []map[string]string{{"kind": "ping", "effect": "go"}, {"kind": "clear", "effect": "do"}, {"kind": "slow", "effect": "go"}},
+		"subscribe": []string{"chats"}}
+	if mode == "badproto" {
+		manifest["protocol"] = 2
+	}
+	tile := func(words, state string, hold any) {
+		k := map[string]any{"face": map[string]any{"icon": "cloud", "words": words, "state": state},
+			"tap": map[string]any{"kind": "page", "page": "detail", "id": "north"}, "id": "now"}
+		if hold != nil {
+			k["hold"] = hold
+		}
+		notify("tiles/set", map[string]any{"tile": "now", "keys": []any{k}})
+	}
+	chats, closed := -1, ""
+	for {
+		line, err := in.ReadBytes('\n')
+		if err != nil {
+			return 0 // its input closed: deckd is done with it
+		}
+		var m struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+			Error  *rpcError       `json:"error"`
+		}
+		_ = json.Unmarshal(line, &m)
+		if m.Method == "" && m.Error != nil {
+			tile("SKY", fmt.Sprintf("REFUSED %d", m.Error.Code), nil)
+			continue
+		}
+		switch m.Method {
+		case "initialize":
+			if mode == "silent" {
+				continue
+			}
+			var p InitializeParams
+			_ = json.Unmarshal(m.Params, &p)
+			if mode == "eager" {
+				tile("EARLY", "TOO SOON", nil) // before its answer: deckd cannot know its tiles yet
+			}
+			answer(m.ID, manifest)
+			if mode == "crash" {
+				return 3
+			}
+			var s struct{ City string }
+			_ = json.Unmarshal(p.Settings, &s)
+			tile("SKY", fmt.Sprintf("%s %s %d", p.Name, s.City, len(p.Tiles)), nil)
+			switch mode {
+			case "garbage":
+				for range 150 {
+					fmt.Println("not json")
+				}
+			case "huge":
+				_, _ = os.Stdout.Write(append(bytes.Repeat([]byte("x"), 2<<20), '\n'))
+				tile("AFTER", "A LONG LINE", nil)
+			case "stderr":
+				for i := range 50 {
+					fmt.Fprintf(os.Stderr, "line %d \x1b[31mred\x1b[0m\n", i)
+				}
+			case "undeclared":
+				tile("SKY", "MERGE", map[string]any{"kind": "gate"})
+			case "asks":
+				send(map[string]any{"id": 99, "method": "deck/press", "params": map[string]any{}})
+			}
+		case "state":
+			if mode != "basic" {
+				continue // only the test of state hears it: elsewhere it would change the tile under the test
+			}
+			var s struct{ Chats []json.RawMessage }
+			_ = json.Unmarshal(m.Params, &s)
+			chats = len(s.Chats)
+			tile("SKY", strings.TrimSpace(fmt.Sprintf("CHATS %d %s", chats, closed)), nil)
+		case "page/open":
+			var p PageRef
+			_ = json.Unmarshal(m.Params, &p)
+			notify("page/set", map[string]any{"page": p.Page, "id": p.ID, "title": "DETAIL", "state": "FOR " + strings.ToUpper(p.ID),
+				"keys": []any{
+					map[string]any{"face": map[string]any{"words": "PING"}, "tap": map[string]any{"kind": "ping"}, "id": "ping"},
+					map[string]any{"face": map[string]any{"words": "CLEAR", "state": "HOLD 1 SECOND"},
+						"hold": map[string]any{"kind": "clear", "id": "7"}, "id": "clear"},
+					map[string]any{"face": map[string]any{"words": "SLOW"}, "tap": map[string]any{"kind": "slow"}, "id": "slow"},
+					map[string]any{"face": map[string]any{"words": "HOME"}, "tap": map[string]any{"kind": "page", "page": "home"}, "id": "home"},
+				}})
+		case "page/close":
+			var p PageRef
+			_ = json.Unmarshal(m.Params, &p)
+			closed = "CLOSED"
+			tile("SKY", strings.TrimSpace(fmt.Sprintf("CHATS %d %s", chats, closed)), nil)
+		case "action/run":
+			var a ActionRun
+			_ = json.Unmarshal(m.Params, &a)
+			switch {
+			case a.Kind == "ping":
+				answer(m.ID, map[string]any{"ok": true, "word": "PONG"})
+			case a.Kind == "clear" && a.DryRun:
+				answer(m.ID, map[string]any{"ok": true, "word": "DRY RUN"})
+			case a.Kind == "clear":
+				answer(m.ID, map[string]any{"ok": true, "word": "CLEARED", "lines": []string{"CLEARED", a.ID}})
+			}
+		case "shutdown":
+			if mode == "stubborn" {
+				time.Sleep(time.Hour) // no answer, and it never reads its input again
+			}
+			answer(m.ID, nil)
+		}
+	}
+}
+
+// fast is the timing for tests.
+var fast = timing{backoff: 20 * time.Millisecond, maxBackoff: 80 * time.Millisecond, initialize: 2 * time.Second,
+	action: 300 * time.Millisecond, shutdown: 300 * time.Millisecond, state: 20 * time.Millisecond, pageGone: 100 * time.Millisecond}
+
+type logs struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *logs) logf(f string, a ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, fmt.Sprintf(f, a...))
+}
+
+func (l *logs) count(s string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, line := range l.lines {
+		if strings.Contains(line, s) {
+			n++
+		}
+	}
+	return n
+}
+
+// settings with one fake extension, named name, in the grid's first place.
+func settings(t *testing.T, name, mode string) *config.Config {
+	t.Helper()
+	cfg, err := config.Parse([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Extensions = map[string]config.Extension{name: {Command: []string{os.Args[0], "deckd-test-extension", mode},
+		Settings: json.RawMessage(`{"city": "north"}`)}}
+	blank := []string{"blank", "blank", "blank", "blank", "blank"}
+	cfg.Grid = [][]string{{name + ":now", "blank", "blank", "blank", "more"}, blank, blank}
+	return cfg
+}
+
+// run starts a host and stops it when the test ends.
+func run(t *testing.T, cfg *config.Config, l *logs) (*Host, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	h := start(ctx, cfg, l.logf, nil, fast)
+	t.Cleanup(func() {
+		cancel()
+		h.Wait()
+		if t.Failed() {
+			l.mu.Lock()
+			t.Logf("the host's log: %q", l.lines)
+			l.mu.Unlock()
+		}
+	})
+	return h, cancel
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("waited 10 s for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func draw(cfg *config.Config, view layout.View, snap live.Snapshot) [layout.N]layout.Key {
+	return layout.Layout(layout.Input{Now: time.Now(), Cfg: cfg, Mem: layout.NewMemory(), View: view, Snap: snap})
+}
+
+// An extension's tile shows its keys where the grid names it, hears what it subscribed to, opens its page, and runs
+// its actions after deckd's checks: a tap never runs one of effect do, and a dry run reaches it as one.
+func TestAnExtensionShowsItsKeysAndRunsItsActions(t *testing.T) {
+	l := &logs{}
+	cfg := settings(t, "fake-basic", "basic")
+	h, cancel := run(t, cfg, l)
+	var home [layout.N]layout.Key
+	waitFor(t, "its first keys", func() bool {
+		home = draw(cfg, layout.View{}, live.Snapshot{})
+		return home[0].Face.Name == "SKY"
+	})
+	if home[0].Face.State != "fake-basic north 1" {
+		t.Fatalf("initialize said %q; want its name, its settings and its one tile", home[0].Face.State)
+	}
+	if tap := home[0].Tap; tap == nil || tap.Kind != "view" || tap.View != "fake-basic:detail" || tap.ID != "north" {
+		t.Fatalf("its tap %+v: want its own page, named as deckd registered it", tap)
+	}
+	two := live.Snapshot{Sessions: []live.SessionSnap{{ID: "a", Name: "one"}, {ID: "b", Name: "two"}}}
+	waitFor(t, "the state it subscribed to", func() bool { return draw(cfg, layout.View{}, two)[0].Face.State == "CHATS 2" })
+
+	view := layout.View{Name: "fake-basic:detail", ID: "north", Entered: time.Now()}
+	var page [layout.N]layout.Key
+	waitFor(t, "its page", func() bool {
+		page = draw(cfg, view, two)
+		return page[2].Face.Name == "PING"
+	})
+	if page[1].Face.Name != "DETAIL" || page[2].Tap.Kind != "fake-basic:ping" || page[3].Hold == nil ||
+		page[3].Hold.Kind != "fake-basic:clear" || page[3].HoldMs != 1000 || page[5].Tap.Kind != "view" || page[5].Tap.View != "home" {
+		t.Fatalf("page %+v / %+v / %+v / %+v", page[1].Face, page[2].Tap, page[3], page[5].Tap)
+	}
+
+	env := &actions.Env{Receipts: actions.NewReceipts(filepath.Join(t.TempDir(), "receipts.jsonl"))}
+	ctx := context.Background()
+	if o := env.Perform(ctx, *page[2].Tap, false); !o.OK || o.Word != "PONG" {
+		t.Fatalf("ping: %+v", o)
+	}
+	if o := env.Perform(ctx, *page[3].Hold, false); o.OK || o.Word != "HOLD IT" {
+		t.Fatalf("an action of effect do on a tap: %+v", o)
+	}
+	env.DryRun = true
+	if o := env.Perform(ctx, *page[3].Hold, true); o.Word != "DRY RUN" {
+		t.Fatalf("a dry run: %+v", o)
+	}
+	env.DryRun = false
+	if o := env.Perform(ctx, *page[3].Hold, true); !o.OK || o.Word != "CLEARED" || len(o.Lines) != 2 || o.Lines[1] != "7" {
+		t.Fatalf("a hold: %+v", o)
+	}
+	if o := env.Perform(ctx, *page[4].Tap, false); o.Word != "NO ANSWER" {
+		t.Fatalf("an action it never answers: %+v", o)
+	}
+
+	waitFor(t, "page/close once its page is gone", func() bool {
+		return draw(cfg, layout.View{}, two)[0].Face.State == "CHATS 2 CLOSED"
+	})
+
+	cancel()
+	done := make(chan struct{})
+	go func() { h.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the host did not stop")
+	}
+	if got := draw(cfg, layout.View{}, two)[0].Face.State; got != "STOPPED" {
+		t.Fatalf("after deckd stops it: %q", got)
+	}
+}
+
+// An extension that exits shows STOPPED, starts again, and after five stops in five minutes stays stopped.
+func TestAnExtensionThatKeepsStoppingIsLeftStopped(t *testing.T) {
+	l := &logs{}
+	cfg := settings(t, "fake-crash", "crash")
+	h, _ := run(t, cfg, l)
+	done := make(chan struct{})
+	go func() { h.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("still starting it again")
+	}
+	if n := l.count("fake-crash stopped: it exited: exit status 3; starting it again"); n != crashes-1 {
+		t.Fatalf("%d restarts logged, want %d: %q", n, crashes-1, l.lines)
+	}
+	if l.count("stopped 5 times in 5m0s") != 1 {
+		t.Fatalf("no line for giving up: %q", l.lines)
+	}
+	if k := draw(cfg, layout.View{}, live.Snapshot{})[0]; k.Face.Name != "FAKE-CRASH" || k.Face.State != "STOPPED" {
+		t.Fatalf("its tile: %+v", k.Face)
+	}
+}
+
+// An extension that speaks another protocol, never answers initialize, or sends what deckd cannot use is stopped,
+// and the log says why.
+func TestAnExtensionDeckdCannotUseIsStopped(t *testing.T) {
+	for _, c := range []struct{ mode, why string }{
+		{"badproto", "it speaks protocol 2, deckd speaks 1"},
+		{"silent", "no answer to initialize in 2s"},
+		{"garbage", "it sent 100 lines deckd could not use"},
+	} {
+		t.Run(c.mode, func(t *testing.T) {
+			l := &logs{}
+			run(t, settings(t, "fake-"+c.mode, c.mode), l)
+			waitFor(t, c.why, func() bool { return l.count(c.why) > 0 })
+		})
+	}
+}
+
+// A line over 1 MiB is dropped, and the line after it is read.
+func TestALineTooLongIsDropped(t *testing.T) {
+	l := &logs{}
+	cfg := settings(t, "fake-huge", "huge")
+	run(t, cfg, l)
+	waitFor(t, "the line after the long one", func() bool { return draw(cfg, layout.View{}, live.Snapshot{})[0].Face.Name == "AFTER" })
+	if l.count("a line over 1 MiB") != 1 {
+		t.Fatalf("log: %q", l.lines)
+	}
+}
+
+// A key cannot name an action that is not the extension's own, such as deckd's merge.
+func TestAKeyCannotNameAnotherAction(t *testing.T) {
+	l := &logs{}
+	cfg := settings(t, "fake-undeclared", "undeclared")
+	run(t, cfg, l)
+	var k layout.Key
+	waitFor(t, "the key", func() bool {
+		k = draw(cfg, layout.View{}, live.Snapshot{})[0]
+		return k.Face.State == "MERGE"
+	})
+	if k.Hold != nil {
+		t.Fatalf("its hold reached the deck: %+v", k.Hold)
+	}
+	waitFor(t, "the log line", func() bool { return l.count(`names action "gate", which is not one of its own`) == 1 })
+}
+
+// What an extension prints on its standard error goes to deckd's log, 20 lines a minute, printable.
+func TestStandardErrorGoesToTheLog(t *testing.T) {
+	l := &logs{}
+	_, cancel := run(t, settings(t, "fake-stderr", "stderr"), l)
+	waitFor(t, "twenty lines", func() bool { return l.count("extension fake-stderr: line ") == logLines })
+	cancel()
+	waitFor(t, "the count of the rest", func() bool { return l.count("extension fake-stderr: 30 more lines") == 1 })
+	if l.count("\x1b") != 0 || l.count("?[31mred?[0m") != logLines {
+		t.Fatalf("control characters reached the log: %q", l.lines[:3])
+	}
+}
+
+// An extension that answers no shutdown and never exits is killed.
+func TestAnExtensionThatWillNotStopIsKilled(t *testing.T) {
+	l := &logs{}
+	cfg := settings(t, "fake-stubborn", "stubborn")
+	h, cancel := run(t, cfg, l)
+	waitFor(t, "it running", func() bool { return draw(cfg, layout.View{}, live.Snapshot{})[0].Face.Name == "SKY" })
+	cancel()
+	done := make(chan struct{})
+	go func() { h.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("it is still running")
+	}
+}
+
+// deckd doctor reads each extension's manifest, and says which tiles the grid names that it does not have.
+func TestDoctorReadsEachManifest(t *testing.T) {
+	cfg := settings(t, "fake-doctor", "basic")
+	cfg.Grid[1][0] = "fake-doctor:later"
+	cfg.Extensions["fake-missing"] = config.Extension{Command: []string{filepath.Join(t.TempDir(), "no-such-program")}}
+	reports := Check(context.Background(), cfg)
+	if len(reports) != 2 || reports[0].Name != "fake-doctor" || reports[1].Name != "fake-missing" {
+		t.Fatalf("reports %+v", reports)
+	}
+	if r := reports[0]; r.Err != nil || r.Manifest.Version != "1.0" || len(r.Missing) != 1 || r.Missing[0] != "later" {
+		t.Fatalf("fake-doctor: %+v", r)
+	}
+	if reports[1].Err == nil {
+		t.Fatal("a program that is not there: no error")
+	}
+	if bad := layout.CheckGrid(cfg.Grid); len(bad) != 0 {
+		t.Fatalf("the grid names its tiles, which deckd takes: %q", bad)
+	}
+}
+
+// A manifest names its parts in lower case, once each, and subscribes to what deckd has.
+func TestAManifestIsChecked(t *testing.T) {
+	good := Manifest{Protocol: 1, Tiles: []string{"now"}, Pages: []string{"detail"}, Subscribe: []string{"chats", "pullRequests"}}
+	if err := good.check(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []Manifest{
+		{Protocol: 2},
+		{Protocol: 1, Tiles: []string{"Now"}},
+		{Protocol: 1, Pages: []string{"a", "a"}},
+		{Protocol: 1, Actions: []ActionSpec{{Kind: "x:y"}}},
+		{Protocol: 1, Subscribe: []string{"calendar"}},
+	} {
+		if bad.check() == nil {
+			t.Errorf("took %+v", bad)
+		}
+	}
+}
+
+// deckd answers a request from an extension with an error: it takes notifications only.
+func TestARequestFromAnExtensionIsRefused(t *testing.T) {
+	cfg := settings(t, "fake-asks", "asks")
+	run(t, cfg, &logs{})
+	waitFor(t, "the refusal", func() bool { return draw(cfg, layout.View{}, live.Snapshot{})[0].Face.State == "REFUSED -32601" })
+}
+
+// What an extension sends is kept to what the deck can use: a tile shows as many keys as it has places, a page keeps
+// 120 keys, and 32 pages are kept, never dropping the one on show.
+func TestWhatAnExtensionSendsIsKeptInBounds(t *testing.T) {
+	x := &ext{name: "fake-bounds", log: func(string, ...any) {}, kick: func() {}, warned: map[string]bool{}}
+	c := newConn()
+	x.accept(c, Manifest{Protocol: 1, Tiles: []string{"now"}, Pages: []string{"list"}})
+	keys := make([]deck.Key, 200)
+	for i := range keys {
+		keys[i] = deck.Key{Face: deck.Face{Words: "K"}, ID: strconv.Itoa(i)}
+	}
+	b, _ := json.Marshal(TilesSet{Tile: "now", Keys: keys})
+	if err := x.handle(c, mTilesSet, b); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(x.tileKeys("now", deck.State{}, 3)); got != 3 {
+		t.Fatalf("a tile with 3 places shows %d keys", got)
+	}
+	x.open = PageRef{Page: "list", ID: "0"}
+	for i := range 40 {
+		b, _ := json.Marshal(PageSet{Page: "list", ID: strconv.Itoa(i), Title: "LIST", Keys: keys})
+		if err := x.handle(c, mPageSet, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(x.pages) != maxPages {
+		t.Fatalf("%d pages kept", len(x.pages))
+	}
+	if p, ok := x.pages[PageRef{Page: "list", ID: "0"}]; !ok || len(p.Keys) != maxKeys {
+		t.Fatalf("the page on show: kept %v, %d keys", ok, len(p.Keys))
+	}
+	if _, ok := x.pages[PageRef{Page: "list", ID: "1"}]; ok {
+		t.Fatal("the oldest page not on show was kept")
+	}
+	for _, bad := range []struct{ method, params string }{
+		{mTilesSet, `{"tile":"later","keys":[]}`},
+		{mPageSet, `{"page":"other","keys":[]}`},
+		{mTilesSet, `{"tile":"now","keys":[{"face":{"kind":"meter"}}]}`},
+		{"tiles/clear", `{}`},
+	} {
+		if x.handle(c, bad.method, json.RawMessage(bad.params)) == nil {
+			t.Errorf("took %s %s", bad.method, bad.params)
+		}
+	}
+}
+
+// An answer is kept to what a key shows: a word of at most 24 characters, and at most 4 lines of at most 40.
+func TestAnAnswerIsKeptToWhatAKeyShows(t *testing.T) {
+	long := strings.Repeat("A", 25)
+	o := tidy(deck.Outcome{OK: true, Word: long, Lines: []string{"ONE", strings.Repeat("B", 41), "TWO", "THREE", "FOUR", "FIVE"}})
+	if o.Word != "DONE" || !slices.Equal(o.Lines, []string{"ONE", "TWO", "THREE", "FOUR"}) {
+		t.Fatalf("%+v", o)
+	}
+	if got := tidy(deck.Outcome{Word: long}).Word; got != "FAILED" {
+		t.Fatalf("a long word that did not work: %q", got)
+	}
+	if w := strings.Repeat("É", 24); tidy(deck.Outcome{OK: true, Word: w}).Word != w {
+		t.Fatal("24 characters of two bytes each were cut as 48")
+	}
+}
+
+// An action whose effect changed since deckd registered it is refused until deckd starts again: a go that became a
+// do must not run from a tap.
+func TestAnActionWhoseEffectChangedIsRefused(t *testing.T) {
+	l := &logs{}
+	x := &ext{name: "fake-flip", log: l.logf, kick: func() {}, warned: map[string]bool{}}
+	c := newConn()
+	x.accept(c, Manifest{Protocol: 1, Actions: []ActionSpec{{Kind: "flip", Effect: deck.Go}}})
+	x.accept(c, Manifest{Protocol: 1, Actions: []ActionSpec{{Kind: "flip", Effect: deck.Do}}})
+	if o := x.run(context.Background(), "flip", false, deck.Action{}); o.Word != "RESTART DECKD" {
+		t.Fatalf("%+v", o)
+	}
+	if l.count("action flip changed its effect since deckd started") != 1 {
+		t.Fatalf("log %q", l.lines)
+	}
+}
+
+// Keys sent before the answer to initialize are dropped, and logged; the extension runs on.
+func TestKeysBeforeTheManifestAreDropped(t *testing.T) {
+	l := &logs{}
+	cfg := settings(t, "fake-eager", "eager")
+	run(t, cfg, l)
+	waitFor(t, "the keys sent after the answer", func() bool { return draw(cfg, layout.View{}, live.Snapshot{})[0].Face.Name == "SKY" })
+	if l.count("a notification before its answer to initialize") != 1 {
+		t.Fatalf("log %q", l.lines)
+	}
+}

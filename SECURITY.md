@@ -104,6 +104,14 @@ all of it as untrusted.
   it into that chat instead, and the chat runs it (above).
 - **Session ids.** An id that could name a path outside `~/.claude/projects` is refused.
 - **Script output** is JSON with a fixed set of fields, cut off at 64 KB while it is read, with a 10 second limit.
+- **Extensions** ([docs/protocol.md](docs/protocol.md)) are programs you name in your settings, so they run as you, as
+  script keys do. What one sends is checked all the same: a line over 1 MiB, or one deckd cannot read, is dropped,
+  and after 100 such lines deckd stops it. Its keys can name only its own actions and deckd's open (https links only),
+  copy and page; any other action, such as a merge, is taken off the key. Its actions run only after deckd's checks:
+  one that changes something only from a completed hold, with the receipt first, whatever the extension says. deckd
+  never sends it a command to run. It starts in its own process group, and when deckd has to stop it, it stops the
+  group, so what it started stops too. What it prints on standard error is logged, 20 lines a minute, with control
+  characters replaced.
 - **A crash in reading or drawing** costs that one piece and the deck carries on: a transcript line that breaks the
   reader is skipped, a key that fails to draw goes blank, and a layout that fails keeps the last frame. The log
   records where it happened, never the text that caused it.
@@ -156,6 +164,8 @@ All in `~/.deckd` (folder mode 0700, files 0600): `spots.json` (which key each s
 - **A `gh` or `aws` that is not what it claims to be.** The deck runs the ones it finds in `/opt/homebrew/bin`,
   `/usr/local/bin` or your `PATH`.
 - **What you run yourself.** A merge you hold is still your merge, and a page you open is still a web page.
+- **What an extension's own code does.** deckd decides when its actions run, not what they do once they run: an
+  extension, like a script key, can do whatever you can.
 
 ## How this is checked
 

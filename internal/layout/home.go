@@ -36,8 +36,9 @@ type TileFunc func(in Input, n int) []Key
 func (f TileFunc) Keys(in Input, n int) []Key { return f(in, n) }
 
 var (
-	tileMu sync.RWMutex
-	tiles  = map[string]Tile{}
+	tileMu   sync.RWMutex
+	tiles    = map[string]Tile{}
+	families = map[string]func(name string) Tile{} // by prefix: "weather" makes every "weather:<name>"
 )
 
 // RegisterTile adds a tile by name. Names are unique.
@@ -50,13 +51,31 @@ func RegisterTile(name string, t Tile) {
 	tiles[name] = t
 }
 
+// RegisterTileFamily adds every tile named prefix:name: tile makes the tile for the name after the colon. It is how
+// an extension's tiles are named in the grid ("weather:now"), as script and link keys are. Like a tile, a prefix is
+// registered once, from init; it has no colon, and script and link are deckd's own.
+func RegisterTileFamily(prefix string, tile func(name string) Tile) {
+	tileMu.Lock()
+	defer tileMu.Unlock()
+	if prefix == "" || strings.Contains(prefix, ":") || prefix == "script" || prefix == "link" {
+		panic("layout: " + strconv.Quote(prefix) + " cannot name a family of tiles")
+	}
+	if _, dup := families[prefix]; dup {
+		panic("layout: tile family " + prefix + " registered twice")
+	}
+	families[prefix] = tile
+}
+
 // Tiles lists the registered tile names.
 func Tiles() []string {
 	tileMu.RLock()
 	defer tileMu.RUnlock()
-	out := make([]string, 0, len(tiles))
+	out := make([]string, 0, len(tiles)+len(families))
 	for n := range tiles {
 		out = append(out, n)
+	}
+	for p := range families {
+		out = append(out, p+":<name>")
 	}
 	sort.Strings(out)
 	return append(out, "link:<name>", "script:<name>")
@@ -71,8 +90,15 @@ func tile(name string) (Tile, bool) {
 	}
 	tileMu.RLock()
 	defer tileMu.RUnlock()
-	t, ok := tiles[name]
-	return t, ok
+	if t, ok := tiles[name]; ok {
+		return t, true
+	}
+	if prefix, rest, ok := strings.Cut(name, ":"); ok && rest != "" {
+		if f := families[prefix]; f != nil {
+			return f(rest), true
+		}
+	}
+	return nil, false
 }
 
 // DefaultGrid is the MK.2 home: chats on top, then what to do in the order it has to happen (sign in, run what a chat

@@ -52,7 +52,7 @@ status and copy commands, and run nothing.
 
 | Setting | What it does | When empty |
 | --- | --- | --- |
-| `grid` | Home as rows of tile names (`deckd doctor` lists the tiles; `link:<name>` and `script:<name>` add your own) | the default grid |
+| `grid` | Home as rows of tile names (`deckd doctor` lists the tiles; `link:<name>`, `script:<name>` and an extension's `<name>:<tile>` add your own) | the default grid |
 | `tools` | Turns on the keys of tools not every developer uses: `atlantis`, `aws`, `slack`, `browser`, `docs`, `sites` | each is on only when its own settings are there |
 | `gates` | Turns on the holds that change something: `merge`, `apply`, `run`, `deploy` | holds show status and copy commands |
 | `githubLogin` | Whose pull requests the deck may merge | read from `gh api user` at start |
@@ -74,6 +74,7 @@ status and copy commands, and run nothing.
 | `docsTitle`, `sitesTitle` | The words on the DOCS and SITES keys and atop their pages | DOCS and SITES |
 | `links` | Named web pages a home key can open: `link:<name>` in the grid | none |
 | `scripts` | Keys made by your own programs: `script:<name>` in the grid ([EXTENDING.md](../EXTENDING.md#a-key-without-go-script-keys)) | none |
+| `extensions` | Programs in any language that add keys, pages and actions, by name: `command` (run without a shell; `~` is your home) and `settings` (a JSON object it gets as it starts). Its tiles are `<name>:<tile>` in the grid ([protocol.md](protocol.md)) | none |
 | `folders` | Where NEW CHAT starts a chat (`name`, `dir`), most used first | the folders your recent chats ran in |
 | `launchers` | What START can begin from a copied link: `name`, `match` (a pattern the whole link must match), `dir` and `prompt` (`{link}` becomes the link) | none |
 | `apps` | Apps an action may bring forward by name, such as a password manager's signing prompt | 1Password |
