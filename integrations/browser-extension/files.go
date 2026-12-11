@@ -1,13 +1,13 @@
-// Package browserextension holds the deckd calls browser extension's own files, so deckd install can write them, with
-// the pairing key beside them, where the browser loads the extension from (internal/bundle.Extension).
+// Package browserextension holds the deckd calls browser extension's own files, so deckd install can write them where
+// the browser loads the extension from (internal/bundle.Extension). Each browser pairs with deckd on the deck.
 package browserextension
 
 import "embed"
 
 // Names are the files the extension is made of.
-var Names = []string{"manifest.json", "worker.js", "calls.js"}
+var Names = []string{"manifest.json", "worker.js", "calls.js", "pair.html", "pair.js"}
 
 // Files holds them.
 //
-//go:embed manifest.json worker.js calls.js
+//go:embed manifest.json worker.js calls.js pair.html pair.js
 var Files embed.FS

@@ -17,6 +17,7 @@ package apps
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"strings"
 	"sync"
@@ -39,6 +40,21 @@ type State struct {
 	// ExtensionRefused: a copy of the extension tried to connect without the pairing key, most often one loaded before
 	// deckd install wrote the key (a CallSource that can say so: see CallSource)
 	ExtensionRefused bool `json:"extensionRefused"`
+	// Pairing: a browser waiting for a hold on the deck to pair, with the code it shows (a CallSource that can say so)
+	Pairing Pairing `json:"pairing"`
+}
+
+// ErrNoPairing is a hold on a pairing key with no browser waiting to pair; ErrOtherCode is one on a key whose code is
+// not the one the waiting browser shows (the key changed under the press).
+var (
+	ErrNoPairing = errors.New("no browser is waiting to pair")
+	ErrOtherCode = errors.New("the browser waiting to pair shows another code")
+)
+
+// Pairing is a browser waiting to pair with the deck: the six digits it shows ("123 456"), and what it runs in.
+type Pairing struct {
+	Code    string `json:"code"`
+	Browser string `json:"browser"`
 }
 
 // Runner runs a program and returns its combined output. Tests replace it.
@@ -124,7 +140,9 @@ func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poll
 // (package bridge) for Meet and Teams on the web.
 //
 // A source that pairs with what it hears from may also have Refused() bool: whether something tried to connect
-// without the pairing key just now, with nothing paired (package bridge has it).
+// without the pairing key just now, with nothing paired; and Waiting() (code, browser string, ok bool) with
+// Accept(code string) error: a browser waiting for a hold on the deck to pair, and that hold (package bridge has all
+// three).
 type CallSource interface {
 	Call() (Call, bool)      // the call it reports, if any
 	Press(ctl Control) error // press one of the call's controls

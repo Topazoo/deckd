@@ -55,11 +55,17 @@ func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused 
 	if r, ok := p.calls.(interface{ Refused() bool }); ok {
 		unpaired = r.Refused()
 	}
+	var pair Pairing
+	if w, ok := p.calls.(interface{ Waiting() (string, string, bool) }); ok {
+		if code, browser, waiting := w.Waiting(); waiting {
+			pair = Pairing{Code: code, Browser: browser}
+		}
+	}
 	p.mu.Lock()
 	changed = prev.App != c.App || prev.URL != c.URL || prev.Mic != c.Mic || prev.Cam != c.Cam || prev.Hand != c.Hand ||
 		prev.Share != c.Share || prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave || st.Extension != ext ||
-		st.ExtensionRefused != unpaired
-	p.st.Call, p.st.Extension, p.st.ExtensionRefused = c, ext, unpaired
+		st.ExtensionRefused != unpaired || st.Pairing != pair
+	p.st.Call, p.st.Extension, p.st.ExtensionRefused, p.st.Pairing = c, ext, unpaired, pair
 	logf := p.logf
 	p.mu.Unlock()
 	// Zoom's Meeting menu names are what the keys click, and Zoom renames them between versions: the log keeps them,
@@ -219,3 +225,13 @@ func zoomItem(menu []string, ctl Control) string {
 // plainName is a menu name the deck will click: letters, spaces and a little punctuation, and the ellipsis Mac menus end
 // an item that opens a window with ("Share Screen…").
 var plainName = regexp.MustCompile(`^[A-Za-z][A-Za-z ./'-]{0,60}…?$`)
+
+// AcceptPairing is the deck's hold on a pairing key: it pairs the browser waiting with code, through a CallSource
+// that pairs (package bridge), and reads the call again so the key goes.
+func (p *Poller) AcceptPairing(code string) error {
+	defer p.Refresh("call")
+	if a, ok := p.calls.(interface{ Accept(code string) error }); ok {
+		return a.Accept(code)
+	}
+	return ErrNoPairing
+}

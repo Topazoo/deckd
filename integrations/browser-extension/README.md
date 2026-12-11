@@ -13,10 +13,12 @@ press a key on the deck.
   extension's id (`mfmmeepamehpdbhebaonjpgcnfgmabmf`), which the `key` in `manifest.json` fixes; the browser sets the
   Origin of a connection itself, so no web page can pretend to be the extension.
 - It pairs with deckd before it says anything. Another program can take the port, or send the extension's Origin, so
-  the two share a key: deckd proves it holds the key first, and only then does the extension prove the same, report
-  the call and take presses. The key is `pairing.json`, which `deckd install` writes beside these files; web pages
-  cannot read it, and it never crosses the connection (`internal/bridge/pair.go` has the exchange).
-- It asks for no browser permissions: no tabs, no history, no other sites.
+  each browser and deckd share a key: deckd proves it holds the key first, and only then does the extension prove the
+  same, report the call and take presses. The key comes from pairing on the deck, once per browser: the extension's
+  pairing page shows six digits, a key on the deck shows the same six in amber, and a hold on that key pairs the
+  browser. The extension keeps the key in its own storage, which web pages cannot read, and it never crosses the
+  connection after pairing (`internal/bridge/pair.go` has the exchange).
+- It asks for one browser permission, storage, to keep that key: no tabs, no history, no other sites.
 - It finds each button by the site's own id first, then by its English label. Meet's ids and mute attributes are the
   ones ChrisRegado/streamdeck-googlemeet (MIT) uses; Teams's hang-up button id is the one vivek-nexus/transcriptonic
   and screenpipe use. Teams's mic, camera and hand buttons have not been checked against a live Teams call yet. When
@@ -24,23 +26,30 @@ press a key on the deck.
 
 ## Install (Dia, Chrome and other Chromium browsers)
 
-`deckd install -yes` writes this extension, with its pairing key, to `~/.deckd/browser-extension`. Load that copy, not
-this folder: this one has no key, and deckd refuses it.
+`deckd install -yes` writes this extension to `~/.deckd/browser-extension` (`deckd install -extension` writes only
+the extension, leaving the plugin alone). Load it in each browser you join calls from (Dia and Chrome are two
+browsers, and each pairs on its own):
 
 1. Open the browser's extensions page: `dia://extensions` in Dia, `chrome://extensions` in Chrome.
 2. Turn on **Developer mode**.
 3. Click **Load unpacked**. In the folder picker press Cmd+Shift+G, type `~/.deckd/browser-extension`, press Return,
    then choose the folder.
 4. Check that the id under "deckd calls" is `mfmmeepamehpdbhebaonjpgcnfgmabmf`. deckd refuses any other id.
+5. Its pairing page opens. Click **Pair with deckd**; the page shows six digits, and the bottom-right key of the deck's
+   home shows the same six in amber. Hold that key for one second. The toolbar button opens the page again later.
 
 The deck's call keys appear when you are in a Meet or Teams call in that browser and deckd is running. Join a call
-after loading the extension, or reload a call tab that was already open. After each `deckd install`, press the
-extension's reload button on the extensions page. A Meet tab's key that says OLD DECK EXTENSION means the browser runs a
-copy without the key (loaded before deckd paired, or from another folder); `deckd doctor` says what it saw.
+after pairing, or reload a call tab that was already open. After each `deckd install`, press the extension's reload
+button on the extensions page. A Meet tab's key that says OLD DECK EXTENSION means the browser runs a copy that could
+not pair; reload it and pair it again. `deckd doctor` lists the paired browsers and what it last saw, and
+`deckd unpair` forgets one. When a step fails, the extension's service worker console (the "service worker" link on the
+extensions page) says which.
 
 ## Checks
 
 `node --test integrations/browser-extension/test/*.test.mjs` runs the content script against fake Meet and Teams
-pages, and the service worker's pairing against a fake deckd, with the same proof values `internal/pairing` checks.
+pages, and the service worker's pairing against a fake deckd, with the same proof and pairing values
+`internal/pairing` checks. `internal/bridge`'s tests also run the real `worker.js` in Node against the real bridge,
+pairing on the deck included.
 The fake pages hold only what the script looks at; whether Meet and Teams still use these ids shows only in a real
 call.

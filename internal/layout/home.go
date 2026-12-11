@@ -226,6 +226,11 @@ func home(in Input) [N]Key {
 			}
 		})
 	}
+	// A browser waiting to pair takes the bottom right while it waits (2 minutes at most): the pairing was asked for in
+	// that browser just then, and its page says where to look.
+	if p, ok := pairKey(in); ok {
+		k[N-1] = p
+	}
 	return k
 }
 

@@ -10,16 +10,15 @@ import (
 	"github.com/topazoo/deckd/internal/pairing"
 )
 
-// deckd install writes the calls extension where the browser loads it from, with the pairing key beside it: the
-// extension's files as they are in the repo, a key the bridge reads, all readable by their owner only. Installing
-// again keeps the key, so the extension the browser has loaded stays paired; a key file that is bad is replaced.
-func TestExtensionIsWrittenWithItsKey(t *testing.T) {
+// deckd install writes the calls extension where the browser loads it from: the extension's files as they are in
+// the repo, readable by their owner only, and no key file (each browser pairs on the deck). A key file an older
+// install wrote stays, so a copy a browser loaded before keeps working until it reloads.
+func TestExtensionIsWrittenWithoutAKey(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "browser-extension")
-	made, err := Extension(dir)
-	if err != nil || !made {
-		t.Fatalf("first install: made %v, %v", made, err)
+	if err := Extension(dir); err != nil {
+		t.Fatal(err)
 	}
-	for _, name := range []string{"manifest.json", "worker.js", "calls.js"} {
+	for _, name := range []string{"manifest.json", "worker.js", "calls.js", "pair.html", "pair.js"} {
 		got, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)
@@ -31,31 +30,33 @@ func TestExtensionIsWrittenWithItsKey(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Errorf("%s differs from the repo's", name)
 		}
+		if fi, _ := os.Stat(filepath.Join(dir, name)); fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode %o", name, fi.Mode().Perm())
+		}
 	}
 	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
 		t.Errorf("folder mode %o", fi.Mode().Perm())
 	}
-	key, err := pairing.ReadKey(filepath.Join(dir, pairing.KeyFile))
+	if _, err := os.Stat(filepath.Join(dir, pairing.KeyFile)); !os.IsNotExist(err) {
+		t.Fatalf("a key file was made: %v", err)
+	}
+	old, err := pairing.NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	made, err = Extension(dir)
-	if err != nil || made {
-		t.Fatalf("second install: made %v, %v", made, err)
-	}
-	if again, _ := pairing.ReadKey(filepath.Join(dir, pairing.KeyFile)); string(again) != string(key) {
-		t.Fatal("installing again changed the key")
-	}
-	_ = os.Chmod(filepath.Join(dir, pairing.KeyFile), 0o644)
-	if made, err = Extension(dir); err != nil || !made {
-		t.Fatalf("a key readable by others was kept: made %v, %v", made, err)
-	}
-	if _, err := pairing.ReadKey(filepath.Join(dir, pairing.KeyFile)); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, pairing.KeyFile), old, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if err := Extension(dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, pairing.KeyFile)); err != nil || !bytes.Equal(b, old) {
+		t.Fatalf("an older install's key file was not left as it was: %v", err)
 	}
 }
 
-// Web pages may read an extension's web-accessible resources; the pairing key must not be one.
+// Web pages may read an extension's web-accessible resources; none of its files need to be, and an older install's
+// key file must never be one.
 func TestTheKeyIsNotWebAccessible(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "integrations", "browser-extension", "manifest.json"))
 	if err != nil {

@@ -87,7 +87,7 @@ commit the key showed), and the result is read back from GitHub before the key s
 | `internal/engine/gates` | merging a PR, posting an Atlantis apply and approving a deployment a run waits on, with their checks and read-back |
 | `internal/apps` | the desktop apps: browser tabs, Zoom, Meet and Teams calls, Slack's badge, AWS roles, the Mac's mic, and whether Granola records (CoreAudio's list of the apps taking audio input, the one file that calls C) |
 | `internal/bridge` | deckd's end of the calls browser extension for Meet and Teams on the web |
-| `internal/pairing` | the key deckd and the calls browser extension share, and the proofs each makes with it |
+| `internal/pairing` | the keys deckd and the calls browser extension share, one per browser, made by pairing with a hold on the deck and kept in `~/.deckd/pairings.json`, and the proofs each side makes with them |
 | `internal/auto` | auto-approve: a colleague's pull requests, approved while you have it on |
 | `internal/calendar` | meetings from your calendar's iCalendar feed |
 | `internal/scripts` | script keys: programs that print JSON |

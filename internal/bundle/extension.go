@@ -5,39 +5,31 @@ import (
 	"path/filepath"
 
 	browserextension "github.com/topazoo/deckd/integrations/browser-extension"
-	"github.com/topazoo/deckd/internal/pairing"
 )
 
 // ExtensionDir is the folder in deckd's state folder that deckd install writes the calls browser extension to.
 const ExtensionDir = "browser-extension"
 
-// Extension writes the deckd calls browser extension into dir, with a pairing key beside it (pairing.KeyFile) that
-// the extension and the deck's calls bridge both read. A good key already there is kept, so the extension a browser
-// has loaded stays paired; a missing or bad one is made new. It reports whether it made a key.
-func Extension(dir string) (bool, error) {
+// Extension writes the deckd calls browser extension into dir. Each browser that loads it pairs with deckd on the
+// deck; it makes no key file. A key file an older install wrote (pairing.KeyFile) is left where it is, so a copy
+// loaded before this one keeps working until its browser reloads it.
+func Extension(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return false, err
+		return err
 	}
 	if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- a folder: 0700 is its owner only, x lets them in
-		return false, err
+		return err
 	}
 	for _, name := range browserextension.Names {
 		b, err := browserextension.Files.ReadFile(name)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if err := writeWhole(dir, name, b); err != nil {
-			return false, err
+			return err
 		}
 	}
-	if _, err := pairing.ReadKey(filepath.Join(dir, pairing.KeyFile)); err == nil {
-		return false, nil
-	}
-	k, err := pairing.NewKey()
-	if err != nil {
-		return false, err
-	}
-	return true, writeWhole(dir, pairing.KeyFile, k)
+	return nil
 }
 
 // writeWhole writes name in dir through a new file renamed into place, readable by its owner only: a reader never

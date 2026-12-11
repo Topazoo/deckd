@@ -6,7 +6,8 @@
 // Only that extension may connect. The server listens on the loopback address only and takes a connection only when
 // its Origin is the extension's: a browser sets the Origin of a connection itself, so no web page can claim to be
 // the extension. A program that is not a browser can send any Origin, so each connection must also prove it holds
-// the pairing key, after deckd has proved it first (pair.go). Every message is checked against fixed values and
+// its browser's key, after deckd has proved it first, and a browser gets a key only by pairing with a hold on the
+// deck (pair.go). Every message is checked against fixed values and
 // dropped if it is anything else. Each browser
 // with the extension holds its own connection; the call the deck shows is the one a browser reports as joined.
 // This is one of the three packages allowed to reach the network (package app's boundary test).
@@ -71,13 +72,17 @@ type conn struct {
 
 // Bridge is deckd's end of the extension's connections.
 type Bridge struct {
-	origin   string
-	now      func() time.Time
-	kick     func()
-	pairWait time.Duration
+	origin    string
+	now       func() time.Time
+	kick      func()
+	pairWait  time.Duration
+	pairFor   time.Duration // how long a browser waits for the deck's hold (pairFor; tests shorten it)
+	pairQuiet time.Duration // after an unheld pairing, how long the next waits (pairQuiet)
 
-	// Key is the pairing key (pairing.ReadKey). Without one, Serve listens for nothing: no extension could pair.
-	Key []byte
+	// Key is the key file older copies of the extension read (pairing.ReadKey), and Pairings the keys made by pairing
+	// on the deck, one per browser. With neither, Serve listens for nothing: no extension could pair.
+	Key      []byte
+	Pairings *pairing.Store
 
 	// Log, when set, gets one line when the first browser connects and one when the last goes: deckd doctor reads
 	// them from the deck's log to say whether the extension ever reached the deck.
@@ -89,16 +94,20 @@ type Bridge struct {
 	pairing     int       // connections still pairing
 	refusedAt   time.Time // the last connection that did not pair
 	refusedSaid bool      // the log said so since the last pairing
+
+	waiting        *waiting  // the browser waiting for the deck's hold to pair, if any
+	pairQuietUntil time.Time // no new pairing before this: the last one went unheld
 }
 
 // New makes a bridge that accepts the extension with the given id; kick runs when the call the deck sees changes.
 func New(extensionID string, kick func()) *Bridge {
-	return &Bridge{origin: "chrome-extension://" + extensionID, now: time.Now, kick: kick, pairWait: pairWait, conns: map[*conn]bool{}}
+	return &Bridge{origin: "chrome-extension://" + extensionID, now: time.Now, kick: kick, pairWait: pairWait,
+		pairFor: pairFor, pairQuiet: pairQuiet, conns: map[*conn]bool{}}
 }
 
-// Serve listens on 127.0.0.1:port until ctx ends. Without a pairing key it does not listen.
+// Serve listens on 127.0.0.1:port until ctx ends. With no key file and no pairing store it does not listen.
 func (b *Bridge) Serve(ctx context.Context, port int) error {
-	if len(b.Key) != pairing.KeyLen {
+	if len(b.Key) != pairing.KeyLen && b.Pairings == nil {
 		if b.Log != nil {
 			b.Log("calls bridge: no pairing key (deckd install -yes writes it with the browser extension): Meet and " +
 				"Teams on the web stay off the deck")
@@ -155,14 +164,21 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer c.CloseNow()
 		c.SetReadLimit(maxMessage)
 	}
-	paired := err == nil && b.pair(r.Context(), c)
+	res := notPaired
+	if err == nil {
+		res = b.pair(r.Context(), c)
+	}
 	b.mu.Lock()
 	b.pairing--
 	b.mu.Unlock()
 	if err != nil {
 		return
 	}
-	if !paired {
+	switch res {
+	case settled:
+		_ = c.Close(websocket.StatusNormalClosure, "")
+		return
+	case notPaired:
 		b.refused()
 		_ = c.Close(websocket.StatusPolicyViolation, "not paired")
 		return
