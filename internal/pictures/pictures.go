@@ -1,9 +1,14 @@
-// Package gallery shows the pictures a gallery's settings list, each across a square of keys. An https picture is
-// fetched once, by running curl as deckd runs gh and aws (so deckd itself opens no outside connection), and kept in a
-// folder of its own; a file is read where it is. A GIF is decoded into its frames at the size it was made, and only
-// the frame on show is scaled, once for all the keys it covers. The picture on the page and its two neighbours stay
-// decoded, so stepping to the next one shows it at once; the others are let go.
-package gallery
+// Package pictures keeps the pictures keys show: a gallery's, each across a square of keys, and any key's own, in a
+// tile's icon place or across the whole key. A picture is named by its address: a file (~ is your home), an https
+// address, or one Name and Frames give for a picture sent as data or made of frames. An https picture is fetched
+// once, by running curl as deckd runs gh and aws (so deckd itself opens no outside connection), and kept in a folder
+// of its own. A GIF is decoded into its frames at the size it was made; only the frame on show is scaled, once for all
+// the keys it covers.
+//
+// The store keeps the pictures the deck drew lately, up to a budget of pixels, the least lately drawn going first,
+// and lets go of any not drawn for ten minutes. A gallery's pictures are a sequence: drawing one loads the one before
+// it and the one after, so stepping to the next shows it at once.
+package pictures
 
 import (
 	"bytes"
@@ -55,13 +60,18 @@ func Curl(ctx context.Context, name string, args ...string) ([]byte, error) {
 }
 
 const (
-	curlPath  = "/usr/bin/curl"
-	maxBytes  = 8 << 20          // the largest picture file it takes
-	maxSide   = 1024             // the widest or tallest picture
-	maxPixels = 20_000_000       // a picture's pixels over all its frames: about 80 MB decoded
-	fetchFor  = 45 * time.Second // curl's own limit is 30 s
-	keyPx     = 144              // a key's picture, in the renderer's pixels
-	gapPx     = 18               // the gap between two keys, in the same pixels: what the gap hides of a picture
+	curlPath    = "/usr/bin/curl"
+	maxBytes    = 8 << 20          // the largest picture file it takes
+	maxSide     = 1024             // the widest or tallest picture
+	maxPixels   = 20_000_000       // a picture's pixels over all its frames: about 80 MB decoded
+	fetchFor    = 45 * time.Second // curl's own limit is 30 s
+	keyPx       = 144              // a key's picture, in the renderer's pixels
+	gapPx       = 18               // the gap between two keys, in the same pixels: what the gap hides of a picture
+	pixelBudget = 60_000_000       // pixels kept decoded over every picture: about 240 MB
+	forget      = 10 * time.Minute // a picture not drawn for this long is let go
+	recent      = 2 * time.Second  // a picture drawn this lately stays, whatever the budget
+	retry       = 30 * time.Second // a picture that failed is tried again after this, when it is drawn
+	maxFrames   = 240              // frames a picture made of frames may have
 )
 
 type state int
@@ -75,6 +85,9 @@ const (
 type picture struct {
 	state  state
 	why    string
+	at     time.Time       // when it failed
+	used   time.Time       // when it was last drawn or asked for
+	pixels int             // its pixels over all its frames, decoded
 	frames []*image.RGBA   // each frame whole, at the picture's own size
 	ends   []time.Duration // when each frame ends, from the start of the loop
 	total  time.Duration   // the loop's length; 0 for a still picture
@@ -84,52 +97,65 @@ type picture struct {
 	}
 }
 
-// Gallery keeps the gallery's pictures.
-type Gallery struct {
-	mu    sync.Mutex
-	order []string       // the pictures' addresses, in the settings' order
-	index map[string]int // address -> place in order
-	cache string         // where fetched pictures are kept
-	run   Runner
-	ready func() // a picture finished loading: the deck draws again
-	log   func(string, ...any)
-	pics  map[string]*picture
+// Store keeps the pictures keys show.
+type Store struct {
+	mu     sync.Mutex
+	order  []string       // the gallery's pictures, in its order
+	index  map[string]int // address -> place in order
+	cache  string         // where fetched pictures are kept
+	run    Runner
+	ready  func() // a picture finished loading: the deck draws again
+	log    func(string, ...any)
+	pics   map[string]*picture
+	now    func() time.Time
+	budget int // pixels kept decoded over every picture
 }
 
-// New is a gallery of items, fetching https pictures into cache with run; ready is called each time a picture has
-// loaded or failed. log may be nil.
-func New(items []config.GalleryItem, cache string, run Runner, ready func(), log func(string, ...any)) *Gallery {
+// New is a store fetching https pictures into cache with run; ready is called each time a picture has loaded or
+// failed. log may be nil.
+func New(cache string, run Runner, ready func(), log func(string, ...any)) *Store {
 	if log == nil {
 		log = func(string, ...any) {}
 	}
-	g := &Gallery{index: map[string]int{}, cache: cache, run: run, ready: ready, log: log, pics: map[string]*picture{}}
-	for _, it := range items {
-		if _, dup := g.index[it.Image]; !dup {
-			g.index[it.Image] = len(g.order)
-			g.order = append(g.order, it.Image)
-		}
-	}
-	return g
+	return &Store{index: map[string]int{}, cache: cache, run: run, ready: ready, log: log, pics: map[string]*picture{},
+		now: time.Now, budget: pixelBudget}
 }
 
-// Part is a Picture key's part of its picture, for render.SetPictures: the keySize square at the key's place in its
-// span x span square of keys, from the frame its Phase (seconds into the loop) falls in. ready is false while the
-// picture loads; why says why it cannot be shown.
-func (g *Gallery) Part(k face.Key) (part image.Image, ok bool, why string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	p := g.want(k.Image)
+// Sequence sets the gallery's pictures, in its order: drawing one loads its neighbours, wrapping at the ends.
+func (s *Store) Sequence(addrs []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.order, s.index = nil, map[string]int{}
+	for _, a := range addrs {
+		if _, dup := s.index[a]; !dup {
+			s.index[a] = len(s.order)
+			s.order = append(s.order, a)
+		}
+	}
+}
+
+// Part is a key's picture, for render.SetPictures. A Picture key gets the keySize square at its place in its span x
+// span square of keys; a Tile key, which shows the picture where its icon would go, gets the frame whole. The frame is
+// the one its Phase (seconds into the loop) falls in. ok is false while the picture loads; why says why it cannot be
+// shown.
+func (s *Store) Part(k face.Key) (part image.Image, ok bool, why string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.want(k.Image)
 	switch p.state {
 	case loading:
 		return nil, false, ""
 	case failed:
 		return nil, false, p.why
 	}
+	i := p.frameAt(k.Phase)
+	if k.Kind != face.Picture {
+		return p.frames[i], true, ""
+	}
 	span := max(k.Span, 1)
 	if k.Col < 0 || k.Row < 0 || k.Col >= span || k.Row >= span {
 		return nil, false, "not in its square"
 	}
-	i := p.frameAt(k.Phase)
 	if p.shown.img == nil || p.shown.frame != i || p.shown.span != span {
 		p.shown.frame, p.shown.span, p.shown.img = i, span, squareOf(p.frames[i], span)
 	}
@@ -137,47 +163,119 @@ func (g *Gallery) Part(k face.Key) (part image.Image, ok bool, why string) {
 	return p.shown.img.SubImage(image.Rect(x, y, x+keyPx, y+keyPx)), true, ""
 }
 
-// want is the picture at addr, loading it if need be, with its neighbours in the settings' order loading too; every
-// other picture is let go. Called with mu held.
-func (g *Gallery) want(addr string) *picture {
-	keep := map[string]bool{addr: true}
-	if i, ok := g.index[addr]; ok && len(g.order) > 1 {
-		n := len(g.order)
-		keep[g.order[(i+n-1)%n]] = true
-		keep[g.order[(i+1)%n]] = true
+// The phases Clock gives a key whose picture does not move: what the deck draws differs with them, so a key is drawn
+// again when its picture arrives or fails.
+const (
+	PhaseLoading = -1.0 // the picture is on its way
+	PhaseFailed  = -2.0 // it cannot be shown
+)
+
+// Clock is where key k's picture is at t seconds into the deck's motion: the start of the frame on show, so the key
+// changes only when its frame does, and whether the picture moves at all. A still picture is at 0, one on its way at
+// PhaseLoading and one that cannot be shown at PhaseFailed; none of them moves.
+func (s *Store) Clock(k face.Key, t float64) (phase float64, moves bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.pics[k.Image]
+	switch {
+	case p == nil || p.state == loading:
+		return PhaseLoading, false
+	case p.state == failed:
+		return PhaseFailed, false
+	case len(p.frames) <= 1 || p.total <= 0:
+		return 0, false
 	}
-	for a := range g.pics {
-		if !keep[a] {
-			delete(g.pics, a)
+	loop := p.total.Seconds()
+	t = math.Max(t, 0)
+	i := p.frameAt(t)
+	start := math.Floor(t/loop) * loop
+	if i > 0 {
+		start += p.ends[i-1].Seconds()
+	}
+	return start, true
+}
+
+// want is the picture at addr, loading it if need be, with its neighbours in the gallery's order loading too, and
+// marked as drawn now; pictures not drawn for a while, and beyond the budget the least lately drawn, are let go.
+// Called with mu held.
+func (s *Store) want(addr string) *picture {
+	now := s.now()
+	wanted := []string{addr}
+	if i, ok := s.index[addr]; ok && len(s.order) > 1 {
+		n := len(s.order)
+		wanted = append(wanted, s.order[(i+n-1)%n], s.order[(i+1)%n])
+	}
+	for _, a := range wanted {
+		p := s.pics[a]
+		if p == nil || (p.state == failed && now.Sub(p.at) > retry) {
+			p = &picture{state: loading}
+			s.pics[a] = p
+			go s.load(a, p)
+		}
+		p.used = now
+	}
+	s.letGo(now)
+	return s.pics[addr]
+}
+
+// letGo lets go of the pictures not drawn for a while, then, while the pictures kept are over the budget, of the
+// least lately drawn. One drawn in the last moments stays. Called with mu held.
+func (s *Store) letGo(now time.Time) {
+	total := 0
+	for a, p := range s.pics {
+		if now.Sub(p.used) > forget {
+			delete(s.pics, a)
+			continue
+		}
+		total += p.pixels
+	}
+	if total <= s.budget {
+		return
+	}
+	addrs := make([]string, 0, len(s.pics))
+	for a := range s.pics {
+		addrs = append(addrs, a)
+	}
+	sort.Slice(addrs, func(i, j int) bool { return s.pics[addrs[i]].used.Before(s.pics[addrs[j]].used) })
+	for _, a := range addrs {
+		if total <= s.budget {
+			return
+		}
+		if p := s.pics[a]; now.Sub(p.used) > recent {
+			total -= p.pixels
+			delete(s.pics, a)
 		}
 	}
-	for a := range keep {
-		if _, ok := g.pics[a]; !ok {
-			p := &picture{state: loading}
-			g.pics[a] = p
-			go g.load(a, p)
-		}
-	}
-	return g.pics[addr]
 }
 
 // load reads the picture at addr into p, then says so.
-func (g *Gallery) load(addr string, p *picture) {
-	frames, ends, err := g.read(addr)
-	g.mu.Lock()
+func (s *Store) load(addr string, p *picture) {
+	frames, ends, err := s.read(addr)
+	s.mu.Lock()
 	if err != nil {
-		p.state, p.why = failed, why(err)
-		g.log("gallery: %s: %v", addr, err)
+		p.state, p.why, p.at = failed, why(err), s.now()
+		s.log("pictures: %s: %v", short(addr), err)
 	} else {
 		p.state, p.frames, p.ends = ready, frames, ends
+		for _, f := range frames {
+			p.pixels += f.Bounds().Dx() * f.Bounds().Dy()
+		}
 		if len(frames) > 1 {
 			p.total = ends[len(ends)-1]
 		}
 	}
-	g.mu.Unlock()
-	if g.ready != nil {
-		g.ready()
+	s.mu.Unlock()
+	if s.ready != nil {
+		s.ready()
 	}
+}
+
+// short is an address as a log line names it: the start of it.
+func short(addr string) string {
+	if len(addr) > 120 {
+		return addr[:120] + "..."
+	}
+	return addr
 }
 
 // Problems the key can name, in a few words.
@@ -197,12 +295,25 @@ func why(err error) string {
 	return "cannot read it"
 }
 
-// read is the frames of the picture at addr: fetched first when it is an https address.
-func (g *Gallery) read(addr string) ([]*image.RGBA, []time.Duration, error) {
+// read is the frames of the picture at addr: one sent as data, one made of frames, a file, or an https picture
+// fetched first.
+func (s *Store) read(addr string) ([]*image.RGBA, []time.Duration, error) {
+	if addr == dataPrefix+"invalid" {
+		return nil, nil, fmt.Errorf("%w: a data: address that is not base64 image data", errNotImage)
+	}
+	if data, ok := lookup(addr); ok {
+		return decode(data)
+	}
+	if list, ok := framesOf(addr); ok {
+		return s.readFrames(list)
+	}
+	if strings.HasPrefix(addr, dataPrefix) || strings.HasPrefix(addr, framesPrefix) {
+		return nil, nil, fmt.Errorf("%w: sent as data, and no longer kept", errNotFound)
+	}
 	file := config.Expand(addr)
 	if strings.HasPrefix(addr, "https://") {
 		var err error
-		if file, err = g.fetch(addr); err != nil {
+		if file, err = s.fetch(addr); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -223,7 +334,7 @@ func (g *Gallery) read(addr string) ([]*image.RGBA, []time.Duration, error) {
 }
 
 // fetch keeps an https picture in the cache, fetching it with curl the first time, and returns its file.
-func (g *Gallery) fetch(addr string) (string, error) {
+func (s *Store) fetch(addr string) (string, error) {
 	u, err := url.Parse(addr)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 		return "", fmt.Errorf("%w: not an https address", errFetch)
@@ -235,17 +346,17 @@ func (g *Gallery) fetch(addr string) (string, error) {
 		ext = ".img"
 	}
 	sum := sha256.Sum256([]byte(addr))
-	file := filepath.Join(g.cache, hex.EncodeToString(sum[:12])+ext)
+	file := filepath.Join(s.cache, hex.EncodeToString(sum[:12])+ext)
 	if fi, err := os.Stat(file); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
 		return file, nil
 	}
-	if err := os.MkdirAll(g.cache, 0o700); err != nil {
+	if err := os.MkdirAll(s.cache, 0o700); err != nil {
 		return "", fmt.Errorf("%w: %v", errFetch, err)
 	}
 	tmp := file + ".part"
 	ctx, cancel := context.WithTimeout(context.Background(), fetchFor)
 	defer cancel()
-	_, err = g.run(ctx, curlPath, "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
+	_, err = s.run(ctx, curlPath, "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
 		"--max-time", "30", "--max-filesize", strconv.Itoa(maxBytes), "--output", tmp, "--", addr)
 	if err != nil {
 		_ = os.Remove(tmp)

@@ -235,17 +235,20 @@ func (d *drawer) tile(k face.Key) {
 		return
 	}
 	hasState := strings.TrimSpace(k.State) != ""
-	if k.Icon == "" && k.HoldFill == 0 && (len(words) > 0 || len(given) > 0) {
+	if k.Icon == "" && k.Image == "" && k.HoldFill == 0 && (len(words) > 0 || len(given) > 0) {
 		d.wordsTile(words, given, k.State, hasState, wordCol, stateCol)
 		d.mark(k.Mark, wordCol)
 		return
 	}
-	if k.Icon != "" {
+	if k.Icon != "" || k.Image != "" {
 		x, y, s := 43.0, 16.0, 58.0
 		if hasState {
 			x, y, s = 49, 10, 46
 		}
-		if !d.keyIcon(k, k.Icon, x, y, s, iconCol) {
+		switch {
+		case k.Image != "": // a picture stands where the icon would
+			d.iconPicture(k, x, y, s)
+		case !d.keyIcon(k, k.Icon, x, y, s, iconCol):
 			d.overflow("icon", k.Icon, 0, 0)
 		}
 	}

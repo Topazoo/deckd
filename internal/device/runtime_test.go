@@ -38,6 +38,7 @@ type rig struct {
 	// backlog is how many messages the fake app has yet to take; logs is what the runtime logged.
 	backlog int
 	logs    []string
+	clock   func(k face.Key, t float64) (float64, bool) // the picture clock; nil: every picture moves
 }
 
 func newRig(t *testing.T) *rig {
@@ -57,6 +58,15 @@ func newRig(t *testing.T) *rig {
 			return nil
 		},
 		Draw: func(f face.Key) ([]byte, error) { return json.Marshal(f) },
+		PictureClock: func(k face.Key, t float64) (float64, bool) {
+			g.mu.Lock()
+			c := g.clock
+			g.mu.Unlock()
+			if c == nil {
+				return t, true
+			}
+			return c(k, t)
+		},
 		Snap: func() live.Snapshot { return live.Snapshot{} },
 		Perform: func(ctx context.Context, a layout.Action, hold bool) Outcome {
 			tag := fmt.Sprintf("%s hold=%v", a.Kind, hold)
@@ -1023,5 +1033,60 @@ func TestAPicturePlaysInSeconds(t *testing.T) {
 	g.animate(250 * time.Millisecond)
 	if p := g.face(3).Phase; math.Abs(p-0.3) > 1e-9 {
 		t.Fatalf("phase %v after 350 ms at 10 frames a second, want 0.3 s", p)
+	}
+}
+
+// A key's picture moves only when it has frames to show: a still picture and one on its way take no pictures from the
+// motion clock, and an animated one takes one each time its frame changes, not one each tick. A key drawn while its
+// picture was on its way is drawn again when it arrives, and on an away deck a picture keeps still.
+func TestAPictureMovesOnlyWithItsFrames(t *testing.T) {
+	g := newRig(t)
+	frame := map[string]float64{"still.png": 0, "anim.gif": 0.1, "late.png": -1} // -1 on its way, 0 still, else a frame's length
+	g.mu.Lock()
+	g.clock = func(k face.Key, t float64) (float64, bool) {
+		g.mu.Lock()
+		d := frame[k.Image]
+		g.mu.Unlock()
+		switch {
+		case d < 0:
+			return -1, false
+		case d == 0:
+			return 0, false
+		}
+		return math.Floor(t/d+1e-9) * d, true
+	}
+	g.mu.Unlock()
+	g.set(3, layout.Key{Face: face.Key{Kind: face.Tile, Image: "still.png", Name: "STILL"}, Ident: "still"})
+	g.set(4, layout.Key{Face: face.Key{Kind: face.Tile, Image: "anim.gif", Name: "ANIM"}, Ident: "anim"})
+	g.set(5, layout.Key{Face: face.Key{Kind: face.Tile, Image: "late.png", Name: "LATE"}, Ident: "late"})
+	g.wait(Frame)
+	if g.r.Moving() != config.DefaultFrameRate {
+		t.Fatalf("motion clock rate %d, want %d for the animated picture", g.r.Moving(), config.DefaultFrameRate)
+	}
+	still, anim := g.sendsTo(3), g.sendsTo(4)
+	for range config.DefaultFrameRate {
+		g.animate(time.Second / time.Duration(config.DefaultFrameRate))
+	}
+	if got := g.sendsTo(4) - anim; got != 10 {
+		t.Fatalf("a picture of 100 ms frames took %d pictures in a second, want 10", got)
+	}
+	if got := g.sendsTo(3) - still; got != 0 {
+		t.Fatalf("a still picture took %d pictures from the motion clock", got)
+	}
+	if f := g.face(5); f.Phase != -1 || f.Anim != "" {
+		t.Fatalf("a picture on its way: %+v", f)
+	}
+	late := g.sendsTo(5)
+	g.mu.Lock()
+	frame["late.png"] = 0
+	g.mu.Unlock()
+	g.wait(Frame)
+	if got := g.sendsTo(5) - late; got != 1 {
+		t.Fatalf("the key took %d pictures when its picture arrived, want 1", got)
+	}
+	g.set(4, layout.Key{Face: face.Key{Kind: face.Tile, Image: "anim.gif", Name: "ANIM", Away: true}, Ident: "anim"})
+	g.wait(Frame)
+	if f := g.face(4); f.Anim != "" || f.Phase != 0 || g.r.Moving() != 0 {
+		t.Fatalf("an away picture moves: %+v, clock %d", f, g.r.Moving())
 	}
 }

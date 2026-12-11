@@ -48,11 +48,11 @@ import (
 	"github.com/topazoo/deckd/internal/engine/model"
 	_ "github.com/topazoo/deckd/internal/extensions" // files there register themselves (EXTENDING.md)
 	"github.com/topazoo/deckd/internal/face"
-	"github.com/topazoo/deckd/internal/gallery"
 	"github.com/topazoo/deckd/internal/host"
 	"github.com/topazoo/deckd/internal/intake/safe"
 	"github.com/topazoo/deckd/internal/layout"
 	"github.com/topazoo/deckd/internal/pairing"
+	"github.com/topazoo/deckd/internal/pictures"
 	"github.com/topazoo/deckd/internal/preview"
 	"github.com/topazoo/deckd/internal/render"
 	"github.com/topazoo/deckd/internal/render/label"
@@ -238,6 +238,7 @@ func frame(args []string) int {
 		exts.Wait()
 	}()
 	v := frameView(*view, cfg)
+	pics := pictureStore(cfg, nil, logf)
 	mem := layout.Load(filepath.Join(stateDir(), "spots.json"))
 	// The keep-awake the deck started, read the way the device reads it (only reads: awake.json and a signal-0 check).
 	awake := (&actions.Env{AwakePath: filepath.Join(stateDir(), "awake.json"), Run: actions.SystemRunner()}).AwakeUntil(time.Now())
@@ -261,6 +262,7 @@ func frame(args []string) int {
 	for i, k := range keys {
 		faces[i] = k.Face
 	}
+	loadPictures(pics, faces, 5*time.Second)
 	img, overflow := preview.Grid(faces, layout.Cols)
 	if err := os.WriteFile(*out, preview.PNG(img), 0o600); err != nil { // a picture of your real sessions: yours only
 		logf("%v", err)
@@ -326,8 +328,7 @@ func previewCmd(args []string) int {
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	scriptRunner := scripts.New(cfg, kick)
 	extSources := sources.Start(ctx, kick)
-	pictures := gallery.New(cfg.Gallery.Items, filepath.Join(stateDir(), "gallery"), gallery.Curl, kick, logf)
-	render.SetPictures(pictures.Part)
+	pics := pictureStore(cfg, kick, logf)
 	r := device.New(device.Config{
 		Quiet:    deckSeen(&quiet, logf, hub, desk),
 		Ext:      extOf(scriptRunner.Results, extSources.Values),
@@ -347,6 +348,7 @@ func previewCmd(args []string) int {
 			}
 			return nil
 		},
+		PictureClock: pics.Clock,
 		Draw: func(f face.Key) ([]byte, error) {
 			b, _ := render.Draw(f)
 			return b, nil
@@ -1016,12 +1018,11 @@ func plugin(args []string) int {
 	var overflows atomic.Int64
 	// What the deck last sent to each key, as one picture: how to see the deck without standing at it.
 	mirror := preview.NewMirror(filepath.Join(stateDir(), "deck.png"), layout.N, layout.Cols)
-	pictures := gallery.New(cfg.Gallery.Items, filepath.Join(stateDir(), "gallery"), gallery.Curl, func() {
+	pics := pictureStore(cfg, func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()
 		}
 	}, logf)
-	render.SetPictures(pictures.Part)
 	scriptRunner := scripts.New(cfg, func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()
@@ -1033,14 +1034,15 @@ func plugin(args []string) int {
 		}
 	})
 	r := device.New(device.Config{
-		Quiet:    deckSeen(&quiet, logf, hub, desk),
-		Ext:      extOf(scriptRunner.Results, extSources.Values),
-		Apps:     desk.State,
-		Auto:     approver.State,
-		Calendar: meetings.State,
-		Send:     conn.Send,
-		Backlog:  conn.Backlog,
-		Sent:     mirror.Key,
+		Quiet:        deckSeen(&quiet, logf, hub, desk),
+		Ext:          extOf(scriptRunner.Results, extSources.Values),
+		Apps:         desk.State,
+		Auto:         approver.State,
+		Calendar:     meetings.State,
+		Send:         conn.Send,
+		Backlog:      conn.Backlog,
+		Sent:         mirror.Key,
+		PictureClock: pics.Clock,
 		Draw: func(f face.Key) ([]byte, error) {
 			b, of := render.Draw(f)
 			for _, o := range of {
@@ -1270,4 +1272,43 @@ func extensionLine(r host.Report) string {
 		line += "; the grid names " + strings.Join(r.Missing, ", ") + ", which it does not have"
 	}
 	return line
+}
+
+// pictureStore keeps the pictures keys show, the gallery's in its order, and draws keys from it. Fetched pictures are
+// kept in ~/.deckd/gallery, where the gallery kept them before any key had a picture of its own.
+func pictureStore(cfg *config.Config, ready func(), logf func(string, ...any)) *pictures.Store {
+	s := pictures.New(filepath.Join(stateDir(), "gallery"), pictures.Curl, ready, logf)
+	addrs := make([]string, 0, len(cfg.Gallery.Items))
+	for _, it := range cfg.Gallery.Items {
+		addrs = append(addrs, it.Image)
+	}
+	s.Sequence(addrs)
+	render.SetPictures(s.Part)
+	return s
+}
+
+// loadPictures loads the pictures the faces show, waiting up to d for them, and sets each picture key at its first
+// frame (or at why it has none), as the deck shows it when it first draws.
+func loadPictures(pics *pictures.Store, faces []face.Key, d time.Duration) {
+	for _, f := range faces {
+		if f.Image != "" {
+			pics.Part(f)
+		}
+	}
+	for until := time.Now().Add(d); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+		waiting := false
+		for _, f := range faces {
+			if ph, _ := pics.Clock(f, 0); f.Image != "" && ph == pictures.PhaseLoading {
+				waiting = true
+			}
+		}
+		if !waiting {
+			break
+		}
+	}
+	for i, f := range faces {
+		if f.Image != "" {
+			faces[i].Phase, _ = pics.Clock(f, 0)
+		}
+	}
 }

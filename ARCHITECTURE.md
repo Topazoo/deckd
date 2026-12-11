@@ -93,6 +93,7 @@ commit the key showed), and the result is read back from GitHub before the key s
 | `internal/layout` | what each key shows and what a press does, home and every page |
 | `internal/face` | what one key shows, as data: the contract between layout and render |
 | `internal/render` | draws a face as a picture, from the system's own fonts |
+| `internal/pictures` | the pictures keys show: a tile's in its icon place, a picture key's across the key, a gallery's across a square of keys. It fetches https pictures with curl, decodes GIF frames, keeps what the deck drew lately within a budget, and tells the motion clock when a picture's frame changes, so a still picture is drawn once |
 | `internal/device` | the press grammar and the link to the Stream Deck app |
 | `internal/actions` | everything a press can do outside the deck, with effects and receipts |
 | `internal/config` | your settings, checked when they load |
