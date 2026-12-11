@@ -78,6 +78,7 @@ commit the key showed), and the result is read back from GitHub before the key s
 | `examples/unread` | an extension in a module of its own, on `deck` and `app` only: the one EXTENDING.md walks through, built and tested in CI |
 | `internal/host` | extensions in any language: runs each program the settings name, speaks the extension protocol (docs/protocol.md) with it, and adds its tiles, pages and actions through `internal/wire` |
 | `sdk/python` | the Python library: `deckd.py` (keys and pages as classes: attributes for what a key shows, methods for what a press does; pictures from files, bytes or Pillow), its tests, and examples that `internal/host`'s tests run as deckd runs them |
+| `sdk/typescript` | the JavaScript and TypeScript library: `deckd.mjs` with its types in `deckd.d.mts` (a key is an object: what it shows, and `opens`, `link`, `copy`, `onPress` or `onHold`; a page is a function returning its keys), on Node 20 or later with nothing to install, its tests, and a counter that `internal/host`'s tests run as deckd runs it |
 | `examples/protocol` | the protocol spoken by hand, in Python with no library: a model for a library in another language |
 | `internal/engine/live` | the hub: watches Claude Code's sessions and the other event sources, keeps the snapshot |
 | `internal/engine/model` | one session's state, built line by line from its transcript |

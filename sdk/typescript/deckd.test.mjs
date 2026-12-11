@@ -1,0 +1,216 @@
+// Tests of deckd.mjs: an extension run over streams, as deckd talks to it. Run: node --test sdk/typescript/
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import * as zlib from "node:zlib";
+import { inflateSync } from "node:zlib";
+import { Extension, png } from "./deckd.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+/** deckd's end of the streams: sends messages to the extension and reads what it sends back. The extension stops
+ * when the test ends, passed or failed, so a failing test fails instead of hanging. */
+function rig(ext, t) {
+  const input = new PassThrough();
+  t.after(() => { if (!input.writableEnded) input.end(); });
+  const output = new PassThrough();
+  const got = [];
+  let buf = "";
+  output.setEncoding("utf8");
+  output.on("data", (chunk) => {
+    buf += chunk;
+    for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+      got.push(JSON.parse(buf.slice(0, i)));
+      buf = buf.slice(i + 1);
+    }
+  });
+  const done = ext.run({ version: "1.0", input, output });
+  let next = 0;
+  const r = {
+    send(method, params, request = false) {
+      const m = { jsonrpc: "2.0", method };
+      if (params !== undefined) m.params = params;
+      if (request) m.id = ++next;
+      input.write(JSON.stringify(m) + "\n");
+      return next;
+    },
+    /** The next message with method want, or the answer to request id want. */
+    async expect(want, ms = 3000) {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        const i = got.findIndex((m) => m.method === want || (typeof want === "number" && m.id === want));
+        if (i >= 0) return got.splice(i, 1)[0];
+        await new Promise((res) => setTimeout(res, 5));
+      }
+      throw new Error(`no ${want} within ${ms} ms`);
+    },
+    async start(settings = {}) {
+      const id = r.send("initialize", { protocol: 1, deckd: "test", name: "sky", settings, tiles: [] }, true);
+      const manifest = (await r.expect(id)).result;
+      r.send("initialized", {});
+      return manifest;
+    },
+    async press(keyId, hold = false, dryRun = false) {
+      const id = r.send("action/run", { kind: hold ? "hold" : "press", id: keyId, dryRun }, true);
+      return (await r.expect(id)).result;
+    },
+    async stop() {
+      const id = r.send("shutdown", undefined, true);
+      await r.expect(id);
+      input.end();
+      await done;
+    },
+  };
+  return r;
+}
+
+test("a counter declared as keys and a page", async (t) => {
+  const ext = new Extension();
+  let count = 5;
+  const started = [];
+  const counter = ext.page("counter", (deck) => ({
+    title: "COUNTER",
+    subtitle: `${deck.waitingChats.length} CHATS WAIT`,
+    keys: [
+      { title: "ADD ONE", icon: "plus-circle", onPress: () => { count++; return "ADDED"; } },
+      { title: "RESET", icon: "clock-counter-clockwise", onHold: async () => { count = 0; } },
+    ],
+  }));
+  ext.tile("count", () => ({ title: String(count), subtitle: "COUNTED", style: "number", opens: counter }));
+  ext.onStart(() => started.push({ ...ext.settings }));
+  const r = rig(ext, t);
+  assert.deepEqual(await r.start({ start: 5 }), { protocol: 1, version: "1.0", tiles: ["count"], pages: ["counter"],
+    actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }], subscribe: ["chats", "pullRequests"] });
+  assert.deepEqual((await r.expect("tiles/set")).params, { tile: "count", keys: [{
+    face: { kind: "count", words: "5", state: "COUNTED", mark: "page" }, id: "count", tap: { kind: "page", page: "counter" } }] });
+  assert.deepEqual(started, [{ start: 5 }]);
+
+  r.send("state", { page: "home", chats: [{ name: "a", lane: "decide" }, { name: "b", lane: "work" }] });
+  r.send("page/open", { page: "counter" });
+  const page = (await r.expect("page/set")).params;
+  assert.deepEqual([page.page, page.title, page.state], ["counter", "COUNTER", "1 CHATS WAIT"]);
+  assert.deepEqual(page.keys, [
+    { face: { icon: "plus-circle", words: "ADD ONE" }, id: "counter/add-one", tap: { kind: "press", id: "counter/add-one" } },
+    { face: { icon: "clock-counter-clockwise", words: "RESET", state: "HOLD 1 SECOND" }, id: "counter/reset",
+      hold: { kind: "hold", id: "counter/reset" } },
+  ]);
+
+  assert.deepEqual(await r.press("counter/add-one"), { ok: true, word: "ADDED" });
+  assert.equal((await r.expect("tiles/set")).params.keys[0].face.words, "6");
+  assert.deepEqual(await r.press("counter/reset", true), { ok: true });
+  assert.equal(count, 0);
+  assert.deepEqual(await r.press("counter/add-one", false, true), { ok: true, word: "DRY RUN" });
+  assert.equal(count, 0, "a dry run reached the code");
+  assert.deepEqual(await r.press("nobody"), { ok: false, word: "GONE" });
+  await r.stop();
+});
+
+test("a page for one thing, and keys with the same title", async (t) => {
+  const ext = new Extension();
+  const week = ext.page("week", (deck, args) => ({
+    title: "WEEK",
+    subtitle: `FOR ${String(args.city).toUpperCase()}`,
+    keys: [{ title: "DAY", onPress: () => "ONE" }, { title: "DAY", onPress: () => "TWO" },
+      { title: "SLOW", onHold: () => "HELD", holdFor: 2.5 }],
+  }));
+  ext.tile("north", () => ({ title: "NORTH", opens: week.with({ city: "north" }) }));
+  const r = rig(ext, t);
+  await r.start();
+  const tap = (await r.expect("tiles/set")).params.keys[0].tap;
+  assert.deepEqual(tap, { kind: "page", page: "week", id: '{"city":"north"}' });
+  r.send("page/open", { page: "week", id: tap.id });
+  const page = (await r.expect("page/set")).params;
+  assert.deepEqual([page.title, page.state, page.keys.map((k) => k.id)], ["WEEK", "FOR NORTH", ["week/day", "week/day-2", "week/slow"]]);
+  assert.deepEqual([page.keys[2].face.state, page.keys[2].holdMs], ["HOLD 2.5 SECONDS", 2500]);
+  assert.deepEqual(await r.press("week/day-2"), { ok: true, word: "TWO" });
+  await r.stop();
+});
+
+test("keys that cannot be, and presses that fail", async (t) => {
+  const ext = new Extension();
+  ext.tile("purple", () => ({ title: "SKY", status: "purple" }));
+  ext.tile("typo", () => ({ title: "SKY", subtitel: "CLEAR" }));
+  ext.tile("both", () => ({ title: "SKY", link: "https://example.com", onPress: () => "" }));
+  ext.tile("broken", () => ({ title: "BROKEN", onPress: async () => { throw new Error("a bug"); } }));
+  const r = rig(ext, t);
+  await r.start();
+  const faces = {};
+  for (let i = 0; i < 4; i++) {
+    const p = (await r.expect("tiles/set")).params;
+    faces[p.tile] = p.keys[0].face;
+  }
+  for (const name of ["purple", "typo", "both"]) {
+    assert.deepEqual(faces[name], { kind: "label", words: "TILE FAILED", state: name.toUpperCase(), lane: "notice" }, name);
+  }
+  assert.deepEqual(await r.press("broken"), { ok: false, word: "FAILED" });
+  await r.stop();
+});
+
+test("refresh, pictures and animations", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "deckd-home-"));
+  const old = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    const ext = new Extension();
+    let ticks = 0;
+    const small = png(2, 2, new Array(16).fill(0).map((_, i) => (i % 4 === 3 ? 255 : 200)));
+    const frames = [60, 120, 180].map((v) => png(4, 4, new Array(64).fill(0).map((_, i) => (i % 4 === 2 ? v : 255))));
+    ext.tile("clock", () => ({ title: String(++ticks), image: small, status: "busy", refresh: 0.3 }));
+    ext.tile("spinner", () => ({ style: "picture", animation: { frames, fps: 12 } }));
+    ext.tile("sun", () => ({ title: "SUN", image: "~/deck/sun.gif", link: "https://example.com/sun" }));
+    const r = rig(ext, t);
+    await r.start();
+    const got = {};
+    for (let i = 0; i < 3; i++) {
+      const p = (await r.expect("tiles/set")).params;
+      got[p.tile] = p.keys[0];
+    }
+    assert.deepEqual(got.clock.face, { words: "1", lane: "work", image: `data:image/png;base64,${Buffer.from(small).toString("base64")}` });
+    assert.equal(got.spinner.face.kind, "picture");
+    assert.equal(got.spinner.face.fps, 12);
+    got.spinner.face.frames.forEach((path, i) => {
+      assert.ok(path.startsWith(join(home, ".deckd", "extensions", "sky")), path);
+      assert.deepEqual(readFileSync(path), Buffer.from(frames[i]));
+    });
+    assert.equal(got.sun.face.image, "~/deck/sun.gif");
+    assert.deepEqual([got.sun.tap, got.sun.face.mark], [{ kind: "open", link: "https://example.com/sun" }, "out"]);
+    assert.equal((await r.expect("tiles/set", 2000)).params.keys[0].face.words, "2", "refresh");
+    await r.stop();
+  } finally {
+    process.env.HOME = old;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("png holds the pixels", () => {
+  const data = png(2, 1, [255, 0, 0, 255, 0, 0, 255, 128]);
+  assert.deepEqual([...data.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const b = Buffer.from(data);
+  assert.deepEqual([b.readUInt32BE(16), b.readUInt32BE(20), b[24], b[25]], [2, 1, 8, 6]);
+  const idat = b.indexOf("IDAT");
+  const size = b.readUInt32BE(idat - 4);
+  assert.deepEqual([...inflateSync(b.subarray(idat + 4, idat + 4 + size))], [0, 255, 0, 0, 255, 0, 0, 255, 128]);
+  assert.deepEqual([...b.subarray(b.length - 4)], [0xae, 0x42, 0x60, 0x82], "IEND's checksum, the same in every PNG");
+  if (zlib.crc32) assert.equal(b.readUInt32BE(29), zlib.crc32(b.subarray(12, 29)), "IHDR's checksum");
+  assert.throws(() => png(2, 2, [0, 0, 0, 0]));
+});
+
+test("console.log goes to deckd's log, not to deckd", () => {
+  const prog = `import { tile, run } from ${JSON.stringify(join(here, "deckd.mjs"))};
+console.log("before run goes to stdout, as it would");
+tile("now", () => { console.log("a stray log"); return { title: "SKY" }; });
+run();`;
+  const msgs = [{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocol: 1, name: "sky" } },
+    { jsonrpc: "2.0", method: "initialized", params: {} }, { jsonrpc: "2.0", id: 2, method: "shutdown" }];
+  const done = spawnSync(process.execPath, ["--input-type=module", "-e", prog],
+    { input: msgs.map((m) => JSON.stringify(m)).join("\n") + "\n", encoding: "utf8", timeout: 30000 });
+  const lines = done.stdout.trim().split("\n");
+  assert.equal(lines[0], "before run goes to stdout, as it would");
+  for (const line of lines.slice(1)) JSON.parse(line);
+  assert.match(done.stderr, /a stray log/);
+});

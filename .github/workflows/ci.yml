@@ -33,6 +33,9 @@ jobs:
       - name: The Python library's own tests
         working-directory: sdk/python
         run: python3 -m unittest test_deckd
+      - name: The TypeScript library's own tests
+        # The shell lists the files: Node 22 and later take no folder here.
+        run: node --test sdk/typescript/*.test.mjs
       - name: The example extension, a module of its own on the public packages only
         working-directory: examples/unread
         run: go vet ./... && go test -race ./... && go build ./...
