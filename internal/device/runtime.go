@@ -49,26 +49,29 @@ type Outcome = layout.Outcome
 // Config wires the runtime to the world. Every func is called from the runtime's own goroutine except Perform,
 // which runs on its own goroutine per action.
 type Config struct {
-	Send     func(msg any) error
-	Backlog  func() int // how many messages still wait to go to the app; nil: never behind
-	Draw     func(face.Key) ([]byte, error)
-	Snap     func() live.Snapshot
-	Perform  func(ctx context.Context, a layout.Action, hold bool) Outcome // hold: it came from a completed hold
-	Now      func() time.Time
-	Idle     func() (idle time.Duration, locked bool) // nil: never away
-	Log      func(format string, args ...any)
-	Memory   *layout.Memory
-	Cfg      *config.Config
-	Layout   func(layout.Input) [layout.N]layout.Key // default layout.Layout; tests and other layouts replace it
-	Ext      func() map[string]any                   // data from extension sources (script tiles), by name
-	Apps     func() apps.State                       // the desktop apps (package apps); nil: none
-	Auto     func() auto.State                       // auto-approve (package auto); nil: none
-	Calendar func() calendar.State                   // meetings (package calendar); nil: none
-	Clip     func() string                           // reads the clipboard; called only on a tap of a copied-link start
-	Awake    func(now time.Time) time.Time           // when KEEP AWAKE's caffeinate ends; nil or zero: not running
-	Sent     func(i int, png []byte)                 // after key i's picture went to the app (deckd mirrors it to a file)
-	Plugin   string                                  // the id the app started the plugin with (-pluginUUID): switchToProfile's context
-	Profile  string                                  // the profile the plugin's manifest bundles (bundle.ProfileName); "": never ask for it
+	Send    func(msg any) error
+	Backlog func() int // how many messages still wait to go to the app; nil: never behind
+	Draw    func(face.Key) ([]byte, error)
+	// PictureClock is where a key's picture is at t seconds into the deck's motion, and whether it moves at all
+	// (pictures.Store.Clock); nil: a key with a picture plays as AnimPlay says.
+	PictureClock func(k face.Key, t float64) (phase float64, moves bool)
+	Snap         func() live.Snapshot
+	Perform      func(ctx context.Context, a layout.Action, hold bool) Outcome // hold: it came from a completed hold
+	Now          func() time.Time
+	Idle         func() (idle time.Duration, locked bool) // nil: never away
+	Log          func(format string, args ...any)
+	Memory       *layout.Memory
+	Cfg          *config.Config
+	Layout       func(layout.Input) [layout.N]layout.Key // default layout.Layout; tests and other layouts replace it
+	Ext          func() map[string]any                   // data from extension sources (script tiles), by name
+	Apps         func() apps.State                       // the desktop apps (package apps); nil: none
+	Auto         func() auto.State                       // auto-approve (package auto); nil: none
+	Calendar     func() calendar.State                   // meetings (package calendar); nil: none
+	Clip         func() string                           // reads the clipboard; called only on a tap of a copied-link start
+	Awake        func(now time.Time) time.Time           // when KEEP AWAKE's caffeinate ends; nil or zero: not running
+	Sent         func(i int, png []byte)                 // after key i's picture went to the app (deckd mirrors it to a file)
+	Plugin       string                                  // the id the app started the plugin with (-pluginUUID): switchToProfile's context
+	Profile      string                                  // the profile the plugin's manifest bundles (bundle.ProfileName); "": never ask for it
 
 	// Quiet is told when nobody can see the deck (the screen is locked, or no deckd key shows: another profile, or
 	// the device asleep or unplugged), with why, and when it is seen again (why ""). deckd's reads slow down in
@@ -957,6 +960,9 @@ func (r *Runtime) move(f face.Key, now time.Time) face.Key {
 	if f.FlashBusy && f.Anim == "" {
 		f.Anim = face.AnimSpin
 	}
+	if f.Image != "" && r.cfg.PictureClock != nil && f.Anim != face.AnimSpin {
+		return r.picture(f, now)
+	}
 	if f.Anim == "" || f.Away {
 		f.Anim, f.Phase = "", 0
 		return f
@@ -968,6 +974,25 @@ func (r *Runtime) move(f face.Key, now time.Time) face.Key {
 		return f
 	}
 	f.Phase = math.Mod(float64(n)*step.Seconds()/spinTurn.Seconds(), 1)
+	return f
+}
+
+// picture sets where a key's picture is: the start of its frame on show, stepping at the key's frame rate, so the key
+// changes only when the frame does. A still picture, one on its way and one that cannot be shown do not move, each at
+// a phase of its own, so the key is drawn again when its picture arrives. On an away deck a picture keeps its first
+// frame.
+func (r *Runtime) picture(f face.Key, now time.Time) face.Key {
+	t := 0.0
+	if !f.Away {
+		f.Anim = face.AnimPlay
+		step := time.Second / time.Duration(r.rateOf(f))
+		t = float64(int64(now.Sub(r.started)/step)) * step.Seconds()
+	}
+	phase, moves := r.cfg.PictureClock(f, t)
+	f.Phase, f.Anim = phase, ""
+	if moves && !f.Away {
+		f.Anim = face.AnimPlay
+	}
 	return f
 }
 

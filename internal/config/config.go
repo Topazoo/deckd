@@ -652,10 +652,12 @@ func (c *Config) Login(gh string) string {
 }
 
 // MinFrameRate and MaxFrameRate bound frameRate: Elgato's guideline for keys drawn through its app, and the most
-// frames a second a moving key is drawn at. DefaultFrameRate is the rate seen smooth on an MK.2 (FrameRate).
+// frames a second a moving key is drawn at. DefaultFrameRate is the most: a key is sent only when its picture changes
+// (a still picture never, a GIF at its own pace), so the rate costs only what moves; a turning circle at 60 looked
+// smooth on an MK.2, and one frame of it takes well under a millisecond to draw.
 const (
 	MinFrameRate     = 10
-	DefaultFrameRate = 30
+	DefaultFrameRate = 60
 	MaxFrameRate     = 60
 )
 

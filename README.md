@@ -227,7 +227,7 @@ says what the program may print, and how a hold can run a command your settings 
 ### A gallery
 
 A page of your own pictures, each across a 3 x 3 square of keys, with PREVIOUS and NEXT to step through them; an
-animated GIF plays at `frameRate`. MORE gets a key for it:
+animated GIF plays at its own speed, up to `frameRate`. MORE gets a key for it:
 
 ```json
 "gallery": {
@@ -303,11 +303,12 @@ settings. A developer who uses none of those tools gets [a new deck](#a-new-deck
 
 ## Good to know
 
-- A running action's circle turns while it runs. Moving keys are drawn at `frameRate` frames a second, 30 unless
-  your settings say otherwise: on an MK.2, nine keys at 30 a second and one at 60 stayed smooth through the Stream
-  Deck app. If the app falls behind, a moving key's frame is dropped, not queued, so presses stay quick; set 10 to keep
-  to Elgato's guideline for plugins. With `"frameTest": true`, FRAME RATE on MORE turns four keys at 10, 20, 30 and
-  60 frames a second, to see which looks smooth on your device.
+- A running action's circle turns while it runs. Moving keys are drawn at up to `frameRate` frames a second, 60
+  unless your settings say otherwise, and a key goes to the device only when its picture changes: a still picture
+  never, a GIF at its own pace. On an MK.2, a gallery's nine keys and a circle at 60 a second looked smooth through
+  the Stream Deck app. If the app falls behind, a moving key's frame is dropped, not queued, so presses stay quick; a
+  lower rate saves power on battery, and 10 keeps to Elgato's guideline for plugins. With `"frameTest": true`, FRAME
+  RATE on MORE turns four keys at 10, 20, 30 and 60 frames a second, to see which looks smooth on your device.
 - Chat names in Chinese, Japanese and Korean show as written. A name in a script that runs right to left or joins its
   letters (Arabic, Hebrew, Hindi, Thai and others) shows the chat's folder instead, as the deck cannot draw it.
 - When the Mac sleeps or the screen locks, the Stream Deck app disconnects the deck, and connects it again when you are
