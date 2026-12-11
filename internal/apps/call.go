@@ -9,27 +9,29 @@ import (
 	"time"
 )
 
-// Call is a video call in progress: Zoom (its meeting helper is running) or Google Meet (the browser extension
-// reports a meeting tab). Mic, Cam and Hand are "" when the deck cannot read them; Err then says why.
+// Call is a video call in progress: Zoom (its meeting helper is running), or Meet or Teams in a browser (the browser
+// extension reports a call tab, or deckd reads Safari's). Mic, Cam and Hand are "" when the deck cannot read them;
+// Err then says why.
 type Call struct {
-	App    string    `json:"app"`           // "zoom", "meet", "teams", or "" for no call
-	URL    string    `json:"url,omitempty"` // meet: the meeting's link
-	Joined bool      `json:"joined"`        // meet: in the call, not the waiting room
-	Mic    string    `json:"mic"`           // "on", "off" or ""
-	Cam    string    `json:"cam"`
-	Hand   string    `json:"hand"`  // "up", "down" or "" (the app shows no such control)
-	Share  string    `json:"share"` // zoom: "on" while the screen is shared, "off", or "" (its menu shows no such item)
-	Leave  bool      `json:"leave"` // the deck can leave this call
-	Err    string    `json:"err,omitempty"`
-	Since  time.Time `json:"since"`
-	menu   []string  // zoom: the Meeting menu's items as last read
+	App     string    `json:"app"`               // "zoom", "meet", "teams", or "" for no call
+	Browser string    `json:"browser,omitempty"` // "Safari" for a call deckd reads there itself; "" for the extension's
+	URL     string    `json:"url,omitempty"`     // meet: the meeting's link
+	Joined  bool      `json:"joined"`            // meet: in the call, not the waiting room
+	Mic     string    `json:"mic"`               // "on", "off" or ""
+	Cam     string    `json:"cam"`
+	Hand    string    `json:"hand"`  // "up", "down" or "" (the app shows no such control)
+	Share   string    `json:"share"` // zoom: "on" while the screen is shared, "off", or "" (its menu shows no such item)
+	Leave   bool      `json:"leave"` // the deck can leave this call
+	Err     string    `json:"err,omitempty"`
+	Since   time.Time `json:"since"`
+	menu    []string  // zoom: the Meeting menu's items as last read
 }
 
 // MeetLink is a Google Meet meeting: three letters, four, three.
 var MeetLink = regexp.MustCompile(`^https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[/?#].*)?$`)
 
 // readCall finds a call and reads its controls. A Zoom meeting wins over Meet: a Meet tab may be left open after
-// its call.
+// its call. With no call from either, a Meet or Teams tab on show in Safari is read through Accessibility.
 func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused bool) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
@@ -41,6 +43,11 @@ func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused 
 	} else if p.calls != nil {
 		if m, ok := p.calls.Call(); ok {
 			c = m
+		}
+	}
+	if c.App == "" {
+		if s, ok := p.readSafariCall(ctx, st); ok {
+			c = s
 		}
 	}
 	if c.App != "" {
@@ -62,7 +69,7 @@ func (p *Poller) readCall(ctx context.Context, now time.Time) (changed, refused 
 		}
 	}
 	p.mu.Lock()
-	changed = prev.App != c.App || prev.URL != c.URL || prev.Mic != c.Mic || prev.Cam != c.Cam || prev.Hand != c.Hand ||
+	changed = prev.App != c.App || prev.Browser != c.Browser || prev.URL != c.URL || prev.Mic != c.Mic || prev.Cam != c.Cam || prev.Hand != c.Hand ||
 		prev.Share != c.Share || prev.Err != c.Err || prev.Joined != c.Joined || prev.Leave != c.Leave || st.Extension != ext ||
 		st.ExtensionRefused != unpaired || st.Pairing != pair
 	p.st.Call, p.st.Extension, p.st.ExtensionRefused, p.st.Pairing = c, ext, unpaired, pair
@@ -178,6 +185,9 @@ func (p *Poller) Press(ctx context.Context, ctl Control) error {
 	defer p.Refresh("call")
 	switch c.App {
 	case "meet", "teams":
+		if c.Browser == "Safari" {
+			return p.pressSafari(ctx, ctl)
+		}
 		if p.calls == nil {
 			return errors.New("NO EXTENSION")
 		}

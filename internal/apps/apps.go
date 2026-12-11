@@ -96,8 +96,10 @@ type Poller struct {
 
 	quiet func() bool // whether nobody can see the deck (see SetQuiet); nil: never
 
-	audio     func() ([]string, bool) // the bundle ids taking audio input, and whether the Mac can say (audioInputs)
-	granolaAt []string                // where Granola may be installed (granolaPlaces)
+	ax        func(pid int, title string) ([]string, error) // a window's web page's button labels (axLabels)
+	axPress   func(pid int, title, label string) error      // press one of them (axPress)
+	audio     func() ([]string, bool)                       // the bundle ids taking audio input, and whether the Mac can say (audioInputs)
+	granolaAt []string                                      // where Granola may be installed (granolaPlaces)
 
 	logf func(format string, args ...any) // the deck's log (see SetLog); nil: none (under mu)
 }
@@ -132,7 +134,7 @@ func New(cfg *config.Config, run Runner, front func() string, kick func()) *Poll
 		want: make(chan string, 8), seenF: map[string]time.Time{}, openedF: map[string]time.Time{}, tabsOf: map[string]browserTabs{},
 		awsCLI: awsCLI, awsRoles: cfg.AWSRoleProfiles,
 		busy: map[string]bool{}, again: map[string]bool{},
-		audio: audioInputs, granolaAt: granolaPlaces()}
+		audio: audioInputs, granolaAt: granolaPlaces(), ax: axLabels, axPress: axPress}
 	return p
 }
 

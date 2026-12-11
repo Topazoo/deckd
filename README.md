@@ -84,7 +84,10 @@ one) and merges nothing.
 ![A Zoom call's page: mic, camera, sharing the screen, the hand, leaving on a hold, and the call's window](docs/media/call.png)
 
 In a call in Zoom, or in Google Meet or Microsoft Teams in the browser, MIC and CAMERA are the call's own, and the
-call's page has sharing the screen (in Zoom), the hand, leaving (a hold) and the call's window.
+call's page has sharing the screen (in Zoom), the hand, leaving (a hold) and the call's window. In Chrome, Dia and
+other Chromium browsers the calls extension reads the call; in Safari, which runs extensions only from an app built
+with Xcode, the deck reads the call's own buttons through Accessibility instead, while its tab is the one on show in
+its window.
 
 With [Granola](https://www.granola.ai) on the Mac, the call's key also says RECORDING or NOT RECORDING, and the call's
 page has RECORD IN GRANOLA: a one-second hold starts a Granola note that records. The same key is on MORE, and
@@ -178,7 +181,8 @@ deckd runs inside the Stream Deck app, so macOS asks on the app's behalf:
 | --- | --- | --- |
 | Terminal and browser tabs | Automation (Stream Deck controls Terminal and each browser it shows tabs from; macOS asks once for each) | to list tabs and bring one forward |
 | Zoom | Accessibility | Zoom has no scripting; its Meeting menu is read and pressed instead |
-| Google Meet, Teams on the web | none from macOS; you load the browser extension | see below |
+| Google Meet, Teams in Chrome, Dia and other Chromium browsers | none from macOS; you load the browser extension | see below |
+| Google Meet, Teams in Safari | Accessibility, the same as for Zoom | the call's own buttons are read and pressed in the tab on show |
 | Slack | none | the unread badge comes from the Dock; channels open through `slack://` links |
 | Granola | none | macOS's audio system says which apps take audio input (macOS 14.2 and later); a recording starts with Granola's own `granola://` link |
 
