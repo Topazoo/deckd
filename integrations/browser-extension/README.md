@@ -36,13 +36,15 @@ browsers, and each pairs on its own):
    then choose the folder.
 4. Check that the id under "deckd calls" is `mfmmeepamehpdbhebaonjpgcnfgmabmf`. deckd refuses any other id.
 5. Its pairing page opens. Click **Pair with deckd**; the page shows six digits, and the bottom-right key of the deck's
-   home shows the same six in amber. Hold that key for one second. The toolbar button opens the page again later.
+   home shows the same six in amber. Hold that key for one second. Once paired, the page says so and has nothing to
+   press: pairing again would only make the deck ask for another hold.
 
 The deck's call keys appear when you are in a Meet or Teams call in that browser and deckd is running. Join a call
 after pairing, or reload a call tab that was already open. After each `deckd install`, press the extension's reload
 button on the extensions page. A Meet tab's key that says OLD DECK EXTENSION means the browser runs a copy that could
 not pair; reload it and pair it again. `deckd doctor` lists the paired browsers and what it last saw, and
-`deckd unpair` forgets one. When a step fails, the extension's service worker console (the "service worker" link on the
+`deckd unpair` forgets one. A browser learns it was forgotten at its next call: its toolbar button then shows PAIR
+and opens the pairing page. When a step fails, the extension's service worker console (the "service worker" link on the
 extensions page) says which, in lines that start with `deckd calls:`.
 
 ## Icons and the Chrome Web Store

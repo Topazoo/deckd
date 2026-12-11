@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "deckd calls",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Lets deckd show and press the mic, camera, hand and leave buttons of Google Meet and Microsoft Teams calls in this browser.",
   "minimum_chrome_version": "116",
   "permissions": [
