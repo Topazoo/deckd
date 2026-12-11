@@ -8,6 +8,16 @@ first, and an extension that stops costs only its own keys.
 [`examples/python/counter.py`](../examples/python/counter.py) is a whole one: under 100 lines of Python with no
 library. It puts a count on a key; a tap opens its page, with ADD ONE (a tap) and RESET (a one-second hold).
 
+Words used here:
+
+- A **key** is one of the Stream Deck's 15 buttons, each a small screen. **Home** is the screen of keys deckd shows
+  first, laid out by the `grid` in your settings; a **page** is another screen of keys, which a key opens.
+- A **tile** is a name in the grid: the keys an extension puts in that place on home.
+- A **tap** is a short press; a **hold** is a press kept down for a set time, one second unless the key says
+  otherwise. Only a hold may change something.
+- A **receipt** is a line of JSON deckd writes to `~/.deckd/receipts.jsonl` before an action runs, and another after
+  it, with what it did.
+
 ## Running one
 
 In your settings (`~/.config/deckd/config.json`):
@@ -28,8 +38,9 @@ In your settings (`~/.config/deckd/config.json`):
 }
 ```
 
-- The name, here `counter`, is lower-case letters, digits and dashes, at most 32; `script` and `link` are taken. Its
-  tiles are named after it in the grid: `counter:count` is its tile `count`.
+- The name, here `counter`, is lower-case letters, digits and dashes, at most 32. `script` and `link` are taken:
+  deckd's own script keys and links are named `script:<name>` and `link:<name>` in the grid. An extension's tiles
+  are named after it the same way: `counter:count` is its tile `count`.
 - `command` is the program and its arguments, run without a shell; `~` is your home folder. Name the program by its
   full path: the Stream Deck app starts deckd with a short PATH. `command -v python3` in Terminal prints the full path.
 - `settings` is any JSON object. The extension gets it as it starts, in `initialize`.
@@ -85,8 +96,9 @@ answer is the manifest:
 | `actions` | its kinds of action, named the same way, each with its `effect`: `go` for one that opens, brings forward or copies, which a tap may run; `do` for one that changes something, which only a completed hold runs |
 | `subscribe` | what it wants of deckd's state: `chats`, `pullRequests`, both, or neither |
 
-Then deckd sends `initialized`, and the extension's keys show. Send keys only after the answer: deckd drops any that
-come before it, since it does not yet know the extension's tiles.
+Then deckd sends `initialized`, and the extension's keys show. Send keys only after the answer: deckd does not yet
+know the extension's tiles before it, so it drops any keys that come earlier and counts each toward the 100 lines that
+stop an extension (below).
 
 ### Keys: tiles/set and page/set
 
@@ -98,7 +110,11 @@ Until the first `tiles/set`, a tile shows LOADING.
 ```
 
 A tile shows as many keys as the grid gives it places. A page shows BACK and its title first, then its keys, and adds
-NEXT when they do not fit; it keeps 120 at most.
+NEXT when they do not fit. deckd keeps at most 120 keys for a tile or a page, and at most 32 pages (one for each id)
+for an extension, dropping the oldest that is not on show.
+
+Every field of a key and a face may be left out; the tables below say what that means where it matters. An action
+needs its `kind`: one without is taken off the key.
 
 A key:
 
@@ -107,7 +123,7 @@ A key:
 | `face` | what it shows (below) |
 | `tap` | what a short press does: an action (below) |
 | `hold` | what a completed hold does |
-| `holdMs` | how long the hold takes: 1000 when left out, 5000 at most. Say it in the bottom line (HOLD 1 SECOND) |
+| `holdMs` | how long the hold takes, in milliseconds: 1000 when left out or 0, and 5000 at most. Say it in the bottom line (HOLD 1 SECOND) |
 | `noHold` | on a key with no hold where a hold is what you would try: `{"word": "CAN'T CLEAR", "why": "OFFLINE"}`. A press held past a tap shows it and does nothing |
 | `id` | what the key is about, unique on its page. When the key in a place gets another id, deckd ignores presses on it for a moment, so a press meant for the old key never acts on the new one |
 
@@ -115,7 +131,7 @@ A face:
 
 | Field | What it is |
 | --- | --- |
-| `kind` | `tile` (the default: an icon, words and a bottom line, a button), `count` (a number set large, with what it counts as the bottom line) or `label` (words on black, no box: information, not a button) |
+| `kind` | `tile` (when left out: an icon, words and a bottom line, a button), `count` (a number set large, with what it counts as the bottom line) or `label` (words on black, no box: information, not a button) |
 | `words` | at most two lines; deckd picks the size and never cuts a word |
 | `state` | the bottom line |
 | `icon` | an icon's name: the files in [`internal/render/icons`](../internal/render/icons), without `.svg` |
@@ -131,7 +147,7 @@ An action:
 | `open` | `link`, an https address | opens it in the browser your settings name |
 | `copy` | `text` | puts it on the clipboard |
 | `page` | `page`, and `id` for a page that shows one of many things | opens one of its pages by its name, or one of deckd's (`home`, `more`) |
-| one of its own | `id`, `text` | deckd sends it `action/run` |
+| one of its own | `id` and `text`, for the action to read | deckd sends it `action/run`, with them |
 
 Each may have a `label`: a few words for deckd's log of what it did. A key whose action is any other kind loses that
 action, and the log says so: an extension cannot run deckd's own actions, such as a merge.
@@ -183,10 +199,11 @@ deckd sends it only after its own checks: an action of effect `do` only from a c
 per key, and a receipt written to `~/.deckd/receipts.jsonl` first.
 
 ```json
-{"jsonrpc":"2.0","id":7,"method":"action/run","params":{"kind":"reset","dryRun":false}}
+{"jsonrpc":"2.0","id":7,"method":"action/run","params":{"kind":"reset","id":"north","text":"all","label":"reset the count","dryRun":false}}
 {"jsonrpc":"2.0","id":7,"result":{"ok":true,"word":"RESET"}}
 ```
 
+- `kind`, `id`, `text` and `label` are the ones on the key's action; those the action did not have are left out.
 - `dryRun` is true in `deckd preview` (unless it was started with `-live`): say what you would do, and do nothing.
 - `word` replaces the key's words for 3 seconds: a word or two in capitals, at most 24 characters. `lines`, up to 4
   of up to 40 characters, show on the key for a moment instead.
@@ -204,7 +221,7 @@ not exited two seconds after its input closes is stopped, with any program it st
 | It cannot start, exits, does not answer `initialize` in 10 seconds, or speaks another protocol | Its tiles show its name and STOPPED in red, and the log says why. deckd starts it again a second later, then after 2, 4 and so on up to a minute; after five stops in five minutes it stays stopped until deckd starts again |
 | A line that is not JSON-RPC 2.0 or is over 1 MiB, a message with a field deckd cannot read (a face `kind` it does not have, `holdMs` over 5000), a notification deckd does not take, or keys for a tile or page it did not name | Dropped, and logged the first time. After 100 of them deckd stops it |
 | A key that would not draw whole: an unknown icon, words too long | Logged once, and drawn as it is |
-| An action's effect changed since deckd started (go before, do now, say) | That action is refused, RESTART DECKD, until deckd starts again |
+| An action's effect changed since deckd started (for example, `go` before and `do` now) | That action is refused, RESTART DECKD, until deckd starts again |
 
 ## Trying one
 
