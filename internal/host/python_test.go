@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/layout"
+	"github.com/topazoo/deckd/internal/wire"
 )
 
 // python is the Python a Mac has without Homebrew (3.9), else any python3; the test is skipped without one.
@@ -79,10 +81,11 @@ func TestTheCounters(t *testing.T) {
 		program func(*testing.T) []string
 		script  string
 		page    string
+		library bool // written with one of the libraries, which subscribe to all deckd has
 	}{
-		{"counter", py, "examples/protocol/counter.py", "count"},
-		{"counter-lib", py, "sdk/python/examples/counter.py", "counter"},
-		{"counter-ts", js, "sdk/typescript/examples/counter.mjs", "counter"},
+		{"counter", py, "examples/protocol/counter.py", "count", false},
+		{"counter-lib", py, "sdk/python/examples/counter.py", "counter", true},
+		{"counter-ts", js, "sdk/typescript/examples/counter.mjs", "counter", true},
 	} {
 		t.Run(c.script, func(t *testing.T) {
 			cfg, l := scriptExtension(t, c.name, c.program(t), c.script, "count", `{"start": 5}`)
@@ -94,6 +97,14 @@ func TestTheCounters(t *testing.T) {
 			})
 			if home[0].Face.State != "COUNTED" || home[0].Tap == nil || home[0].Tap.View != c.name+":"+c.page {
 				t.Fatalf("its key: %+v / %+v", home[0].Face, home[0].Tap)
+			}
+			if x := lookup(c.name); c.library && x != nil {
+				x.mu.Lock()
+				got := slices.Clone(x.man.Subscribe)
+				x.mu.Unlock()
+				if !slices.Equal(got, wire.Subscriptions) {
+					t.Fatalf("the library subscribes to %v; deckd has %v", got, wire.Subscriptions)
+				}
 			}
 			view := layout.View{Name: c.name + ":" + c.page, Entered: time.Now()}
 			var page [layout.N]layout.Key

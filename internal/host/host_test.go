@@ -423,6 +423,10 @@ func TestAManifestIsChecked(t *testing.T) {
 	if err := good.check(); err != nil {
 		t.Fatal(err)
 	}
+	good.Subscribe = wire.Subscriptions // everything deckd has
+	if err := good.check(); err != nil {
+		t.Fatal(err)
+	}
 	for _, bad := range []Manifest{
 		{Protocol: 2},
 		{Protocol: 1, Tiles: []string{"Now"}},
@@ -432,6 +436,41 @@ func TestAManifestIsChecked(t *testing.T) {
 	} {
 		if bad.check() == nil {
 			t.Errorf("took %+v", bad)
+		}
+	}
+}
+
+// An extension hears only what it subscribed to: subscribed to the call and the tabs, it gets those and nothing else,
+// whatever else deckd reads.
+func TestAnExtensionHearsOnlyWhatItSubscribedTo(t *testing.T) {
+	five := 40
+	all := wire.State{Page: "home", Chats: []wire.Chat{{ID: "a"}}, PullRequests: []wire.PullRequest{{Number: 1}},
+		Commands: []wire.Command{{ID: "c"}}, Usage: &wire.Usage{FiveHour: &five}, AWS: &wire.AWS{SignedIn: true},
+		Call: &wire.Call{App: "zoom", InCall: true}, Granola: &wire.Granola{Installed: true}, Slack: &wire.Slack{Badge: "1"},
+		Tabs: []wire.Tab{{ID: "Dia/w1/t1"}}, Meetings: []wire.Meeting{{Title: "x"}}, Mac: &wire.Mac{MicKnown: true}}
+	x := &ext{man: Manifest{Subscribe: []string{"call", "tabs"}}}
+	x.seeLocked(all)
+	v := x.view
+	if v.Call == nil || !v.Call.InCall || len(v.Tabs) != 1 || v.Page != "home" {
+		t.Fatalf("what it subscribed to: %+v", v)
+	}
+	if v.Chats != nil || v.PullRequests != nil || v.Commands != nil || v.Usage != nil || v.AWS != nil || v.Granola != nil ||
+		v.Slack != nil || v.Meetings != nil || v.Mac != nil {
+		t.Fatalf("more than it subscribed to: %+v", v)
+	}
+	for _, name := range wire.Subscriptions { // each name reaches its own part
+		x := &ext{man: Manifest{Subscribe: []string{name}}}
+		x.seeLocked(all)
+		b, err := json.Marshal(x.view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := got[name]; !ok || len(got) != 2 { // the page, and that part
+			t.Errorf("subscribed to %s: got %s", name, b)
 		}
 	}
 }

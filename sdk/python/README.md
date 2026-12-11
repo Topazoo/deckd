@@ -100,6 +100,39 @@ A tap does one thing: `opens`, `link`, `copy` or `on_press`. A name that is not 
 defined, naming the ones that are. `deckd.png(width, height, pixels)` makes PNG bytes from RGBA pixels, enough to
 draw a picture in plain Python.
 
+## What a key reads
+
+`deck`, which a key's methods get, holds what deckd sees: the same values deckd's own keys are drawn from.
+
+```python
+@deckd.tile
+class Meeting(deckd.Key):
+    icon = "users"
+
+    def title(self, deck):
+        return "MUTED" if deck.call.mic == "off" else "IN A CALL" if deck.call.in_call else "NO CALL"
+
+    def subtitle(self, deck):
+        return "RECORDING" if deck.granola.recording else ""
+```
+
+| `deck.` | |
+| --- | --- |
+| `chats`, `waiting_chats` | the Claude Code chats, and those that wait on you: `id`, `name`, `state`, `lane`, `waiting`, `since`, `folder`, `repo` |
+| `pull_requests` | `repo`, `number`, `title`, `link`, `open`, `checks`, `review`, `ready` |
+| `commands` | the commands chats offered you, newest chat first: `id`, `chat` (its id), `kind`, `verb`, `text`, `ready` (a hold on deckd's key would run it now) and `why` (what stops it) |
+| `usage` | Claude's use in percent: `five_hour` and `week` (`None` when not known), `five_hour_resets`, `week_resets` |
+| `aws` | `signed_in`, `until`, `unsure` |
+| `call` | `app`, `in_call`, `link`, `mic`, `camera`, `hand`, `sharing`, `can_leave`, `since`, `problem` |
+| `granola` | `installed`, `can_tell`, `recording`, `since` |
+| `slack` | `running`, `badge` |
+| `tabs` | `browser`, `id`, `title`, `link`, `front`, `pinned` |
+| `meetings` | the next day's meetings: `title`, `start`, `end`, `link` |
+| `mac` | `mic_known`, `mic_muted`, `awake_until` |
+| `page` | the page on show |
+
+Times are `datetime`s, or `None`. [The protocol](../../docs/protocol.md#state) says what each value means.
+
 ## When keys are drawn
 
 Every key is drawn again when deckd's state changes, after any press, every `refresh` seconds for a key that has it,

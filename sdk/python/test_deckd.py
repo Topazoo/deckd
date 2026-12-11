@@ -1,6 +1,7 @@
 """Tests of deckd.py: an extension served over pipes, as deckd talks to it. Run: python3 -m unittest test_deckd."""
 
 import base64
+import datetime
 import io
 import json
 import os
@@ -138,7 +139,8 @@ class ExtensionTest(unittest.TestCase):
         m = deck.start(settings={"start": 5})
         self.assertEqual(m, {"protocol": 1, "version": "1.0", "tiles": ["count"], "pages": ["counter"],
                              "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"}],
-                             "subscribe": ["chats", "pullRequests"]})
+                             "subscribe": ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola",
+                                           "slack", "tabs", "meetings", "mac"]})
         tile = deck.expect("tiles/set")["params"]
         self.assertEqual(started, [{"start": 5}])
         self.assertEqual(tile, {"tile": "count", "keys": [{
@@ -315,6 +317,42 @@ class DeclaringTest(unittest.TestCase):
         self.assertEqual((d.page, len(d.chats), len(d.waiting_chats), d.pull_requests[0].number), ("sky:week", 2, 1, 3))
         self.assertEqual(d.chats[0].since.microsecond, 500000)
         self.assertEqual(deckd.Deck().page, "home")
+
+    def test_everything_deckd_reads(self) -> None:
+        d = deckd.Deck({
+            "chats": [{"id": "s1", "name": "a"}],
+            "commands": [{"id": "c1", "chat": "s1", "kind": "merge", "verb": "MERGE", "text": "gh pr merge 3",
+                          "why": "NEEDS A REVIEW"}],
+            "usage": {"fiveHour": 31, "fiveHourResets": "2026-03-04T11:30:00Z", "week": None},
+            "aws": {"signedIn": True, "until": "2026-03-04T18:00:00.123456789-08:00"},
+            "call": {"app": "meet", "inCall": True, "mic": "off", "camera": "on", "hand": "down", "canLeave": True},
+            "granola": {"installed": True, "canTell": True, "recording": True},
+            "slack": {"running": True, "badge": "3"},
+            "tabs": [{"browser": "Dia", "id": "Dia/w1/t9", "title": "Meet", "front": True}],
+            "meetings": [{"title": "Standup", "start": "2026-03-04T11:00:00Z", "end": "2026-03-04T11:15:00Z"}],
+            "mac": {"micKnown": True, "micMuted": True},
+        })
+        self.assertEqual(d.chats[0].id, "s1")
+        c = d.commands[0]
+        self.assertEqual((c.id, c.chat, c.verb, c.ready, c.why), ("c1", "s1", "MERGE", False, "NEEDS A REVIEW"))
+        self.assertEqual((d.usage.five_hour, d.usage.week, d.usage.five_hour_resets.hour), (31, None, 11))
+        self.assertTrue(d.aws.signed_in)
+        self.assertEqual((d.aws.until.microsecond, d.aws.until.utcoffset()), (123456, datetime.timedelta(hours=-8)))
+        self.assertEqual((d.call.app, d.call.in_call, d.call.mic, d.call.camera, d.call.can_leave), ("meet", True, "off", "on", True))
+        self.assertTrue(d.granola.recording and d.granola.can_tell)
+        self.assertEqual((d.slack.badge, d.tabs[0].id, d.meetings[0].title), ("3", "Dia/w1/t9", "Standup"))
+        self.assertTrue(d.mac.mic_muted)
+        self.assertIsNone(d.mac.awake_until)
+        # Nothing subscribed to, or nothing read: empty lists, and values that say nothing is there.
+        e = deckd.Deck({})
+        self.assertEqual((e.commands, e.tabs, e.meetings, e.usage.week, e.call.in_call, e.aws.signed_in), ([], [], [], None, False, False))
+
+    def test_times(self) -> None:
+        self.assertEqual(deckd._time("2026-03-04T10:30:00Z").tzinfo, datetime.timezone.utc)
+        self.assertEqual(deckd._time("2026-03-04T10:30:00.1Z").microsecond, 100000)
+        self.assertEqual(deckd._time("2026-03-04T10:30:00.987654321+05:30").microsecond, 987654)
+        for bad in ("", None, "soon", "2026-13-04T10:30:00Z"):
+            self.assertIsNone(deckd._time(bad))
 
 
 class StdoutTest(unittest.TestCase):

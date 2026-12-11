@@ -2,6 +2,8 @@ package wire
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"sort"
 	"time"
@@ -178,8 +180,8 @@ func stateOf(in layout.Input) State {
 		s.Data[name] = v
 	}
 	for _, c := range in.Snap.Sessions {
-		s.Chats = append(s.Chats, Chat{Name: layout.DisplayName(c), State: c.State, Lane: Lane(c.Lane), Since: c.Since,
-			Folder: c.Cwd, Repo: c.Repo})
+		s.Chats = append(s.Chats, Chat{ID: c.ID, Name: layout.DisplayName(c), State: c.State, Lane: Lane(c.Lane),
+			Since: c.Since, Folder: c.Cwd, Repo: c.Repo})
 	}
 	keys := make([]string, 0, len(in.Snap.PRs))
 	for k := range in.Snap.PRs {
@@ -191,7 +193,59 @@ func stateOf(in layout.Input) State {
 		s.PullRequests = append(s.PullRequests, PullRequest{Repo: p.Repo, Number: p.Number, Title: p.Title, Link: p.URL,
 			Open: p.State == "OPEN", Checks: p.Checks, Review: p.Review, Ready: p.Ready})
 	}
+	for _, c := range layout.Commands(in) {
+		s.Commands = append(s.Commands, Command{ID: CommandID(c.Chat, c.Text), Chat: c.Chat, Kind: c.Kind, Verb: c.Verb,
+			Text: c.Text, Ready: c.Ready, Why: c.Why})
+	}
+	s.Usage = usageOf(in)
+	signedIn := !in.Snap.SSO.IsZero() && in.Now.Before(in.Snap.SSO)
+	s.AWS = &AWS{SignedIn: signedIn, Until: in.Snap.SSO, Unsure: !signedIn && in.Snap.SSOUnsure}
+	c := in.Apps.Call
+	s.Call = &Call{App: c.App, InCall: layout.InCall(in), Link: c.URL, Mic: c.Mic, Camera: c.Cam, Hand: c.Hand,
+		Sharing: c.Share, CanLeave: c.Leave, Since: c.Since, Problem: c.Err}
+	g := in.Apps.Granola
+	s.Granola = &Granola{Installed: g.Installed, CanTell: g.Known, Recording: g.Recording, Since: g.Since}
+	s.Slack = &Slack{Running: in.Apps.Slack.Running, Badge: in.Apps.Slack.Badge}
+	for _, t := range in.Apps.Browser.Tabs {
+		s.Tabs = append(s.Tabs, Tab{Browser: t.App, ID: t.Ref(), Title: t.Title, Link: t.URL, Front: t.Front, Pinned: t.Pinned})
+	}
+	for _, e := range in.Calendar.Events {
+		if !e.Declined && !e.AllDay {
+			s.Meetings = append(s.Meetings, Meeting{Title: e.Title, Start: e.Start, End: e.End, Link: e.Link})
+		}
+	}
+	m := in.Apps.MacMic
+	s.Mac = &Mac{MicKnown: m.Known, MicMuted: m.Known && m.Volume == 0}
+	if in.Now.Before(in.AwakeUntil) {
+		s.Mac.AwakeUntil = in.AwakeUntil
+	}
 	return s
+}
+
+// CommandID is what a command a chat offered goes by: the same while the chat offers it, and short.
+func CommandID(chat, text string) string {
+	h := sha256.Sum256([]byte(chat + "\x00" + text))
+	return hex.EncodeToString(h[:8])
+}
+
+// usageOf is Claude's use as the deck's key reads it: a limit whose reset time has passed is left out until new
+// figures come.
+func usageOf(in layout.Input) *Usage {
+	u := in.Snap.Usage
+	if u == nil {
+		return &Usage{}
+	}
+	passed := func(at time.Time) bool { return !at.IsZero() && !in.Now.Before(at) }
+	out := &Usage{FiveHourResets: u.FiveResetsAt, WeekResets: u.ResetsAt}
+	if u.Five != nil && !passed(u.FiveResetsAt) {
+		five := *u.Five
+		out.FiveHour = &five
+	}
+	if !passed(u.ResetsAt) {
+		week := u.Pct
+		out.Week = &week
+	}
+	return out
 }
 
 // framesFps is the rate frames play at: 10 a second when a face does not say.

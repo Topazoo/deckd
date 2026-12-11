@@ -85,7 +85,8 @@ test("a counter declared as keys and a page", async (t) => {
   ext.onStart(() => started.push({ ...ext.settings }));
   const r = rig(ext, t);
   assert.deepEqual(await r.start({ start: 5 }), { protocol: 1, version: "1.0", tiles: ["count"], pages: ["counter"],
-    actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }], subscribe: ["chats", "pullRequests"] });
+    actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }],
+    subscribe: ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "tabs", "meetings", "mac"] });
   assert.deepEqual((await r.expect("tiles/set")).params, { tile: "count", keys: [{
     face: { kind: "count", words: "5", state: "COUNTED", mark: "page" }, id: "count", tap: { kind: "page", page: "counter" } }] });
   assert.deepEqual(started, [{ start: 5 }]);
@@ -107,6 +108,43 @@ test("a counter declared as keys and a page", async (t) => {
   assert.deepEqual(await r.press("counter/add-one", false, true), { ok: true, word: "DRY RUN" });
   assert.equal(count, 0, "a dry run reached the code");
   assert.deepEqual(await r.press("nobody"), { ok: false, word: "GONE" });
+  await r.stop();
+});
+
+test("everything deckd reads", async (t) => {
+  const ext = new Extension();
+  let seen = null;
+  ext.page("look", (deck) => { seen = deck; return { title: "LOOK" }; });
+  const r = rig(ext, t);
+  await r.start({});
+  r.send("state", {
+    page: "look",
+    chats: [{ id: "s1", name: "a", lane: "decide" }],
+    commands: [{ id: "c1", chat: "s1", kind: "merge", verb: "MERGE", text: "gh pr merge 3", why: "NEEDS A REVIEW" }],
+    usage: { fiveHour: 31, fiveHourResets: "2026-03-04T11:30:00Z", week: null },
+    aws: { signedIn: true, until: "2026-03-04T18:00:00.123456789-08:00" },
+    call: { app: "meet", inCall: true, mic: "off", camera: "on", hand: "down", canLeave: true },
+    granola: { installed: true, canTell: true, recording: true },
+    slack: { running: true, badge: "3" },
+    tabs: [{ browser: "Dia", id: "Dia/w1/t9", title: "Meet", front: true }],
+    meetings: [{ title: "Standup", start: "2026-03-04T11:00:00Z", end: "2026-03-04T11:15:00Z" }],
+    mac: { micKnown: true, micMuted: true },
+  });
+  r.send("page/open", { page: "look" });
+  await r.expect("page/set");
+  assert.equal(seen.chats[0].id, "s1");
+  assert.deepEqual(seen.commands, [{ id: "c1", chat: "s1", kind: "merge", verb: "MERGE", text: "gh pr merge 3", ready: false, why: "NEEDS A REVIEW" }]);
+  assert.deepEqual([seen.usage.fiveHour, seen.usage.week, seen.usage.fiveHourResets.toISOString()], [31, null, "2026-03-04T11:30:00.000Z"]);
+  assert.deepEqual([seen.aws.signedIn, seen.aws.until.toISOString()], [true, "2026-03-05T02:00:00.123Z"]);
+  assert.deepEqual([seen.call.app, seen.call.inCall, seen.call.mic, seen.call.camera, seen.call.canLeave], ["meet", true, "off", "on", true]);
+  assert.deepEqual([seen.granola.recording, seen.slack.badge, seen.tabs[0].id, seen.meetings[0].title, seen.mac.micMuted],
+    [true, "3", "Dia/w1/t9", "Standup", true]);
+  assert.equal(seen.mac.awakeUntil, null);
+
+  r.send("state", { page: "look" }); // nothing subscribed to, or nothing read
+  r.send("page/open", { page: "look" });
+  await r.expect("page/set");
+  assert.deepEqual([seen.commands, seen.tabs, seen.usage.week, seen.call.inCall, seen.aws.signedIn, seen.aws.until], [[], [], null, false, false, null]);
   await r.stop();
 });
 

@@ -147,6 +147,7 @@ class Chat:
     """A Claude Code chat deckd sees."""
 
     def __init__(self, d: dict) -> None:
+        self.id: str = d.get("id", "")  # the chat's own id, which stays as long as the chat
         self.name: str = d.get("name", "")
         self.state: str = d.get("state", "")  # what it waits for or does: ANSWER?, YOUR TURN, WORKING...
         self.lane: str = d.get("lane", "")
@@ -176,8 +177,121 @@ class PullRequest:
         return f"PullRequest({self.repo!r}, {self.number})"
 
 
+class Command:
+    """A command a chat offered you (a line of its reply starting with "! "), as COMMANDS lists it."""
+
+    def __init__(self, d: dict) -> None:
+        self.id: str = d.get("id", "")  # the same while the chat offers it
+        self.chat: str = d.get("chat", "")  # the chat's id
+        self.kind: str = d.get("kind", "")  # merge, apply, approve, deploy, release, sso, script or command
+        self.verb: str = d.get("verb", "")  # what deckd's key says it does: MERGE, APPLY, RUN...
+        self.text: str = d.get("text", "")  # the command, without the "! "
+        self.ready: bool = d.get("ready", False)  # deckd's checks pass: a hold on its key would run it now
+        self.why: str = d.get("why", "")  # when not ready, what stops it: NEEDS A REVIEW...
+
+    def __repr__(self) -> str:
+        return f"Command({self.verb!r}, {self.text!r})"
+
+
+class Usage:
+    """How much of Claude's limits is used, in percent. None for a limit not read yet, or whose reset time has
+    passed (until new figures come), as on deckd's own key."""
+
+    def __init__(self, d: dict) -> None:
+        self.five_hour: Optional[int] = d.get("fiveHour")
+        self.five_hour_resets: Optional[datetime.datetime] = _time(d.get("fiveHourResets"))
+        self.week: Optional[int] = d.get("week")
+        self.week_resets: Optional[datetime.datetime] = _time(d.get("weekResets"))
+
+
+class AWS:
+    """The AWS sign-in."""
+
+    def __init__(self, d: dict) -> None:
+        self.signed_in: bool = d.get("signedIn", False)
+        self.until: Optional[datetime.datetime] = _time(d.get("until"))  # when the sign-in ends
+        self.unsure: bool = d.get("unsure", False)  # it ended, and AWS could not be asked whether it still works
+
+
+class Call:
+    """The Zoom, Meet or Teams call you are in, as deckd reads it."""
+
+    def __init__(self, d: dict) -> None:
+        self.app: str = d.get("app", "")  # zoom, meet or teams; "" when there is no call
+        self.in_call: bool = d.get("inCall", False)  # in the call itself, not a waiting room
+        self.link: str = d.get("link", "")  # meet and teams: the call page's address
+        self.mic: str = d.get("mic", "")  # on or off; "" when deckd cannot tell
+        self.camera: str = d.get("camera", "")  # likewise
+        self.hand: str = d.get("hand", "")  # up or down; "" when the call shows no hand
+        self.sharing: str = d.get("sharing", "")  # zoom: on or off; "" when deckd cannot tell
+        self.can_leave: bool = d.get("canLeave", False)
+        self.since: Optional[datetime.datetime] = _time(d.get("since"))
+        self.problem: str = d.get("problem", "")  # what keeps deckd from reading it: ASKING, ACCESSIBILITY or ALLOW
+
+
+class Granola:
+    """The Granola meeting notes app."""
+
+    def __init__(self, d: dict) -> None:
+        self.installed: bool = d.get("installed", False)
+        self.can_tell: bool = d.get("canTell", False)  # this Mac can say whether it records (macOS 14.2 and later)
+        self.recording: bool = d.get("recording", False)
+        self.since: Optional[datetime.datetime] = _time(d.get("since"))
+
+
+class Slack:
+    """The Slack app."""
+
+    def __init__(self, d: dict) -> None:
+        self.running: bool = d.get("running", False)
+        self.badge: str = d.get("badge", "")  # its Dock badge: a count, "•", or "" for none
+
+
+class Tab:
+    """A browser tab deckd sees."""
+
+    def __init__(self, d: dict) -> None:
+        self.browser: str = d.get("browser", "")  # as deckd's settings name it: Dia, Google Chrome...
+        self.id: str = d.get("id", "")
+        self.title: str = d.get("title", "")
+        self.link: str = d.get("link", "")
+        self.front: bool = d.get("front", False)  # the tab you are looking at
+        self.pinned: bool = d.get("pinned", False)
+
+    def __repr__(self) -> str:
+        return f"Tab({self.browser!r}, {self.title!r})"
+
+
+class Meeting:
+    """One of the next day's meetings from deckd's calendar feed, declined ones left out."""
+
+    def __init__(self, d: dict) -> None:
+        self.title: str = d.get("title", "")
+        self.start: Optional[datetime.datetime] = _time(d.get("start"))
+        self.end: Optional[datetime.datetime] = _time(d.get("end"))
+        self.link: str = d.get("link", "")  # its Meet, Zoom or Teams link
+
+    def __repr__(self) -> str:
+        return f"Meeting({self.title!r})"
+
+
+class Mac:
+    """The Mac's own microphone and sleep."""
+
+    def __init__(self, d: dict) -> None:
+        self.mic_known: bool = d.get("micKnown", False)  # the microphone's level has been read
+        self.mic_muted: bool = d.get("micMuted", False)  # its level is zero: no app hears you
+        self.awake_until: Optional[datetime.datetime] = _time(d.get("awakeUntil"))  # kept awake until then
+
+
+# What a Deck subscribes to: everything deckd has.
+_SUBSCRIBE = ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "tabs", "meetings", "mac"]
+
+
 class Deck:
-    """What a key may read of what deckd sees: the chats, the pull requests, and the page on show."""
+    """What a key may read of what deckd sees, the same values deckd's own keys are drawn from: the chats, the pull
+    requests, the commands chats offered, Claude's use, the AWS sign-in, the call, Granola, Slack, the browser tabs,
+    the day's meetings, the Mac, and the page on show."""
 
     def __init__(self, d: Optional[dict] = None) -> None:
         d = d or {}
@@ -185,6 +299,15 @@ class Deck:
         self.chats = [Chat(c) for c in d.get("chats") or []]
         self.waiting_chats = [c for c in self.chats if c.waiting]
         self.pull_requests = [PullRequest(p) for p in d.get("pullRequests") or []]
+        self.commands = [Command(c) for c in d.get("commands") or []]
+        self.usage = Usage(d.get("usage") or {})
+        self.aws = AWS(d.get("aws") or {})
+        self.call = Call(d.get("call") or {})
+        self.granola = Granola(d.get("granola") or {})
+        self.slack = Slack(d.get("slack") or {})
+        self.tabs = [Tab(t) for t in d.get("tabs") or []]
+        self.meetings = [Meeting(m) for m in d.get("meetings") or []]
+        self.mac = Mac(d.get("mac") or {})
 
 
 # Pictures
@@ -305,7 +428,7 @@ class Extension:
             self._reply(mid, _drop({"protocol": PROTOCOL, "version": self._version, "tiles": list(self.tiles),
                                     "pages": list(self.pages),
                                     "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"}],
-                                    "subscribe": ["chats", "pullRequests"]}))
+                                    "subscribe": _SUBSCRIBE}))
         elif method == "initialized":
             with self._lock:
                 for fn in self._starts:
@@ -550,10 +673,17 @@ def _drop(d: dict, keep: tuple = ()) -> dict:
 
 
 def _time(s: Any) -> Optional[datetime.datetime]:
-    """An RFC 3339 time as deckd writes it, to the microsecond: Python 3.9 reads six digits and no Z."""
+    """An RFC 3339 time as deckd writes it, to the microsecond: Python 3.9 reads exactly six digits of a second, and
+    no Z. None for anything else."""
     if not s:
         return None
-    text = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], str(s)).replace("Z", "+00:00")
+    text = str(s).replace("Z", "+00:00")
+    dot = text.find(".")
+    if dot >= 0:  # deckd writes up to nine digits: pad or cut them to six
+        end = dot + 1
+        while end < len(text) and text[end].isdigit():
+            end += 1
+        text = text[:dot + 1] + (text[dot + 1:end] + "000000")[:6] + text[end:]
     try:
         return datetime.datetime.fromisoformat(text)
     except ValueError:

@@ -225,7 +225,7 @@ func deckOf(s wire.State) Deck {
 	d := Deck{Now: s.Now, Page: s.Page, Data: s.Data}
 	for _, c := range s.Chats {
 		st := statusOf(c.Lane)
-		ch := Chat{Name: c.Name, State: c.State, Status: st, Waiting: st == YourTurn || st == Decide, Since: c.Since,
+		ch := Chat{ID: c.ID, Name: c.Name, State: c.State, Status: st, Waiting: st == YourTurn || st == Decide, Since: c.Since,
 			Folder: c.Folder, Repo: c.Repo}
 		d.Chats = append(d.Chats, ch)
 		if ch.Waiting {
@@ -236,7 +236,43 @@ func deckOf(s wire.State) Deck {
 		d.PullRequests = append(d.PullRequests, PullRequest{Repo: p.Repo, Number: p.Number, Title: p.Title, Link: p.Link,
 			Open: p.Open, Checks: p.Checks, Review: p.Review, Ready: p.Ready})
 	}
+	for _, c := range s.Commands {
+		d.Commands = append(d.Commands, Command(c))
+	}
+	if u := s.Usage; u != nil {
+		d.Usage = Usage{FiveHour: copyInt(u.FiveHour), FiveHourResets: u.FiveHourResets, Week: copyInt(u.Week), WeekResets: u.WeekResets}
+	}
+	if a := s.AWS; a != nil {
+		d.AWS = AWS(*a)
+	}
+	if c := s.Call; c != nil {
+		d.Call = Call(*c)
+	}
+	if g := s.Granola; g != nil {
+		d.Granola = Granola(*g)
+	}
+	if sl := s.Slack; sl != nil {
+		d.Slack = Slack(*sl)
+	}
+	for _, t := range s.Tabs {
+		d.Tabs = append(d.Tabs, Tab(t))
+	}
+	for _, m := range s.Meetings {
+		d.Meetings = append(d.Meetings, Meeting{Title: m.Title, Start: m.Start, End: m.End, Link: m.Link})
+	}
+	if m := s.Mac; m != nil {
+		d.Mac = Mac(*m)
+	}
 	return d
+}
+
+// copyInt is a copy of what p points to, or nil: a key reading the deck's figures cannot change them for another.
+func copyInt(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 func statusOf(l wire.Lane) Status {

@@ -149,7 +149,8 @@ func TestProblems(t *testing.T) {
 	}
 }
 
-// What a key reads: chats with their status and whether they wait on you, pull requests, sources' data.
+// What a key reads: chats with their status and whether they wait on you, pull requests, sources' data, and the
+// rest of what deckd reads (commands, Claude's use, AWS, the call, Granola, Slack, tabs, meetings, the Mac).
 func TestWhatAKeyReads(t *testing.T) {
 	now := time.Now()
 	d := deckOf(wire.State{Now: now, Page: "home", Data: map[string]any{"sky": 1},
@@ -158,6 +159,27 @@ func TestWhatAKeyReads(t *testing.T) {
 	if len(d.Chats) != 2 || len(d.WaitingChats) != 1 || d.WaitingChats[0].Name != "a" || d.Chats[1].Status != Busy ||
 		d.PullRequests[0].Number != 3 || d.Data["sky"] != 1 || d.Page != "home" || !d.Now.Equal(now) {
 		t.Fatalf("%+v", d)
+	}
+	five := 31
+	d = deckOf(wire.State{Chats: []wire.Chat{{ID: "s1"}},
+		Commands: []wire.Command{{ID: "c1", Chat: "s1", Kind: "merge", Verb: "MERGE", Text: "gh pr merge 3", Why: "NEEDS A REVIEW"}},
+		Usage:    &wire.Usage{FiveHour: &five, FiveHourResets: now}, AWS: &wire.AWS{SignedIn: true, Until: now},
+		Call:    &wire.Call{App: "meet", InCall: true, Mic: "off", Camera: "on", CanLeave: true},
+		Granola: &wire.Granola{Installed: true, Recording: true}, Slack: &wire.Slack{Running: true, Badge: "3"},
+		Tabs:     []wire.Tab{{Browser: "Dia", ID: "Dia/w1/t9", Front: true}},
+		Meetings: []wire.Meeting{{Title: "Standup", Start: now}}, Mac: &wire.Mac{MicKnown: true, MicMuted: true}})
+	if d.Chats[0].ID != "s1" || d.Commands[0] != (Command{ID: "c1", Chat: "s1", Kind: "merge", Verb: "MERGE", Text: "gh pr merge 3", Why: "NEEDS A REVIEW"}) ||
+		d.Usage.FiveHour == nil || *d.Usage.FiveHour != 31 || d.Usage.Week != nil || !d.AWS.SignedIn || !d.Call.InCall ||
+		d.Call.Mic != "off" || !d.Granola.Recording || d.Slack.Badge != "3" || d.Tabs[0].ID != "Dia/w1/t9" ||
+		d.Meetings[0].Title != "Standup" || !d.Mac.MicMuted {
+		t.Fatalf("what deckd reads: %+v", d)
+	}
+	*d.Usage.FiveHour = 99
+	if five != 31 {
+		t.Fatal("a key changed deckd's own figure")
+	}
+	if e := deckOf(wire.State{}); e.Usage.Week != nil || e.Call.InCall || e.AWS.SignedIn || len(e.Tabs) != 0 {
+		t.Fatalf("nothing read: %+v", e)
 	}
 	if a := argsOf(argsID(Args{"city": "north", "day": "mon"})); a["city"] != "north" || a["day"] != "mon" {
 		t.Fatalf("args back: %v", a)

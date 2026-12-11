@@ -107,18 +107,28 @@ func (o Opening) With(args Args) Opening { return Opening{page: o.page, args: ar
 // Page is the name of the page it opens: "" for none.
 func (o Opening) Page() string { return o.page }
 
-// Deck is what a key may read of what deckd sees, as it draws.
+// Deck is what a key may read of what deckd sees, as it draws: the same values deckd's own keys are drawn from.
 type Deck struct {
 	Now          time.Time
 	Page         string // the page on show: "home", or a page's name
 	Chats        []Chat
 	WaitingChats []Chat // the chats that wait on you
 	PullRequests []PullRequest
+	Commands     []Command      // the commands chats offered you, newest chat first
+	Usage        Usage          // how much of Claude's limits is used
+	AWS          AWS            // the AWS sign-in
+	Call         Call           // the Zoom, Meet or Teams call you are in
+	Granola      Granola        // the Granola meeting notes app
+	Slack        Slack          // the Slack app
+	Tabs         []Tab          // the browser tabs deckd sees
+	Meetings     []Meeting      // the next day's meetings from the calendar feed, declined ones left out
+	Mac          Mac            // the Mac's own microphone and sleep
 	Data         map[string]any // what each Source published last, by its name
 }
 
 // Chat is a Claude Code chat deckd sees.
 type Chat struct {
+	ID      string    // the chat's own id, which stays as long as the chat
 	Name    string    // as deckd names it on its key
 	State   string    // what it waits for or does: ANSWER?, YOUR TURN, WORKING...
 	Status  Status    // what its key's colour says
@@ -138,6 +148,85 @@ type PullRequest struct {
 	Checks string // pass, fail, pending or none
 	Review string // APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED or ""
 	Ready  bool   // nothing stands in the way of merging it
+}
+
+// Command is a command a chat offered you (a line of its reply starting with "! "), as COMMANDS lists it.
+type Command struct {
+	ID    string // the same while the chat offers it
+	Chat  string // the chat's ID
+	Kind  string // merge, apply, approve, deploy, release, sso, script or command
+	Verb  string // what deckd's key says it does: MERGE, APPLY, RUN...
+	Text  string // the command, without the "! "
+	Ready bool   // deckd's checks pass: a hold on its key would run it now
+	Why   string // when not ready, what stops it: NEEDS A REVIEW...
+}
+
+// Usage is how much of Claude's limits is used, in percent. A limit not read yet, or whose reset time has passed
+// (until new figures come, as on deckd's own key), is nil.
+type Usage struct {
+	FiveHour       *int
+	FiveHourResets time.Time
+	Week           *int
+	WeekResets     time.Time
+}
+
+// AWS is the AWS sign-in.
+type AWS struct {
+	SignedIn bool
+	Until    time.Time // when the sign-in ends
+	Unsure   bool      // it ended, and AWS could not be asked whether it still works (offline, say)
+}
+
+// Call is the Zoom, Meet or Teams call you are in, as deckd reads it.
+type Call struct {
+	App      string    // zoom, meet or teams; "" when there is no call
+	InCall   bool      // in the call itself, not a waiting room: deckd shows its keys
+	Link     string    // meet and teams: the call page's address
+	Mic      string    // on or off; "" when deckd cannot tell
+	Camera   string    // likewise
+	Hand     string    // up or down; "" when the call shows no hand
+	Sharing  string    // zoom: on or off; "" when deckd cannot tell
+	CanLeave bool      // the call shows a way to leave
+	Since    time.Time // when deckd first saw it
+	Problem  string    // what keeps deckd from reading it: ASKING, ACCESSIBILITY or ALLOW
+}
+
+// Granola is the Granola meeting notes app.
+type Granola struct {
+	Installed bool
+	CanTell   bool // this Mac can say whether it records (macOS 14.2 and later)
+	Recording bool // one of its processes takes audio input
+	Since     time.Time
+}
+
+// Slack is the Slack app.
+type Slack struct {
+	Running bool
+	Badge   string // its Dock badge: a count, "•", or "" for none
+}
+
+// Tab is a browser tab deckd sees.
+type Tab struct {
+	Browser string // as deckd's settings name it: Dia, Google Chrome...
+	ID      string
+	Title   string
+	Link    string
+	Front   bool // the tab you are looking at
+	Pinned  bool
+}
+
+// Meeting is one of the next day's meetings from deckd's calendar feed.
+type Meeting struct {
+	Title      string
+	Start, End time.Time
+	Link       string // its Meet, Zoom or Teams link
+}
+
+// Mac is the Mac's own microphone and sleep.
+type Mac struct {
+	MicKnown   bool      // the microphone's level has been read
+	MicMuted   bool      // its level is zero: no app hears you
+	AwakeUntil time.Time // kept awake (KEEP AWAKE) until then; zero when it may sleep
 }
 
 // Outcome is what a press did, as Press reports it: whether it worked, and the word the key showed.

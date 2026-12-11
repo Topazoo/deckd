@@ -171,7 +171,7 @@ export class Extension {
         Object.assign(this.settings, params.settings || {});
         this._cache = join(homedir(), ".deckd", "extensions", this.name || "extension");
         this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], pages: [...this.pages.keys()],
-          actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }], subscribe: ["chats", "pullRequests"] }));
+          actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }], subscribe: SUBSCRIBE }));
         break;
       case "initialized":
         for (const fn of this._starts) {
@@ -409,19 +409,47 @@ function drop(o) {
 
 const LANES = Object.fromEntries(Object.entries(STATUSES).map(([s, l]) => [l, s]));
 
-/** What a key may read of what deckd sees. */
+/** What a deck subscribes to: everything deckd has. */
+const SUBSCRIBE = ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "tabs", "meetings", "mac"];
+
+/** A time as deckd writes it (RFC 3339), or null for none or one that cannot be read. */
+function timeOf(v) {
+  if (!v) return null;
+  const t = new Date(v);
+  return Number.isNaN(t.getTime()) ? null : t;
+}
+
+/** A percent, or null for a limit not known. */
+function pctOf(v) {
+  return typeof v === "number" ? v : null;
+}
+
+/** What a key may read of what deckd sees: the same values deckd's own keys are drawn from. */
 function deckOf(d) {
   const chats = (d.chats || []).map((c) => {
     const status = LANES[c.lane || ""] || "idle";
-    return { name: c.name || "", state: c.state || "", status, waiting: status === "your-turn" || status === "decide",
-      since: c.since ? new Date(c.since) : null, folder: c.folder || "", repo: c.repo || "" };
+    return { id: c.id || "", name: c.name || "", state: c.state || "", status, waiting: status === "your-turn" || status === "decide",
+      since: timeOf(c.since), folder: c.folder || "", repo: c.repo || "" };
   });
+  const u = d.usage || {}, a = d.aws || {}, c = d.call || {}, g = d.granola || {}, s = d.slack || {}, m = d.mac || {};
   return {
     page: d.page || "home",
     chats,
     waitingChats: chats.filter((c) => c.waiting),
     pullRequests: (d.pullRequests || []).map((p) => ({ repo: p.repo || "", number: p.number || 0, title: p.title || "", link: p.link || "",
       open: !!p.open, checks: p.checks || "", review: p.review || "", ready: !!p.ready })),
+    commands: (d.commands || []).map((x) => ({ id: x.id || "", chat: x.chat || "", kind: x.kind || "", verb: x.verb || "",
+      text: x.text || "", ready: !!x.ready, why: x.why || "" })),
+    usage: { fiveHour: pctOf(u.fiveHour), fiveHourResets: timeOf(u.fiveHourResets), week: pctOf(u.week), weekResets: timeOf(u.weekResets) },
+    aws: { signedIn: !!a.signedIn, until: timeOf(a.until), unsure: !!a.unsure },
+    call: { app: c.app || "", inCall: !!c.inCall, link: c.link || "", mic: c.mic || "", camera: c.camera || "", hand: c.hand || "",
+      sharing: c.sharing || "", canLeave: !!c.canLeave, since: timeOf(c.since), problem: c.problem || "" },
+    granola: { installed: !!g.installed, canTell: !!g.canTell, recording: !!g.recording, since: timeOf(g.since) },
+    slack: { running: !!s.running, badge: s.badge || "" },
+    tabs: (d.tabs || []).map((t) => ({ browser: t.browser || "", id: t.id || "", title: t.title || "", link: t.link || "",
+      front: !!t.front, pinned: !!t.pinned })),
+    meetings: (d.meetings || []).map((x) => ({ title: x.title || "", start: timeOf(x.start), end: timeOf(x.end), link: x.link || "" })),
+    mac: { micKnown: !!m.micKnown, micMuted: !!m.micMuted, awakeUntil: timeOf(m.awakeUntil) },
   };
 }
 

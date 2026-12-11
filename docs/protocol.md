@@ -100,7 +100,7 @@ answer is the manifest:
 | `version` | its own version, for `deckd doctor` |
 | `tiles`, `pages` | its tiles and pages, each named once: lower-case letters, digits and dashes, at most 32 |
 | `actions` | its kinds of action, named the same way, each with its `effect`: `go` for one that opens, brings forward or copies, which a tap may run; `do` for one that changes something, which only a completed hold runs |
-| `subscribe` | what it wants of deckd's state: `chats`, `pullRequests`, both, or neither |
+| `subscribe` | what it wants of deckd's state, any of: `chats`, `pullRequests`, `commands`, `usage`, `aws`, `call`, `granola`, `slack`, `tabs`, `meetings`, `mac` (see [state](#state)) |
 
 Then deckd sends `initialized`, and the extension's keys show. Send keys only after the answer: deckd does not yet
 know the extension's tiles before it, so it drops any keys that come earlier and counts each toward the 100 lines that
@@ -196,10 +196,13 @@ its keys or pages is on show:
 {"jsonrpc":"2.0","method":"state","params":{"page":"home","chats":[{"name":"cloud survey","state":"ANSWER?","lane":"decide","since":"2026-03-04T10:30:00Z","folder":"/Users/you/repos/sky","repo":"sky"}]}}
 ```
 
-`page` and `id` are the page on show. A list it did not subscribe to, or an empty one, is left out.
+`page` and `id` are the page on show. Each part is what deckd's own keys are drawn from, so what an extension reads
+says what they say. A list it did not subscribe to, or an empty one, is left out; any other part is there whenever it
+subscribed to it. Times are RFC 3339, and one that is not known is left out.
 
-| A chat | |
+| A chat (`chats`) | |
 | --- | --- |
+| `id` | the chat's own id, which stays as long as the chat |
 | `name` | as deckd names it on its key |
 | `state` | what it waits for or does: ANSWER?, YOUR TURN, WORKING... |
 | `lane` | what its key's colour says |
@@ -207,7 +210,7 @@ its keys or pages is on show:
 | `folder` | where it runs |
 | `repo` | its repository's name, when it runs in one |
 
-| A pull request | |
+| A pull request (`pullRequests`) | |
 | --- | --- |
 | `repo` | owner/name |
 | `number`, `title`, `link` | |
@@ -215,6 +218,70 @@ its keys or pages is on show:
 | `checks` | `pass`, `fail`, `pending` or `none` |
 | `review` | `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or left out |
 | `ready` | nothing stands in the way of merging it |
+
+| A command a chat offered you (`commands`), newest chat first | |
+| --- | --- |
+| `id` | the same while the chat offers it |
+| `chat` | the chat's `id` |
+| `kind` | `merge`, `apply`, `approve`, `deploy`, `release`, `sso`, `script` or `command` |
+| `verb` | what deckd's key says it does: MERGE, APPLY, RUN... |
+| `text` | the command, without the `! ` |
+| `ready` | deckd's checks pass: a hold on its key on COMMANDS would run it now |
+| `why` | when not ready, what stops it, as that key says: NEEDS A REVIEW...; left out when that kind of hold is off |
+
+| `usage` | how much of Claude's limits is used, in percent |
+| --- | --- |
+| `fiveHour`, `week` | the five-hour and weekly limits; `null` when not read yet, or once its reset time has passed until new figures come |
+| `fiveHourResets`, `weekResets` | when each resets |
+
+| `aws` | the AWS sign-in |
+| --- | --- |
+| `signedIn` | the sign-in has not ended |
+| `until` | when it ends |
+| `unsure` | it ended, and AWS could not be asked whether it still works (offline, say) |
+
+| `call` | the Zoom, Meet or Teams call you are in |
+| --- | --- |
+| `app` | `zoom`, `meet` or `teams`; `""` when there is no call |
+| `inCall` | in the call itself, not a waiting room: deckd shows its keys |
+| `link` | Meet and Teams: the call page's address |
+| `mic`, `camera` | `on` or `off`; `""` when deckd cannot tell |
+| `hand` | `up` or `down`; `""` when the call shows no hand |
+| `sharing` | Zoom: `on` or `off`; `""` when deckd cannot tell |
+| `canLeave` | the call shows a way to leave |
+| `since` | when deckd first saw it |
+| `problem` | what keeps deckd from reading it: `ASKING`, `ACCESSIBILITY` or `ALLOW` |
+
+| `granola` | the Granola meeting notes app |
+| --- | --- |
+| `installed` | it is on this Mac |
+| `canTell` | this Mac can say whether it records (macOS 14.2 and later) |
+| `recording` | one of its processes takes audio input |
+| `since` | when that began |
+
+| `slack` | the Slack app |
+| --- | --- |
+| `running` | it is open |
+| `badge` | its Dock badge: a count, `•`, or `""` for none |
+
+| A tab (`tabs`) | |
+| --- | --- |
+| `browser` | as deckd's settings name it: Dia, Google Chrome... |
+| `id` | the same while the tab is open |
+| `title`, `link` | |
+| `front` | the tab you are looking at |
+| `pinned` | |
+
+| A meeting (`meetings`), the next day's from deckd's calendar feed | |
+| --- | --- |
+| `title`, `start`, `end` | declined and all-day meetings are left out |
+| `link` | its Meet, Zoom or Teams link |
+
+| `mac` | the Mac itself |
+| --- | --- |
+| `micKnown` | the microphone's level has been read |
+| `micMuted` | its level is zero: no app hears you |
+| `awakeUntil` | kept awake (KEEP AWAKE) until then |
 
 ### action/run
 
