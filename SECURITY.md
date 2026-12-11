@@ -1,7 +1,8 @@
 # Security
 
 deckd runs on your Mac, reads what your Claude Code sessions are doing, and can run a few things for you when
-you hold a key: a `gh pr merge`, an Atlantis apply, an AWS SSO sign-in, a new Claude Code session from a copied link.
+you hold a key: a `gh pr merge`, an Atlantis apply, an approval of a deployment that waits for you, an AWS SSO
+sign-in, a new Claude Code session from a copied link.
 This page says what it reads, what it can change, what it trusts, and how each of those is checked.
 
 ## Reporting a problem
@@ -19,6 +20,7 @@ Only the latest release is supported.
 | Which Claude Code sessions are running | `~/.claude/sessions/<pid>.json`, the process table | the session keys |
 | What each session is doing | its transcript in `~/.claude/projects` (read only, from the end) | states, questions, offered commands, links |
 | Your pull requests | `gh` (your own sign-in; the deck never sees the token) | PR status and gates |
+| GitHub Actions runs a chat links to | `gh api` (your own sign-in): the run, its environments waiting for review, and its review history | whether a run waits for your approval, and whether yours went in |
 | Your browser tabs: title and address | AppleScript, only in the browsers your settings name (`browser`, `browsers`); incognito windows of Chrome and the browsers built on it are left out | the tabs page, and a link opening in the tab that already shows it |
 | When your AWS sign-in runs out | `expiresAt` in `~/.aws/sso/cache`; the token itself is never kept or logged | the sign-in key |
 | Idle time and screen lock | `ioreg` | the away face, and nothing runs while the screen is locked; while it is locked or no deckd key shows, the deck reads less: no browser, mic or call scripts, and Terminal's front tab at most once a minute |
@@ -53,6 +55,7 @@ On top of that, each kind of Do is off until your settings turn it on:
 |---|---|---|
 | merge | `"gates": ["merge"]` | the gate check below; the head commit must still be the one the key showed (`--match-head-commit`); `--admin` and `--auto` are never run from a key |
 | apply | `"gates": ["apply"]` | the gate check below; project, folder and workspace names are checked before they go into the comment |
+| approve a deployment | `"gates": ["deploy"]` | read again when the hold completes: the run is still at the commit the key showed, the environment still waits for review, and GitHub says you may approve it (`current_user_can_approve`); a key drawn from a read of GitHub more than 3 minutes old does not approve; the deck must know your GitHub login. It goes in as the API call the deck built (`gh api` to the run's `pending_deployments`, with that one environment's id), typed into the chat that linked the run only under the run-in-chat checks, never a line from the chat; APPROVED only once the run's review history shows your approval |
 | sign-in | an SSO session in your settings or `~/.aws/config` | the approval in the browser stays yours |
 | new session | a launcher in your settings | the link must match your launcher's pattern and hold only letters, digits and `./_?=&%:+~#-` |
 | script hold | a `hold` command in your settings | the command comes from your settings only, never from what the script prints |

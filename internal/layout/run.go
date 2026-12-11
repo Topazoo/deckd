@@ -107,7 +107,7 @@ func openOffers(s live.SessionSnap) []live.GateSnap {
 // or a chain of them, which go in as the deck checked them (inChat).
 func runsInChat(g live.GateSnap) bool {
 	switch g.Gate.Kind {
-	case gates.Merge, gates.Apply, gates.Batch:
+	case gates.Merge, gates.Apply, gates.Batch, gates.Deploy:
 		return false
 	}
 	return true
@@ -126,6 +126,15 @@ func runAction(s live.SessionSnap, g live.GateSnap, name string) *Action {
 // apply among its offers, a question, a permission) and while the chat cannot take the keys (busy, an old Claude
 // Code, a long command): those keep their tap to the chat and the hold that sets a chat aside.
 func commandPress(in Input, s live.SessionSnap, name string) (tap, hold *Action, word, ident string) {
+	if s.Lane == model.LaneDecide && !s.Signing && !in.Mem.setAside(s) {
+		// A run that waits for your approval, the one thing the chat waits on: the hold approves it (note 81), as
+		// its key on COMMANDS does.
+		if k, ok := approvalOf(in, s, name); ok && k.Hold != nil {
+			if verb, _, _ := strings.Cut(s.State, " +"); verb == "APPROVE" {
+				return nil, k.Hold, k.Face.HoldWord, "chat:" + s.ID + ":" + k.Ident
+			}
+		}
+	}
 	if !in.Cfg.GateOn("run") || s.Lane != model.LaneDecide || s.Signing || in.Mem.setAside(s) {
 		return nil, nil, "", ""
 	}
@@ -156,6 +165,11 @@ func commandPress(in Input, s live.SessionSnap, name string) (tap, hold *Action,
 // does not work (note 87). Nil while running in chats is off, for a chat with several commands (a tap opens them) or
 // a merge or an apply among them (its PR or plan page holds those), and while nothing stops the command.
 func commandNoHold(in Input, s live.SessionSnap) *Refusal {
+	if s.Lane == model.LaneDecide && !s.Signing && !in.Mem.setAside(s) {
+		if k, ok := approvalOf(in, s, DisplayName(s)); ok && k.Hold == nil {
+			return k.NoHold // CAN'T APPROVE, CHAT IS BUSY; nil with "deploy" off: the hold sets the chat aside
+		}
+	}
 	if !in.Cfg.GateOn("run") || s.Signing || in.Mem.setAside(s) {
 		return nil
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -390,6 +391,26 @@ func (h *Hub) prKeys() (keys, gateKeys []string) {
 	return keys, gateKeys
 }
 
+// runKeys are the runs that offered deploy gates name (keys), and among them those GitHub last said wait for your
+// approval (waiting), which are read as often as an offered gate's PR.
+func (h *Hub) runKeys() (keys, waiting []string) {
+	seen := map[string]bool{}
+	for _, id := range h.ids() {
+		for _, g := range gatesOf(h.sessions[id]) {
+			k := g.RunKey()
+			if k == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			keys = append(keys, k)
+			if r, ok := h.runs[k]; ok && len(r.Approvable()) > 0 {
+				waiting = append(waiting, k)
+			}
+		}
+	}
+	return keys, waiting
+}
+
 // githubPlan decides which PRs the GitHub loop reads: a PR a chat just named at once, the PRs of offered gates every
 // githubGateEvery, and the rest every githubEvery, except merged PRs, which cannot change. Reading every PR every 15 s
 // while any command was offered cost about 400 MB an hour at 60 PRs (audit 2026-12-08), and a chat's whole transcript
@@ -440,8 +461,8 @@ func (p *githubPlan) next(now time.Time, keys, gateKeys []string, merged func(st
 }
 
 func (h *Hub) githubLoop(ctx context.Context, send func(func(*Hub)), kick <-chan struct{}) {
-	var plan githubPlan
-	lastErr := ""
+	var plan, runPlan githubPlan // runPlan reads the runs chats linked to, as plan does PRs: a completed run is done
+	lastErr, lastRunErr := "", ""
 	t := time.NewTicker(time.Second) // checks whether a read is due; a read itself is rare
 	defer t.Stop()
 	for {
@@ -453,8 +474,34 @@ func (h *Hub) githubLoop(ctx context.Context, send func(func(*Hub)), kick <-chan
 				merged[k] = true
 			}
 		}
+		runKeys, waiting := h.runKeys()
+		completed := map[string]bool{}
+		for _, k := range runKeys {
+			if r, ok := h.runs[k]; ok && r.Status == "completed" {
+				completed[k] = true
+			}
+		}
 		h.mu.Unlock()
 		plan.quiet = h.quiet()
+		runPlan.quiet = plan.quiet
+		if want := runPlan.next(time.Now(), runKeys, waiting, func(k string) bool { return completed[k] }); len(want) > 0 {
+			runs, err := github.FetchRuns(ctx, h.cfg.Run, want, h.cfg.Now())
+			if msg := errText(err); msg != lastRunErr {
+				if msg != "" {
+					h.cfg.Log("github: %s", msg)
+				}
+				lastRunErr = msg
+			}
+			send(func(h *Hub) {
+				maps.Copy(h.runs, runs)
+				keep, _ := h.runKeys()
+				for k := range h.runs {
+					if !slices.Contains(keep, k) { // no chat offers it any more
+						delete(h.runs, k)
+					}
+				}
+			})
+		}
 		if want := plan.next(time.Now(), keys, gateKeys, func(k string) bool { return merged[k] }); len(want) > 0 {
 			prs, err := github.Fetch(ctx, h.cfg.Run, want, h.cfg.Now())
 			if msg := errText(err); msg != lastErr {
@@ -478,6 +525,7 @@ func (h *Hub) githubLoop(ctx context.Context, send func(func(*Hub)), kick <-chan
 		case <-t.C:
 		case <-kick:
 			plan.kick()
+			runPlan.kick()
 		}
 	}
 }

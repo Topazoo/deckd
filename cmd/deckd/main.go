@@ -301,7 +301,8 @@ func previewCmd(args []string) int {
 	approver := auto.New(cfg.AutoApprove, github.GH, github.Run, filepath.Join(stateDir(), "automations.json"), nil, kick).ReadOnly()
 	meetings := calendar.New(calendar.KeychainFeed, cfg.CalendarEmail, kick)
 	env := &actions.Env{Cfg: cfg, Receipts: receipts, Hub: hub, Snap: hub.Snapshot,
-		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(), DryRun: !*live_,
+		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec,
+		FetchRun: actions.RunFetcher(github.Run), Reviews: actions.ReviewFetcher(github.Run), Run: actions.SystemRunner(), DryRun: !*live_,
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	scriptRunner := scripts.New(cfg, kick)
 	extSources := sources.Start(ctx, kick)
@@ -684,7 +685,7 @@ func doctor() int {
 		say(false, "grid", p)
 	}
 	if len(cfg.Gates) == 0 {
-		fmt.Printf("     %-16s %s\n", "gates", "off: gate keys show status only (settings \"gates\": merge, apply)")
+		fmt.Printf("     %-16s %s\n", "gates", "off: gate keys show status only (settings \"gates\": merge, apply, run, deploy)")
 	} else {
 		fmt.Printf("     %-16s %s\n", "gates", strings.Join(cfg.Gates, ", ")+": a completed hold runs them")
 	}
@@ -946,7 +947,8 @@ func plugin(args []string) int {
 		}
 	})
 	env := &actions.Env{Cfg: cfg, Receipts: receipts, Hub: hub, Snap: hub.Snapshot,
-		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec, Run: actions.SystemRunner(),
+		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec,
+		FetchRun: actions.RunFetcher(github.Run), Reviews: actions.ReviewFetcher(github.Run), Run: actions.SystemRunner(),
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	var once sync.Map
 	var overflows atomic.Int64

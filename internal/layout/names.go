@@ -228,6 +228,9 @@ func linkName(l live.LinkSnap) string {
 
 // moot reports whether a gate's PRs are all closed or merged: done by hand or elsewhere.
 func moot(g live.GateSnap) bool {
+	if g.Gate.Kind == gates.Deploy { // a run asks nothing of you unless GitHub says it waits for your approval
+		return g.Check.Refusal != ""
+	}
 	if len(g.PRs) == 0 {
 		return false
 	}

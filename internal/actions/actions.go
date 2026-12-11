@@ -23,6 +23,7 @@ import (
 
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/engine/gates"
+	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/intake/safe"
 	"github.com/topazoo/deckd/internal/layout"
@@ -104,6 +105,9 @@ type Env struct {
 	Snap     func() live.Snapshot
 	Fetch    gates.Fetcher
 	Exec     gates.Exec
+	// FetchRun and Reviews read a GitHub Actions run, and its review history, for an approval's hold (note 96).
+	FetchRun gates.RunFetcher
+	Reviews  func(ctx context.Context, repo string, id int64) ([]github.Review, error)
 	Run      Runner // starts outside programs; replaced in tests
 	DryRun   bool   // write receipts and say what would run, run nothing
 	Now      func() time.Time

@@ -553,6 +553,20 @@ func Fetcher(run github.Runner) gates.Fetcher {
 	}
 }
 
+// RunFetcher reads one GitHub Actions run with run (gh), as GitHub says now, for an approval's hold.
+func RunFetcher(run github.Runner) gates.RunFetcher {
+	return func(ctx context.Context, repo string, id int64) (github.WorkflowRun, error) {
+		return github.FetchRun(ctx, run, repo, id, time.Now())
+	}
+}
+
+// ReviewFetcher reads a run's review history with run (gh), to confirm an approval.
+func ReviewFetcher(run github.Runner) func(ctx context.Context, repo string, id int64) ([]github.Review, error) {
+	return func(ctx context.Context, repo string, id int64) ([]github.Review, error) {
+		return github.FetchReviews(ctx, run, repo, id)
+	}
+}
+
 // Exec runs gh for a gate, without a shell.
 func Exec(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return exec.CommandContext(ctx, name, args...).CombinedOutput() // #nosec G204 -- gh for a gate: gates.Run checked every argument; no shell
