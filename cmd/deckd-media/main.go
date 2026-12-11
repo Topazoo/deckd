@@ -4,8 +4,10 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
+	"image"
 	"image/gif"
 	"os"
 	"path/filepath"
@@ -59,6 +61,37 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		failed = true
+	}
+	// The libraries' README examples, each run in Python and in Node as deckd runs any extension: both must draw the
+	// same picture.
+	for _, e := range media.Examples() {
+		var first *image.RGBA
+		for _, l := range media.Languages() {
+			img, err := media.DrawExample(".", e, l)
+			switch {
+			case errors.Is(err, media.ErrNoInterpreter):
+				fmt.Fprintf(os.Stderr, "%s: %v; drawn without it\n", e.Name, err)
+				continue
+			case err != nil:
+				fmt.Fprintln(os.Stderr, err)
+				failed = true
+				continue
+			case first == nil:
+				first = img
+			case !bytes.Equal(first.Pix, img.Pix):
+				fmt.Fprintf(os.Stderr, "%s: the %s example draws other keys than the first\n", e.Name, l.Name)
+				failed = true
+			}
+		}
+		if first == nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(*out, e.Name+".png"), preview.PNG(first), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			failed = true
+			continue
+		}
+		fmt.Println(filepath.Join(*out, e.Name+".png"))
 	}
 	if failed {
 		os.Exit(1)

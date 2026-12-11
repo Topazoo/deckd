@@ -34,6 +34,10 @@ key in the grid:
 }
 ```
 
+With those settings, the deck draws the HELLO key in the middle of home:
+
+![Home with the example's HELLO key in the middle, saying how many chats wait on you](../../docs/media/sdk-key.png)
+
 The Stream Deck app starts deckd with a short PATH, so name `node` by its full path: `which node` prints it. A
 change to the settings starts deckd again, with your file. `deckd doctor` says whether it started and what it adds.
 Once `run()` runs, `console.log` writes to deckd's log (`~/.deckd/deckd.log`).
@@ -41,7 +45,7 @@ Once `run()` runs, `console.log` writes to deckd's log (`~/.deckd/deckd.log`).
 ## A page
 
 ```js
-import { page, tile } from "./deckd.mjs";
+import { page, run, tile } from "./deckd.mjs";
 
 let count = 0;
 
@@ -57,10 +61,15 @@ const counter = page("counter", (deck) => ({   // BACK and the title come first,
 }));
 
 tile("count", () => ({ title: String(count), subtitle: "COUNTED", style: "number", opens: counter }));
+
+run();
 ```
 
-On the deck that page is three rows of five keys: BACK, COUNTER (with its line), ADD ONE, RESET, and the rest
-empty. More keys than fit get NEXT. A page for one of many things takes arguments: a key with
+A tap on the COUNTED key opens the page: BACK, COUNTER with its line, ADD ONE and RESET, and the rest empty.
+
+![The example's COUNTER page: BACK, its title with how many chats wait, ADD ONE, and RESET on a hold](../../docs/media/sdk-page.png)
+
+More keys than fit get NEXT. A page for one of many things takes arguments: a key with
 `opens: week.with({ city: "north" })` opens the week page, and the page's function gets them as its second
 argument: `page("week", (deck, args) => ({ title: args.city.toUpperCase(), keys: [...] }))`.
 
@@ -92,12 +101,20 @@ enough to draw a picture in plain JavaScript.
 `deck`, which every draw gets, holds what deckd sees: the same values deckd's own keys are drawn from.
 
 ```js
+import { run, tile } from "./deckd.mjs";
+
 tile("meeting", (deck) => ({
   title: deck.call.mic === "off" ? "MUTED" : deck.call.inCall ? "IN A CALL" : "NO CALL",
   subtitle: deck.granola.recording ? "RECORDING" : "",
   icon: "users",
 }));
+
+run();
 ```
+
+In a Meet call with the mic off and Granola recording, with the key in the middle of home:
+
+![Home in a Meet call with the mic off and Granola recording: the example's key says MUTED and RECORDING](../../docs/media/sdk-reads.png)
 
 | `deck.` | |
 | --- | --- |

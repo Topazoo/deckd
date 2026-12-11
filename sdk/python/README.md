@@ -35,12 +35,20 @@ key in the grid:
 }
 ```
 
+With those settings, the deck draws the HELLO key in the middle of home:
+
+![Home with the example's HELLO key in the middle, saying how many chats wait on you](../../docs/media/sdk-key.png)
+
 A change to the settings starts deckd again, with your file. `deckd doctor` says whether it started and what it adds.
 Once `deckd.run()` runs, `print()` writes to deckd's log (`~/.deckd/deckd.log`).
 
 ## A page
 
 ```python
+import deckd
+
+count = 0
+
 @deckd.page
 class Counter(deckd.Page):               # BACK and the title come first, then these keys, in order
     title = "COUNTER"
@@ -52,14 +60,16 @@ class Counter(deckd.Page):               # BACK and the title come first, then t
         title = "ADD ONE"
         icon = "plus-circle"
         def on_press(self):              # a tap
-            ...
+            global count
+            count += 1
             return "ADDED"               # a word the key shows for a moment
 
     class Reset(deckd.Key):
         title = "RESET"
         icon = "clock-counter-clockwise"
         def on_hold(self):               # a one-second hold: the key says HOLD 1 SECOND itself
-            ...
+            global count
+            count = 0
 
 @deckd.tile
 class Count(deckd.Key):
@@ -68,10 +78,15 @@ class Count(deckd.Key):
     opens = Counter                      # a tap opens the page
     def title(self):
         return str(count)
+
+deckd.run()
 ```
 
-On the deck that page is three rows of five keys: BACK, COUNTER (with its line), ADD ONE, RESET, and the rest
-empty. More keys than fit get NEXT. A page for one of many things is the page called with arguments: a key with
+A tap on the COUNTED key opens the page: BACK, COUNTER with its line, ADD ONE and RESET, and the rest empty.
+
+![The example's COUNTER page: BACK, its title with how many chats wait, ADD ONE, and RESET on a hold](../../docs/media/sdk-page.png)
+
+More keys than fit get NEXT. A page for one of many things is the page called with arguments: a key with
 `opens = Week(city="north")` opens the Week page, whose methods read `self.city`. A page's `keys(self, deck)` method
 may return keys made in code, `deckd.Key(title=..., on_press=...)`, after the ones declared inside it.
 
@@ -105,6 +120,8 @@ draw a picture in plain Python.
 `deck`, which a key's methods get, holds what deckd sees: the same values deckd's own keys are drawn from.
 
 ```python
+import deckd
+
 @deckd.tile
 class Meeting(deckd.Key):
     icon = "users"
@@ -114,7 +131,13 @@ class Meeting(deckd.Key):
 
     def subtitle(self, deck):
         return "RECORDING" if deck.granola.recording else ""
+
+deckd.run()
 ```
+
+In a Meet call with the mic off and Granola recording, with the key in the middle of home:
+
+![Home in a Meet call with the mic off and Granola recording: the example's key says MUTED and RECORDING](../../docs/media/sdk-reads.png)
 
 | `deck.` | |
 | --- | --- |
