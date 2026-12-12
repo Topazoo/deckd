@@ -933,11 +933,47 @@ func tileRing(k face.Key) bool {
 
 // Draw renders one key as a 144 x 144 PNG and returns the overflows: text that did not fit and was left out. It never
 // panics; it is safe to call from several goroutines.
-func Draw(k face.Key) (pngData []byte, overflow []face.Overflow) {
+func Draw(k face.Key) (pngData []byte, overflow []face.Overflow) { return DrawAt(k, keySize) }
+
+// DevicePixels is the side of a Stream Deck MK.2's key in its own pixels. Keys are drawn at twice that (keySize), the
+// size the Stream Deck app asks plugins for, and sent at it when the deck is one of those: the app scaled every
+// picture down itself, and a quarter of the pixels cost a quarter of the work to compress and send (review of
+// 2026-12-12: at 120 frames a second an equalizer page sent 1,200 pictures a second).
+const DevicePixels = keySize / 2
+
+// DrawAt draws key k as Draw does, as a PNG px pixels square: keySize, or DevicePixels, each pixel then the mean of
+// the four it covers.
+func DrawAt(k face.Key, px int) (pngData []byte, overflow []face.Overflow) {
+	img, of := drawImage(k)
+	if px == DevicePixels {
+		img = halve(img)
+	}
+	return encodePNG(img), of
+}
+
+// halve is a picture at half its size, each pixel the mean of the four it covers.
+func halve(src *image.RGBA) *image.RGBA {
+	w, h := src.Rect.Dx()/2, src.Rect.Dy()/2
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		a := src.Pix[2*y*src.Stride:]
+		b := src.Pix[(2*y+1)*src.Stride:]
+		o := dst.Pix[y*dst.Stride:]
+		for x := 0; x < w; x++ {
+			i, j := 8*x, 4*x
+			for c := 0; c < 4; c++ {
+				o[j+c] = uint8((int(a[i+c]) + int(a[i+4+c]) + int(b[i+c]) + int(b[i+4+c]) + 2) >> 2) // #nosec G115 -- the mean of four bytes is at most 255
+			}
+		}
+	}
+	return dst
+}
+
+func drawImage(k face.Key) (img *image.RGBA, overflow []face.Overflow) {
 	d := &drawer{c: newCanvas()}
 	defer func() {
 		if r := recover(); r != nil { // a bug, not an input problem: report it as an overflow so tests fail
-			pngData = encodePNG(newCanvas().img)
+			img = newCanvas().img
 			overflow = []face.Overflow{{Where: "panic", Text: fmt.Sprint(r)}}
 		}
 	}()
@@ -1020,7 +1056,7 @@ func Draw(k face.Key) (pngData []byte, overflow []face.Overflow) {
 			d.overflow("glyph", string(r), 0, 0)
 		}
 	}
-	return encodePNG(d.c.img), d.of
+	return d.c.img, d.of
 }
 
 // tick draws the liveness square: it steps between two places, one per good read, so a frozen deck shows as a square

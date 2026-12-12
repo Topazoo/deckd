@@ -1123,6 +1123,22 @@ func plugin(args []string) int {
 	var overflows atomic.Int64
 	// What the deck last sent to each key, as one picture: how to see the deck without standing at it.
 	mirror := preview.NewMirror(filepath.Join(stateDir(), "deck.png"), layout.N, layout.Cols)
+	// drawAt logs what a key's words did not fit, once each and no more than 500, and hands back the picture.
+	drawAt := func(draw func(face.Key) ([]byte, []face.Overflow)) func(face.Key) ([]byte, error) {
+		return func(f face.Key) ([]byte, error) {
+			b, of := draw(f)
+			for _, o := range of {
+				if overflows.Load() >= 500 {
+					break // logged once each, and no more than 500 remembered
+				}
+				if _, seen := once.LoadOrStore(o.Where+o.Text, true); !seen {
+					overflows.Add(1)
+					logf("overflow %s: %q", o.Where, o.Text)
+				}
+			}
+			return b, nil
+		}
+	}
 	pics := pictureStore(cfg, func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()
@@ -1154,27 +1170,16 @@ func plugin(args []string) int {
 		Backlog:      conn.Backlog,
 		Sent:         mirror.Key,
 		PictureClock: pics.Clock,
-		Draw: func(f face.Key) ([]byte, error) {
-			b, of := render.Draw(f)
-			for _, o := range of {
-				if overflows.Load() >= 500 {
-					break // logged once each, and no more than 500 remembered
-				}
-				if _, seen := once.LoadOrStore(o.Where+o.Text, true); !seen {
-					overflows.Add(1)
-					logf("overflow %s: %q", o.Where, o.Text)
-				}
-			}
-			return b, nil
-		},
-		Snap:    hub.Snapshot,
-		Perform: env.Perform,
-		Idle:    func() (time.Duration, bool) { return idle(ctx) },
-		Log:     logf,
-		Memory:  mem,
-		Cfg:     cfg,
-		Clip:    clipboard,
-		Awake:   env.AwakeUntil,
+		Draw:         drawAt(render.Draw),
+		DrawSmall:    drawAt(func(f face.Key) ([]byte, []face.Overflow) { return render.DrawAt(f, render.DevicePixels) }),
+		Snap:         hub.Snapshot,
+		Perform:      env.Perform,
+		Idle:         func() (time.Duration, bool) { return idle(ctx) },
+		Log:          logf,
+		Memory:       mem,
+		Cfg:          cfg,
+		Clip:         clipboard,
+		Awake:        env.AwakeUntil,
 		// The app announces deckd's keys only while a device shows a profile holding them: a device that shows none
 		// 30 s after it connects is asked, once a run, for deckd's own (seen 2026-12-08: blank for hours after a
 		// relaunch). The runtime logs what it saw and asked.

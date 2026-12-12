@@ -229,9 +229,34 @@ func flattenCube(z *vector.Rasterizer, x0, y0, x1, y1, x2, y2, x3, y3, ox, oy fl
 
 // fillRect paints an axis-aligned rectangle.
 func (c *canvas) fillRect(x, y, w, h float64, col color.NRGBA) {
+	if col.A == 0xff && whole(x) && whole(y) && whole(w) && whole(h) {
+		c.solidRect(int(x), int(y), int(x+w), int(y+h), col)
+		return
+	}
 	var p path
 	p.rect(x, y, w, h)
 	c.fill(&p, col)
+}
+
+// whole reports whether v is a whole number of pixels.
+func whole(v float64) bool { return finite(v) && v == math.Trunc(v) }
+
+// solidRect sets the pixels from x0,y0 up to x1,y1, clipped to the canvas, to an opaque colour. A rectangle on whole
+// pixels covers each pixel whole or not at all, so this is what the rasterizer paints, without its cost: the blocks
+// of a levels key at 120 frames a second were a third of deckd's drawing time (review of 2026-12-12).
+func (c *canvas) solidRect(x0, y0, x1, y1 int, col color.NRGBA) {
+	x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, c.w), min(y1, c.h)
+	if x0 >= x1 || y0 >= y1 {
+		return
+	}
+	st := c.img.Stride
+	row := c.img.Pix[y0*st+x0*4 : y0*st+x1*4]
+	for i := 0; i < len(row); i += 4 {
+		row[i], row[i+1], row[i+2], row[i+3] = col.R, col.G, col.B, 0xff
+	}
+	for y := y0 + 1; y < y1; y++ {
+		copy(c.img.Pix[y*st+x0*4:y*st+x1*4], row)
+	}
 }
 
 // strokeLines paints round-capped, round-joined polylines of the given width, the way an SVG stroke with
