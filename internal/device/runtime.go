@@ -40,6 +40,7 @@ const (
 	SayFor    = 5 * time.Second
 	CancelFor = time.Second             // CANCELLED, after a hold let go before it fired
 	QuietFor  = time.Second             // the word of an action that succeeded without one (quietWord)
+	WordWait  = 150 * time.Millisecond  // a success's word waits this long: a key that changes in it shows none
 	AsideFor  = 1500 * time.Millisecond // SET ASIDE, where the chat was, after the finger lifts
 )
 
@@ -114,6 +115,22 @@ type flash struct {
 	ok    bool
 	busy  bool // under way: drawn with a turning ring
 	until time.Time
+	// A success's word shows only while its key still says what it said when pressed (look, lookOf), from a
+	// WordWait after the result: a press that changed its key (a count, a game's cell) has that change for its answer,
+	// and DONE over it hid the answer (2026-12-11). A key that stays as it was still says what happened.
+	from time.Time
+	look string
+}
+
+// lookOf is what a key says, for telling whether a press changed it: its words, icon, picture, colour and marks,
+// without what moves on its own (an age, a countdown, a frame of an animation, a hold's fill).
+func lookOf(f face.Key) string {
+	pct := -1
+	if f.Pct != nil {
+		pct = *f.Pct
+	}
+	return fmt.Sprintf("%d|%s|%s|%q|%s|%s|%s|%s|%s|%s|%s|%v|%v|%d|%v|%s|%s|%s|%v", f.Kind, f.Head, f.Name, f.Lines, f.State,
+		f.Lane, f.Icon, f.Image, f.Mark, f.Badge, f.Subject, f.Title, f.Quote, pct, f.Bars, f.Verb, f.Ref, f.Refusal, f.Dim)
 }
 
 // isGate says whether a is a merge or an apply: the deck's own (gate) or typed into the chat that asked for it
@@ -1114,13 +1131,17 @@ func (r *Runtime) faceStill(i int, now time.Time) face.Key {
 	}
 	f := k.Face
 	if fl, ok := r.flashes[k.Ident]; ok && k.Ident != "" {
-		if now.Before(fl.until) || r.inflight[k.Ident] {
+		switch {
+		case fl.look != "" && lookOf(k.Face) != fl.look: // the press changed the key: the change is its answer
+			delete(r.flashes, k.Ident)
+		case !now.Before(fl.until) && !r.inflight[k.Ident]:
+			delete(r.flashes, k.Ident)
+		case now.Before(fl.from): // the word waits a moment, in case the key changes
+		default:
 			f.Flash, f.FlashOK, f.FlashBusy = fl.word, fl.ok, fl.busy
 			if fl.why != "" {
 				f.Subject = fl.why
 			}
-		} else {
-			delete(r.flashes, k.Ident)
 		}
 	}
 	return f
@@ -1329,7 +1350,12 @@ func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome, on
 	if word == "" { // a success with no word of its own (out.OK: a failure says FAILED above)
 		word, until = quietWord(a.Kind), now.Add(QuietFor)
 	}
-	r.flashes[key.Ident] = flash{word: word, why: why, ok: out.OK, until: until}
+	fl := flash{word: word, why: why, ok: out.OK, until: until}
+	if out.OK && !isGate(&a) { // a success's word waits, and goes once the press changed its key; a failure, and
+		// a merge's or an apply's result (MERGED, then back to the list), show at once
+		fl.from, fl.until, fl.look = now.Add(WordWait), until.Add(WordWait), lookOf(key.Face)
+	}
+	r.flashes[key.Ident] = fl
 }
 
 // sayOf is words shown on a key for a moment, as a flat key breaks them (up to three lines).

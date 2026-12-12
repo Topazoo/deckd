@@ -32,7 +32,7 @@ func TestATapThatWorksSaysSo(t *testing.T) {
 		g.wait(100 * time.Millisecond)
 		g.up(i)
 		g.expect(k.kind)
-		g.wait(100 * time.Millisecond)
+		g.wait(WordWait + 100*time.Millisecond)
 		if f := g.face(i); f.Flash != k.want || !f.FlashOK {
 			t.Errorf("%s: the key shows %q (ok %v), want %s", k.kind, f.Flash, f.FlashOK, k.want)
 		}
@@ -42,5 +42,80 @@ func TestATapThatWorksSaysSo(t *testing.T) {
 		if f := g.face(i); f.Flash != "" {
 			t.Errorf("%s: %q still shows after a second", k.kind, f.Flash)
 		}
+	}
+}
+
+// A press that changes its own key (a count, a game's cell) has that change for its answer: the word a success would
+// show (DONE, or the extension's own) waits a moment and goes once the key says something new, so it never covers the
+// answer. A key that stays as it was still says what happened; an age that ticks on its own is not a change; a failure
+// shows at once, changed or not.
+func TestAPressThatChangesItsKeyShowsNoWord(t *testing.T) {
+	g := newRig(t)
+	count := func(n string) layout.Key {
+		return layout.Key{Face: face.Key{Kind: face.Count, Name: n, State: "COUNTED"}, Tap: &layout.Action{Kind: "press"}, Ident: "count"}
+	}
+	for _, c := range []struct {
+		name    string
+		out     Outcome
+		changed layout.Key
+		want    string
+	}{
+		{"a count that went up, no word", Outcome{OK: true}, count("5"), ""},
+		{"a count that went up, its own word", Outcome{OK: true, Word: "ADDED"}, count("5"), ""},
+		{"a key that stayed as it was", Outcome{OK: true}, count("4"), "DONE"},
+		{"its own word on a key that stayed", Outcome{OK: true, Word: "SENT"}, count("4"), "SENT"},
+		{"an age that ticked", Outcome{OK: true}, layout.Key{Face: face.Key{Kind: face.Count, Name: "4", State: "COUNTED", Age: "2M"},
+			Tap: &layout.Action{Kind: "press"}, Ident: "count"}, "DONE"},
+		{"a failure", Outcome{OK: false, Word: "FAILED"}, count("5"), "FAILED"},
+	} {
+		g.set(0, count("4"))
+		g.wait(2 * time.Second)
+		g.r.mu.Lock()
+		g.r.cfg.Perform = func(ctx context.Context, a layout.Action, hold bool) Outcome {
+			g.set(0, c.changed) // as an extension draws its key again after a press
+			g.done <- a.Kind
+			return c.out
+		}
+		g.r.mu.Unlock()
+		g.down(0)
+		g.wait(100 * time.Millisecond)
+		g.up(0)
+		g.expect("press")
+		g.wait(WordWait + 100*time.Millisecond)
+		if f := g.face(0); f.Flash != c.want {
+			t.Errorf("%s: the key shows %q, want %q", c.name, f.Flash, c.want)
+		}
+		g.wait(4 * time.Second) // every word gone before the next case
+	}
+}
+
+// An extension answers a press first and draws its key again a moment later: the word waits for that moment, so the
+// frames in between show the key, not DONE over it.
+func TestAWordWaitsForTheKeyToChange(t *testing.T) {
+	g := newRig(t)
+	k := layout.Key{Face: face.Key{Kind: face.Count, Name: "4", State: "COUNTED"}, Tap: &layout.Action{Kind: "press"}, Ident: "count"}
+	g.set(0, k)
+	g.wait(2 * time.Second)
+	g.r.mu.Lock()
+	g.r.cfg.Perform = func(ctx context.Context, a layout.Action, hold bool) Outcome {
+		g.done <- a.Kind
+		return Outcome{OK: true}
+	}
+	g.r.mu.Unlock()
+	g.down(0)
+	g.wait(100 * time.Millisecond)
+	g.up(0)
+	g.expect("press")
+	time.Sleep(5 * time.Millisecond)
+	g.r.Drain()
+	g.wait(Frame)
+	if f := g.face(0); f.Flash != "" {
+		t.Fatalf("before the key was drawn again: %q over it", f.Flash)
+	}
+	k.Face.Name = "5"
+	g.set(0, k)
+	g.wait(WordWait + 100*time.Millisecond)
+	if f := g.face(0); f.Name != "5" || f.Flash != "" {
+		t.Fatalf("after: %q with %q", f.Name, f.Flash)
 	}
 }

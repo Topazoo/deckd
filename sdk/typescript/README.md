@@ -130,7 +130,7 @@ out there is laid out so, whatever the code says.
 | `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
 | `opens` | a tap opens one of your pages: what `page(...)` returns |
 | `link`, `copy` | a tap opens an https address, or puts text on the clipboard |
-| `onPress` | a tap runs it; it may return a word for the key, or a promise of one |
+| `onPress` | a tap runs it; it may return a word for the key, or a promise of one, shown unless the press changed the key itself (then the change is the answer) |
 | `onHold` | a one-second hold runs it: for anything that changes something. deckd refuses it on a tap, whatever your code says |
 | `holdFor` | how long the hold takes, in seconds: 1 when not given, 5 at most |
 | `refresh` | draw the key again every so many seconds, for a key that shows time passing |

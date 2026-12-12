@@ -169,7 +169,7 @@ Each is a value, or a method (taking `self`, and `deck` when it reads what deckd
 | `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
 | `opens` | a tap opens one of your pages |
 | `link`, `copy` | a tap opens an https address, or puts text on the clipboard |
-| `on_press` | a tap runs it; it may return a word for the key. It may be `async def`: deckd waits for it |
+| `on_press` | a tap runs it; it may return a word for the key, shown unless the press changed the key itself (then the change is the answer). It may be `async def`: deckd waits for it |
 | `on_hold` | a one-second hold runs it: for anything that changes something. deckd refuses it on a tap, whatever your code says. It may be `async def` too |
 | `hold_for` | how long the hold takes, in seconds: 1 when not given, 5 at most |
 | `refresh` | draw the key again every so many seconds, for a key that shows time passing |
