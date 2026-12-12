@@ -62,7 +62,7 @@ type Source struct {
 // Config wires the hub to the machine. Zero values mean the real machine.
 type Config struct {
 	Home     string               // user home; default os.UserHomeDir
-	Now      func() time.Time     // default time.Now
+	Now      func() time.Time     // default wallNow: the time without its monotonic reading, so ages count sleep
 	Run      github.Runner        // runs gh, claude, lsappinfo, osascript; default github.Run
 	NoPoll   bool                 // tests: no focus, agents, GitHub or process-table reads
 	OnChange func()               // called (from the hub's goroutine) after state changes; must not block
@@ -130,7 +130,7 @@ func New(cfg Config) (*Hub, error) {
 		cfg.Home = h
 	}
 	if cfg.Now == nil {
-		cfg.Now = time.Now
+		cfg.Now = wallNow
 	}
 	if cfg.Run == nil {
 		cfg.Run = github.Run
@@ -500,3 +500,9 @@ func clip(s string, n int) string {
 	}
 	return s[:n]
 }
+
+// wallNow is the hub's clock: the time without Go's monotonic reading, so the age of anything the hub read counts the
+// time the Mac slept. Go measures two times that both carry the reading on a clock that stops in sleep, so a GitHub
+// read from before a night's sleep looked minutes old in the morning, and the keys that refuse on old data (CAN'T
+// APPROVE, GITHUB 4M OLD) did not (reliability review 2026-12-11).
+func wallNow() time.Time { return time.Now().Round(0) }
