@@ -133,7 +133,8 @@ func baseline(top, size, lh float64, i int) float64 {
 // else up to two lines at the first of two that holds them. ok is false when nothing fits; the caller records it.
 func fitLines(words []string, given []string, one1 float64, two []float64, font int, w float64) (lines []string, size float64, ok bool) {
 	if len(given) > 0 {
-		if len(given) > 2 {
+		cut := len(given) > 2 // a key holds two given lines: a third is left out, and that is an overflow, not a fit
+		if cut {
 			given = given[:2]
 		}
 		for _, sz := range append([]float64{map[bool]float64{true: one1, false: two[0]}[len(given) == 1]}, two...) {
@@ -144,7 +145,7 @@ func fitLines(words []string, given []string, one1 float64, two []float64, font 
 				}
 			}
 			if fit {
-				return given, sz, true
+				return given, sz, !cut
 			}
 		}
 		return given, two[len(two)-1], false
