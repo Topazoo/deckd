@@ -236,6 +236,11 @@ func (d *drawer) tile(k face.Key) {
 		return
 	}
 	hasState := strings.TrimSpace(k.State) != ""
+	answering := inlineAnswer(k) // the check where the icon was, the word in green on the bottom line
+	state := k.State
+	if answering {
+		hasState, state, stateCol = true, answerWord(k), answerInk(t, wordCol)
+	}
 	if k.Icon == "" && k.Image == "" && k.HoldFill == 0 && (len(words) > 0 || len(given) > 0) {
 		d.wordsTile(words, given, k.State, hasState, wordCol, stateCol)
 		d.mark(k.Mark, wordCol)
@@ -247,6 +252,8 @@ func (d *drawer) tile(k face.Key) {
 			x, y, s = 49, 10, 46
 		}
 		switch {
+		case answering:
+			d.answerCheck(x, y, s, answerProgress(k), answerInk(t, wordCol))
 		case k.Image != "": // a picture stands where the icon would
 			d.iconPicture(k, x, y, s)
 		case !d.keyIcon(k, k.Icon, x, y, s, iconCol):
@@ -269,7 +276,7 @@ func (d *drawer) tile(k face.Key) {
 		if len(lines) == 2 {
 			most = sz
 		}
-		d.tileStateUpTo(k.State, stateCol, most)
+		d.tileStateUpTo(state, stateCol, most)
 	} else {
 		lines, sz, ok := fitLines(words, given, 27, []float64{24, 21}, fontLabel, wordsW)
 		if !ok {
@@ -428,14 +435,20 @@ func (d *drawer) chat(k face.Key) {
 	if k.Icon != "" { // a chat shown out of its lane (OPEN CHAT on a PR page) or a closed one
 		bubble = k.Icon
 	}
-	if !d.c.icon(bubble, 10, 9, 30, iconCol) {
+	answering := inlineAnswer(k) // the check where the bubble was, the word in green on the bottom line
+	switch {
+	case answering:
+		d.answerCheck(10, 9, 30, answerProgress(k), answerInk(t, wordCol))
+	case !d.c.icon(bubble, 10, 9, 30, iconCol):
 		d.overflow("icon", bubble, 0, 0)
 	}
-	if k.Badge != "" {
+	switch {
+	case answering: // the check stands alone where the bubble and its spark were
+	case k.Badge != "":
 		if !d.c.icon(k.Badge, 32, 4, 18, iconCol) {
 			d.overflow("icon", k.Badge, 0, 0)
 		}
-	} else {
+	default:
 		d.c.icon("sparkle", 34, 5, 16, iconCol)
 	}
 	if age := strings.ToUpper(strings.TrimSpace(k.Age)); age != "" {
@@ -455,14 +468,18 @@ func (d *drawer) chat(k face.Key) {
 		d.overflow("dropped words", k.Name, sz, 0)
 	}
 	mid := 74.0
-	if strings.TrimSpace(k.State) == "" {
+	if strings.TrimSpace(k.State) == "" && !answering {
 		mid = 84
 	}
 	top := mid - float64(len(lines))*0.95*sz/2
 	for i, l := range lines {
 		d.center(l, baseline(top, sz, 0.95, i), sz, wordCol, fontLabel, wordsW, "name")
 	}
-	if st := strings.ToUpper(strings.TrimSpace(k.State)); st != "" {
+	st := strings.ToUpper(strings.TrimSpace(k.State))
+	if answering {
+		st, stateCol = answerWord(k), answerInk(t, wordCol)
+	}
+	if st != "" {
 		for _, s := range []float64{26, 22, 19} {
 			if adv := Advance(st, s, fontLabel); adv <= stateW {
 				d.c.text(st, 72-adv/2, 144-9-s+0.712*s, s, stateCol, fontLabel, anchorStart)

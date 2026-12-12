@@ -119,3 +119,37 @@ func TestAWordWaitsForTheKeyToChange(t *testing.T) {
 		t.Fatalf("after: %q with %q", f.Name, f.Flash)
 	}
 }
+
+// A success's check draws itself: from when its word shows, its key moves (face.AnimAnswer) with a phase that grows
+// in whole frames for face.AnswerDraw, then stands still with the word still on it.
+func TestASuccessDrawsItsCheck(t *testing.T) {
+	g := newRig(t)
+	k := layout.Key{Face: face.Key{Kind: face.Tile, Icon: "copy", Name: "COPY LINK"}, Tap: &layout.Action{Kind: "copy"}, Ident: "copy"}
+	g.set(0, k)
+	g.wait(2 * time.Second)
+	g.r.mu.Lock()
+	g.r.cfg.Perform = func(ctx context.Context, a layout.Action, hold bool) Outcome {
+		g.done <- a.Kind
+		return Outcome{OK: true}
+	}
+	g.r.mu.Unlock()
+	g.down(0)
+	g.wait(100 * time.Millisecond)
+	g.up(0)
+	g.expect("copy")
+	time.Sleep(5 * time.Millisecond)
+	g.r.Drain()
+	g.wait(WordWait)
+	first := g.face(0)
+	if first.Flash != "DONE" || first.Anim != face.AnimAnswer || first.Phase > 0.1 {
+		t.Fatalf("as its word shows: %q, motion %q at %.3f s (the check starts from nothing)", first.Flash, first.Anim, first.Phase)
+	}
+	g.wait(100 * time.Millisecond)
+	if f := g.face(0); f.Anim != face.AnimAnswer || f.Phase <= first.Phase {
+		t.Fatalf("a frame later: motion %q at %.3f, was %.3f", f.Anim, f.Phase, first.Phase)
+	}
+	g.wait(face.AnswerDraw)
+	if f := g.face(0); f.Anim != "" || f.Flash != "DONE" {
+		t.Fatalf("once drawn: motion %q, word %q", f.Anim, f.Flash)
+	}
+}

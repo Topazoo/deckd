@@ -48,6 +48,9 @@ func Icons() []string {
 
 // iconOps returns an icon's outline in grid units, read on first use.
 func iconOps(name string) ([]pathOp, error) {
+	if name == checkIcon { // made from check-circle (answer.go), not a file of its own
+		return checkOps()
+	}
 	iconMu.Lock()
 	defer iconMu.Unlock()
 	if ops, ok := iconCache[name]; ok {

@@ -303,7 +303,10 @@ per key, and a receipt written to `~/.deckd/receipts.jsonl` first.
 - `word` shows on the key for 3 seconds: a word or two in capitals, at most 24 characters. `lines`, up to 4 of up
   to 40 characters, show on the key for a moment instead. A success's word waits a moment first, and shows only while
   the key still says what it said when pressed: a press that changed the key (a count going up) has that change for
-  its answer, and no word covers it. With no word, a key that did not change says DONE for a second.
+  its answer, and no word covers it. With no word, a key that did not change says DONE for a second. A success
+  answers in the key when it can: on a key with an icon or a picture, and on a chat, a check draws itself where the
+  icon was and the word goes on its bottom line, the key's own words left as they are (green on a grey key, the
+  key's own ink on a coloured one). A longer word, and other keys, show it over the whole key.
 - Answer within 30 seconds, or the key says NO ANSWER.
 
 ### shutdown

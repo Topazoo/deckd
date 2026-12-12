@@ -3,6 +3,8 @@
 // knows about sessions, GitHub or the Stream Deck.
 package face
 
+import "time"
+
 // Lane is the state colour of a key. Colour is used only for state:
 // amber your turn, orange a decision (with a frame), blue working, red stalled, green done, grey quiet.
 type Lane string
@@ -51,7 +53,13 @@ const (
 const (
 	AnimSpin = "spin"
 	AnimPlay = "play"
+	// AnimAnswer draws a success's check in its key, where the icon was, over AnswerDraw: Phase is the seconds since
+	// the answer began. Once drawn, the key shows the whole check without motion.
+	AnimAnswer = "answer"
 )
+
+// AnswerDraw is how long a success's check takes to draw itself in its key (AnimAnswer).
+const AnswerDraw = 250 * time.Millisecond
 
 // Corner marks: what a press on a key opens.
 const (
