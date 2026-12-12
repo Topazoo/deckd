@@ -182,16 +182,22 @@ func TestADialFitsItsReading(t *testing.T) {
 	}
 }
 
-// A dial draws in about the time a meter does: stroking its arc took some 200 ms a draw, which held up a deck whose dial
-// moved (review of PR 62).
+// A dial draws in about the time a meter does: stroking its arc took some 200 ms a draw where a meter takes half a
+// millisecond, which held up a deck whose dial moved (review of PR 62). Measured against a meter drawn in the same run,
+// so a slower machine or the race detector slows both: a fixed bound failed in CI at 54 ms under -race.
 func TestADialDrawsQuickly(t *testing.T) {
-	start := time.Now()
-	for i := 0; i < 5; i++ {
-		Draw(face.Key{Kind: face.Dial, Name: "CPU", Pct: pct(63)})
-		Draw(face.Key{Kind: face.Dial, Name: "INDEX", Loading: true, SlidePhase: float64(i) / 5})
+	timeOf := func(k face.Key) time.Duration {
+		start := time.Now()
+		for i := 0; i < 8; i++ {
+			Draw(k)
+		}
+		return time.Since(start) / 8
 	}
-	if per := time.Since(start) / 10; per > 20*time.Millisecond {
-		t.Fatalf("a dial takes %v to draw", per)
+	meter := timeOf(face.Key{Kind: face.Meter, Name: "CPU", Pct: pct(63)})
+	dial := timeOf(face.Key{Kind: face.Dial, Name: "CPU", Pct: pct(63)})
+	loading := timeOf(face.Key{Kind: face.Dial, Name: "INDEX", Loading: true, SlidePhase: 0.3})
+	if dial > 20*meter || loading > 20*meter {
+		t.Fatalf("a dial takes %v and a loading one %v to draw, a meter %v", dial, loading, meter)
 	}
 }
 

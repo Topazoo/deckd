@@ -393,6 +393,31 @@ class ExtensionTest(unittest.TestCase):
         deck.stop()
 
 
+    def test_old_picture_files_are_tidied_and_closed_pages_forgotten(self) -> None:
+        folder = os.path.join(self.home.name, ".deckd", "extensions", "sky")
+        os.makedirs(folder)
+        week = 7 * 24 * 3600
+        files = {"aaaaaaaaaaaaaaaaaaaaaaaa.png": week + 60, "bbbbbbbbbbbbbbbbbbbbbbbb.gif": 60,
+                 "cccccccccccccccccccccccc.png.123.part": 7200, "notes.txt": week + 60}
+        for name, age in files.items():
+            path = os.path.join(folder, name)
+            with open(path, "wb") as f:
+                f.write(b"x")
+            os.utime(path, (time.time() - age, time.time() - age))
+        ext, box = deckd.Extension(), {"n": 1}
+        counter_extension(ext, box)
+        deck = Deck(ext)
+        deck.start()
+        deck.expect("tiles/set")
+        self.assertEqual(sorted(os.listdir(folder)), ["bbbbbbbbbbbbbbbbbbbbbbbb.gif", "notes.txt"])
+        deck.send("page/open", {"page": "counter"})
+        deck.expect("page/set")
+        self.assertIn("counter/add-one", ext._handlers)
+        deck.send("page/close", {"page": "counter"})
+        deck.press("nobody")  # a round trip: deckd.py handles each line in order, so the close is handled by now
+        self.assertNotIn(("page", "counter", ""), ext._sent)
+        self.assertFalse([k for k in ext._handlers if k.startswith("counter/")])
+        deck.stop()
     def test_gauges(self) -> None:
         ext, box = deckd.Extension(), {"done": 0}
 

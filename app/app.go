@@ -1051,6 +1051,19 @@ func plugin(args []string) int {
 			cancel()
 		}
 	}
+	// SIGQUIT starts deckd again, as Go's own SIGQUIT stop (status 2) did, but cleanly: that wrote a 79 KB dump of every
+	// goroutine into the Stream Deck app's log each time (growth review of 2026-12-12), and a clean stop on its own
+	// (status 0) would leave the plugin stopped, as the app starts deckd again only after status 2.
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGQUIT)
+	go func() {
+		select {
+		case <-quit:
+			startAgain("SIGQUIT")
+		case <-ctx.Done():
+		}
+		signal.Stop(quit)
+	}()
 
 	var rt atomic.Pointer[device.Runtime]
 	var quiet atomic.Bool // nobody can see the deck: no key shows yet (device.Config.Quiet)
@@ -1115,6 +1128,12 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	}, logf)
+	go pics.Tidy(ctx)
+	go func() {
+		if n := pictures.CleanCache(filepath.Join(stateDir(), "gallery"), time.Now()); n > 0 {
+			logf("pictures: deleted %d cached pictures not used for 30 days", n)
+		}
+	}()
 	scriptRunner := scripts.New(cfg, func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()

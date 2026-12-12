@@ -22,7 +22,7 @@ type Gallery struct {
 // GalleryItem is one picture of the gallery.
 type GalleryItem struct {
 	Name  string `json:"name"`  // the words under the picture
-	Image string `json:"image"` // an https address, fetched once and kept, or a file (~ is your home)
+	Image string `json:"image"` // an https address, fetched once and kept while in use, or a file (~ is your home)
 }
 
 // maxGallery is the most pictures a gallery takes, and maxGalleryName the longest caption.

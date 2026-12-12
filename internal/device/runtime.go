@@ -887,6 +887,7 @@ func (r *Runtime) frame() {
 	}
 	r.keys = keys
 	r.dropGauges()
+	r.dropEndedFlashes(now)
 	r.settlePending(snap, now)
 	var out []drawing
 	moving := 0
@@ -922,6 +923,17 @@ func (r *Runtime) frame() {
 		}
 	}
 	r.send(out)
+}
+
+// dropEndedFlashes lets go of the words whose time is over and whose action is not running. A word is let go when
+// its key draws it ended (faceStill), so a key that left the deck first kept its entry for the whole run (a merge
+// goes back to a list without the PR; a tab closes; a chat ends: growth review of 2026-12-12, S5). Called with mu held.
+func (r *Runtime) dropEndedFlashes(now time.Time) {
+	for id, fl := range r.flashes {
+		if !now.Before(fl.until) && !r.inflight[id] {
+			delete(r.flashes, id)
+		}
+	}
 }
 
 // drawing is a key to draw and the places to send it to.

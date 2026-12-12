@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,12 +111,20 @@ func pressed(kind string) func(context.Context, wire.Env, wire.Action) wire.Outc
 type presses struct{ press, hold, double func() string }
 
 // handlers are the presses of the keys as drawn last, by action id; drawn tells which ids each tile and page made, so
-// a page drawn again lets go of its keys' old ones.
+// a page drawn again lets go of its keys' old ones; when says when each owner drew last, in draws, so that only the
+// pages drawn most lately keep theirs (maxPageOwners).
 var handlers = struct {
 	sync.Mutex
 	by    map[string]presses
 	drawn map[string][]string
-}{by: map[string]presses{}, drawn: map[string][]string{}}
+	when  map[string]uint64
+	draws uint64
+}{by: map[string]presses{}, drawn: map[string][]string{}, when: map[string]uint64{}}
+
+// maxPageOwners is how many pages (each page for its arguments) keep their keys' presses, as the host keeps an
+// extension's 32 pages: a page for one of many things (a PR, a chat) left an entry for each one ever opened (growth
+// review of 2026-12-12, S6).
+const maxPageOwners = 32
 
 func handlerOf(id, kind string) func() string {
 	handlers.Lock()
@@ -150,7 +159,33 @@ func own(owner string, keys []Key, ids []string) []wire.Key {
 		ids2 = append(ids2, id)
 	}
 	handlers.drawn[owner] = ids2
+	handlers.draws++
+	handlers.when[owner] = handlers.draws
+	if strings.HasPrefix(owner, "page:") {
+		forgetOldPages()
+	}
 	return out
+}
+
+// forgetOldPages lets go of the presses of the pages drawn least lately, past maxPageOwners. Called with handlers held.
+func forgetOldPages() {
+	var pages []string
+	for o := range handlers.drawn {
+		if strings.HasPrefix(o, "page:") {
+			pages = append(pages, o)
+		}
+	}
+	if len(pages) <= maxPageOwners {
+		return
+	}
+	sort.Slice(pages, func(i, j int) bool { return handlers.when[pages[i]] < handlers.when[pages[j]] })
+	for _, o := range pages[:len(pages)-maxPageOwners] {
+		for _, id := range handlers.drawn[o] {
+			delete(handlers.by, id)
+		}
+		delete(handlers.drawn, o)
+		delete(handlers.when, o)
+	}
 }
 
 var (
