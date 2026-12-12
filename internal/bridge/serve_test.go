@@ -24,7 +24,7 @@ func TestServeWaitsForABusyPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := held.Addr().(*net.TCPAddr).Port
-	b := New(ExtensionID, func() {})
+	b := New([]string{ExtensionID}, func() {})
 	b.Key = testKey
 	var mu sync.Mutex
 	var logs []string

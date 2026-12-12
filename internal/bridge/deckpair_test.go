@@ -30,7 +30,7 @@ func deckBridge(t *testing.T) (*Bridge, *pairing.Store, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New(ExtensionID, func() {})
+	b := New([]string{ExtensionID}, func() {})
 	b.Pairings = s
 	srv := httptest.NewServer(b)
 	t.Cleanup(srv.Close)
@@ -215,7 +215,7 @@ func TestAPairingThatEndsUnheld(t *testing.T) {
 	}
 	waitUntil(t, b.Refused)
 
-	b2 := New(ExtensionID, func() {})
+	b2 := New([]string{ExtensionID}, func() {})
 	srv := httptest.NewServer(b2)
 	defer srv.Close()
 	c5, _, _ := askToPair(ctx, t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/meet", "Dia")
@@ -258,7 +258,7 @@ func TestAPairingStoreIsEnoughToListen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New(ExtensionID, nil)
+	b := New([]string{ExtensionID}, nil)
 	b.Pairings = s
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

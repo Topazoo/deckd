@@ -16,7 +16,7 @@ import (
 // connects and when the last one goes (deckd doctor reads those lines).
 func TestTheBridgeSaysWhenTheExtensionIsThere(t *testing.T) {
 	var kicks atomic.Int32
-	b := New(ExtensionID, func() { kicks.Add(1) })
+	b := New([]string{ExtensionID}, func() { kicks.Add(1) })
 	b.Key = testKey
 	var mu sync.Mutex
 	var lines []string

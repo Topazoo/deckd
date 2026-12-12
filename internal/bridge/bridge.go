@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -33,8 +34,11 @@ import (
 const (
 	// Port is the loopback port the extension connects to.
 	Port = 47391
-	// ExtensionID is the extension's id, fixed by the public key in its manifest.
+	// ExtensionID is the extension's id as deckd writes it to a folder a browser loads unpacked: fixed by the public
+	// key in its manifest.
 	ExtensionID = "mfmmeepamehpdbhebaonjpgcnfgmabmf"
+	// StoreExtensionID is the Chrome Web Store copy's id: the store gives its copy a key of its own.
+	StoreExtensionID = "fkkacheaknlijmbenbdadndfkdhdgodn"
 
 	fresh        = 25 * time.Second // a report counts this long; the extension reports on change and every 10 s
 	maxMessage   = 4096             // one message from the extension; a report is about 200 bytes
@@ -72,7 +76,7 @@ type conn struct {
 
 // Bridge is deckd's end of the extension's connections.
 type Bridge struct {
-	origin    string
+	ids       []string // the extension ids a connection's Origin may name
 	now       func() time.Time
 	kick      func()
 	pairWait  time.Duration
@@ -99,9 +103,14 @@ type Bridge struct {
 	pairQuietUntil time.Time // no new pairing before this: the last one went unheld
 }
 
-// New makes a bridge that accepts the extension with the given id; kick runs when the call the deck sees changes.
-func New(extensionID string, kick func()) *Bridge {
-	return &Bridge{origin: "chrome-extension://" + extensionID, now: time.Now, kick: kick, pairWait: pairWait,
+// ExtensionIDs are the copies of the extension deckd takes a connection from: the one loaded from deckd's folder and
+// the Chrome Web Store's. Each browser still pairs on the deck.
+var ExtensionIDs = []string{ExtensionID, StoreExtensionID}
+
+// New makes a bridge that accepts the extension with one of the given ids; kick runs when the call the deck sees
+// changes.
+func New(ids []string, kick func()) *Bridge {
+	return &Bridge{ids: append([]string(nil), ids...), now: time.Now, kick: kick, pairWait: pairWait,
 		pairFor: pairFor, pairQuiet: pairQuiet, conns: map[*conn]bool{}}
 }
 
@@ -147,7 +156,7 @@ func (b *Bridge) Serve(ctx context.Context, port int) error {
 
 // ServeHTTP accepts the extension's WebSocket at /meet and nothing else.
 func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/meet" || r.Header.Get("Origin") != b.origin {
+	if r.URL.Path != "/meet" || !b.fromExtension(r.Header.Get("Origin")) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -159,7 +168,7 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	b.pairing++
 	b.mu.Unlock()
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{ExtensionIDOf(b.origin)}})
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: b.ids})
 	if err == nil {
 		defer c.CloseNow()
 		c.SetReadLimit(maxMessage)
@@ -246,6 +255,12 @@ func (b *Bridge) Connected() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.open > 0
+}
+
+// fromExtension says whether an Origin is one of the extension's copies: chrome-extension:// and one of its ids.
+func (b *Bridge) fromExtension(origin string) bool {
+	id := ExtensionIDOf(origin)
+	return id != origin && slices.Contains(b.ids, id)
 }
 
 // ExtensionIDOf is the host part of a chrome-extension:// origin.

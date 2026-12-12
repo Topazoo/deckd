@@ -62,7 +62,7 @@ func pairAs(ctx context.Context, u string, key []byte) (*websocket.Conn, error) 
 // (only browsers set that header honestly). An older extension that starts with a report, and one with another key,
 // are refused and do not count as connected; the deck says one was refused, logged once. The paired one is heard.
 func TestOnlyAnExtensionWithTheKeyIsHeard(t *testing.T) {
-	b := New(ExtensionID, func() {})
+	b := New([]string{ExtensionID}, func() {})
 	b.Key = testKey
 	var mu sync.Mutex
 	var lines []string
@@ -128,7 +128,7 @@ func TestOnlyAnExtensionWithTheKeyIsHeard(t *testing.T) {
 
 // A connection that says nothing is closed once the pairing time is up, so it does not hold one of the four places.
 func TestASilentConnectionIsClosed(t *testing.T) {
-	b := New(ExtensionID, nil)
+	b := New([]string{ExtensionID}, nil)
 	b.Key = testKey
 	b.pairWait = 50 * time.Millisecond
 	srv := httptest.NewServer(b)
@@ -153,7 +153,7 @@ func TestNoKeyNoListener(t *testing.T) {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
-	b := New(ExtensionID, nil)
+	b := New([]string{ExtensionID}, nil)
 	var lines []string
 	b.Log = func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
 	done := make(chan error, 1)
