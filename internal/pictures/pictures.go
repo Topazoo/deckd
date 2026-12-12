@@ -218,6 +218,53 @@ func (s *Store) want(addr string) *picture {
 	return s.pics[addr]
 }
 
+// Tidy lets go of the pictures not drawn lately once a minute until ctx ends. letGo ran only when a picture was drawn,
+// so the frames decoded for the gallery (up to the budget, about 240 MB) stayed after it was left, until some other
+// picture was drawn (growth review of 2026-12-12, S2).
+func (s *Store) Tidy(ctx context.Context) {
+	t := time.NewTicker(tidyEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.mu.Lock()
+			s.letGo(s.now())
+			s.mu.Unlock()
+		}
+	}
+}
+
+// tidyEvery is how often Tidy lets go of pictures; a variable so tests run it sooner.
+var tidyEvery = time.Minute
+
+// cacheKeep is how long a fetched picture stays in the cache unused.
+const cacheKeep = 30 * 24 * time.Hour
+
+// CleanCache deletes the fetched pictures in cache not used for cacheKeep, and pieces of fetches that never finished:
+// an extension that shows an https picture whose address changes would add a file for each address for good (growth
+// review of 2026-12-12, S3). A file in use is touched each time it is read (fetch). It says how many it deleted.
+func CleanCache(cache string, now time.Time) int {
+	entries, err := os.ReadDir(cache)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if now.Sub(info.ModTime()) > cacheKeep || (strings.HasSuffix(e.Name(), ".part") && now.Sub(info.ModTime()) > fetchFor) {
+			if os.Remove(filepath.Join(cache, e.Name())) == nil {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // letGo lets go of the pictures not drawn for a while, then, while the pictures kept are over the budget, of the
 // least lately drawn. One drawn in the last moments stays. Called with mu held.
 func (s *Store) letGo(now time.Time) {
@@ -348,6 +395,8 @@ func (s *Store) fetch(addr string) (string, error) {
 	sum := sha256.Sum256([]byte(addr))
 	file := filepath.Join(s.cache, hex.EncodeToString(sum[:12])+ext)
 	if fi, err := os.Stat(file); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+		now := s.now()
+		_ = os.Chtimes(file, now, now) // in use: CleanCache keeps it
 		return file, nil
 	}
 	if err := os.MkdirAll(s.cache, 0o700); err != nil {

@@ -391,6 +391,27 @@ func (h *Hub) prKeys() (keys, gateKeys []string) {
 	return keys, gateKeys
 }
 
+// prKeep is how long a PR no chat names any more stays in the hub after its last read: long enough for an apply the
+// deck still settles (device.ApplyMax, 10 minutes) to see it.
+const prKeep = 15 * time.Minute
+
+// dropOldPRs lets go of the PRs no chat or gate names now and none read within prKeep. The hub kept every PR the run
+// ever read, copied every frame and sent whole to every extension, and an extension went on seeing a merged PR as open
+// (growth review of 2026-12-12, S1).
+func (h *Hub) dropOldPRs(now time.Time) {
+	keys, gateKeys := h.prKeys()
+	named := make(map[string]bool, len(keys)+len(gateKeys))
+	for _, k := range append(keys, gateKeys...) {
+		named[k] = true
+	}
+	for k, v := range h.prs {
+		if !named[k] && now.Sub(v.ReadAt) > prKeep {
+			delete(h.prs, k)
+			github.Forget(k)
+		}
+	}
+}
+
 // runKeys are the runs that offered deploy gates name (keys), and among them those GitHub last said wait for your
 // approval (waiting), which are read as often as an offered gate's PR.
 func (h *Hub) runKeys() (keys, waiting []string) {
@@ -515,6 +536,7 @@ func (h *Hub) githubLoop(ctx context.Context, send func(func(*Hub)), kick <-chan
 					v.Ready = gates.Ready(&v)
 					h.prs[k] = v
 				}
+				h.dropOldPRs(h.cfg.Now())
 				// Some PRs read is a good read: each PR keeps its own read time, which the gates check.
 				h.mark("github", err == nil || len(prs) > 0, err)
 			})

@@ -24,7 +24,7 @@
 // package deck in Go use the same names.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -38,6 +38,8 @@ const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "answer",
 const PAGE_FIELDS = ["title", "subtitle", "keys"];
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const INLINE = 48 << 10; // a picture this small goes in the message; a bigger one goes in a file
+const PICTURE_FILE = /^[0-9a-f]{24}\.(png|gif|jpeg)(\.\d+\.part)?$/; // what _picture writes, and nothing else
+const PICTURE_KEEP = 7 * 24 * 3600 * 1000; // how long a picture file stays unused, in milliseconds
 
 /** Writes a line to deckd's log (standard error, which deckd keeps). */
 export function log(...parts) {
@@ -98,6 +100,7 @@ export class Extension {
     this._sent = new Map(); // what was last sent for each tile and page
     this._open = new Set(); // pages on show, as "name\u0000id"
     this._handlers = new Map(); // key id -> { press, hold }, from what was drawn last
+    this._drawn = new Map(); // each tile and page -> the key ids it drew last, to let go of a closed page's handlers
     this._due = new Map(); // what to draw again -> when (ms)
     this._cache = "";
     this._running = false;
@@ -201,6 +204,7 @@ export class Extension {
         for (const k of Object.keys(this.settings)) delete this.settings[k];
         Object.assign(this.settings, params.settings || {});
         this._cache = join(homedir(), ".deckd", "extensions", this.name || "extension");
+        tidyPictures(this._cache);
         this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], pages: [...this.pages.keys()],
           actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }, { kind: "doubletap", effect: "go" }],
           subscribe: SUBSCRIBE, layouts: this._layouts() }));
@@ -226,9 +230,12 @@ export class Extension {
         this._drawPage(params.page || "", params.id || "", true);
         break;
       }
-      case "page/close":
-        this._open.delete(`${params.page || ""}\u0000${params.id || ""}`);
+      case "page/close": {
+        const page = params.page || "", id = params.id || "";
+        this._open.delete(`${page}\u0000${id}`);
+        this._forgetPage(page, id);
         break;
+      }
       case "action/run":
         this._press(msg.id, params);
         break;
@@ -285,6 +292,7 @@ export class Extension {
     let keys;
     try {
       keys = [this._keyJSON(this.tiles.get(name)(this._deck), name, where)];
+      this._drawn.set(where, [name]);
     } catch (e) {
       log(`tile ${name} failed: ${e && e.stack || e}`);
       keys = [{ face: { kind: "label", words: "TILE FAILED", state: name.toUpperCase(), lane: "notice" }, id: `${name}:failed` }];
@@ -301,6 +309,7 @@ export class Extension {
       const p = draw(this._deck, id ? JSON.parse(id) : {}) || {};
       check(p, PAGE_FIELDS, `page ${name}`);
       const ids = keyIds(name, p.keys || []);
+      this._drawn.set(where, ids);
       params = drop({ page: name, id, title: str(p.title) || name.toUpperCase(), state: str(p.subtitle) });
       params.keys = (p.keys || []).map((k, i) => this._keyJSON(k, ids[i], where));
     } catch (e) {
@@ -400,8 +409,24 @@ export class Extension {
       const tmp = `${path}.${process.pid}.part`;
       writeFileSync(tmp, data, { mode: 0o600 });
       renameSync(tmp, path);
+    } else {
+      try {
+        utimesSync(path, new Date(), new Date()); // in use: tidyPictures keeps it
+      } catch { /* gone meanwhile: written again next time */ }
     }
     return path;
+  }
+
+  /** Lets go of a closed page's last JSON, its refresh, and the handlers of the keys it drew that no tile or open page
+   * drew too: an entry for each page id ever opened stayed for the run (growth review of 2026-12-12, S6). */
+  _forgetPage(name, id) {
+    const where = `page\u0000${name}\u0000${id}`;
+    this._sent.delete(where);
+    this._due.delete(where);
+    const ids = this._drawn.get(where) || [];
+    this._drawn.delete(where);
+    const kept = new Set([...this._drawn.values()].flat());
+    for (const k of ids) if (!kept.has(k)) this._handlers.delete(k);
   }
 }
 
@@ -510,6 +535,28 @@ function keyIds(page, keys) {
     seen.set(id, n);
     return n > 1 ? `${id}-${n}` : id;
   });
+}
+
+/** Deletes the picture files in this extension's folder not used for a week, and pieces of writes that never finished:
+ * frames whose content kept changing added a file each for good (growth review of 2026-12-12, S4). A file in use is
+ * touched each time a key shows it (_picture). Only files named as _picture names them are touched. */
+function tidyPictures(folder) {
+  let names;
+  try {
+    names = readdirSync(folder);
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  for (const n of names) {
+    const m = PICTURE_FILE.exec(n);
+    if (!m) continue;
+    const path = join(folder, n);
+    try {
+      const age = now - statSync(path).mtimeMs;
+      if (age > PICTURE_KEEP || (m[2] && age > 3600 * 1000)) unlinkSync(path);
+    } catch { /* gone meanwhile */ }
+  }
 }
 
 function str(v) {

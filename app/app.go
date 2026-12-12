@@ -1038,7 +1038,9 @@ func plugin(args []string) int {
 	logf("%s", startLine(os.Getpid(), version.Self()))
 	cfg := setup(logf)
 
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	// SIGQUIT too: a stop by SIGQUIT wrote a 79 KB dump of every goroutine into the Stream Deck app's log each time
+	// (growth review of 2026-12-12); deckd stops as it does for the others.
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
 	defer cancel()
 	// startAgain stops this run so the Stream Deck app starts deckd again (startAgainStatus). A new run gets what this
 	// one cannot: the keys of a deck the app attached again (device.HandBack), and the settings and time zone, which are
@@ -1115,6 +1117,12 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	}, logf)
+	go pics.Tidy(ctx)
+	go func() {
+		if n := pictures.CleanCache(filepath.Join(stateDir(), "gallery"), time.Now()); n > 0 {
+			logf("pictures: deleted %d cached pictures not used for 30 days", n)
+		}
+	}()
 	scriptRunner := scripts.New(cfg, func() {
 		if r := rt.Load(); r != nil {
 			r.Kick()

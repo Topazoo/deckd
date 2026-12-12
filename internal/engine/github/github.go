@@ -385,6 +385,14 @@ type headSeen struct {
 	at  time.Time
 }
 
+// Forget drops what this process remembers of key's head: the hub calls it for a PR it no longer keeps, so headsSeen
+// holds the PRs the deck still shows, not every PR the run ever read.
+func Forget(key string) {
+	headsSeen.Lock()
+	defer headsSeen.Unlock()
+	delete(headsSeen.m, key)
+}
+
 // headSince is when this process first read oid as key's head: now, unless an earlier read saw the same head.
 func headSince(key, oid string, now time.Time) time.Time {
 	headsSeen.Lock()

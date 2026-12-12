@@ -179,9 +179,12 @@ keys. Presses there are dry runs unless you start it with `-live`.
 ## Files the deck writes
 
 All in `~/.deckd` (folder mode 0700, files 0600): `spots.json` (which key each session has), `receipts.jsonl`
-(every Go and Do action, before and after), `deckd.log` (started again at 4 MB, keeping one older file), and
-`pairings.json` (each paired browser's key), and `browser-extension` (the calls extension's files, written by
-`deckd install`; an older install's key file stays there until you delete it).
+(every Go and Do action, before and after; started again at 16 MB, keeping three older files), `deckd.log` (started
+again at 4 MB, keeping one older file), `pairings.json` (each paired browser's key), `browser-extension` (the calls
+extension's files, written by `deckd install`; an older install's key file stays there until you delete it),
+`gallery` (https pictures keys show, fetched once; one not used for 30 days is deleted as deckd starts) and
+`extensions/<name>` (an extension's animation frames and large pictures, written by the Python and TypeScript
+libraries; one not used for 7 days is deleted as the extension starts).
 
 ## What this does not protect against
 

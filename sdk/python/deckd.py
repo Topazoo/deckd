@@ -52,6 +52,8 @@ STATUSES = {"idle": "", "your-turn": "turn", "decide": "decide", "busy": "work",
             "alert": "notice", "warning": "warn"}
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _INLINE = 48 << 10  # a picture this small goes in the message; a bigger one goes in a file
+_PICTURE_FILE = re.compile(r"^[0-9a-f]{24}\.(png|gif|jpeg)(\.\d+\.part)?$")  # what _picture writes, and nothing else
+_PICTURE_KEEP = 7 * 24 * 3600  # seconds a picture file stays unused
 
 
 def log(*parts: Any) -> None:
@@ -540,6 +542,7 @@ class Extension:
             self.settings.clear()
             self.settings.update(params.get("settings") or {})
             self._cache = os.path.join(os.path.expanduser("~"), ".deckd", "extensions", self.name or "extension")
+            _tidy_pictures(self._cache)
             self._reply(mid, _drop({"protocol": PROTOCOL, "version": self._version, "tiles": list(self.tiles),
                                     "pages": list(self.pages),
                                     "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"},
@@ -565,7 +568,9 @@ class Extension:
                 self._draw_page(*where, force=True)
         elif method == "page/close":
             with self._lock:
-                self._open.pop((params.get("page", ""), params.get("id", "")), None)
+                page, page_id = params.get("page", ""), params.get("id", "")
+                self._open.pop((page, page_id), None)
+                self._forget_page(page, page_id)
         elif method == "action/run":
             threading.Thread(target=self._press, args=(mid, params), daemon=True).start()
         elif method == "shutdown":
@@ -758,7 +763,45 @@ class Extension:
             with open(tmp, "wb") as f:
                 f.write(data)
             os.replace(tmp, path)
+        else:
+            try:
+                os.utime(path)  # in use: _tidy_pictures keeps it
+            except OSError:
+                pass
         return path
+
+    def _forget_page(self, name: str, page_id: str) -> None:
+        """Lets go of a closed page's last JSON and its refresh, and, once no page of that name is open, of its keys'
+        handlers: an entry for each page id ever opened stayed for the run (growth review of 2026-12-12, S6)."""
+        where = ("page", name, page_id)
+        self._sent.pop(where, None)
+        self._due.pop(where, None)
+        if not any(p == name for p, _ in self._open):
+            prefix = name + "/"
+            for key_id in [k for k in self._handlers if k.startswith(prefix)]:
+                del self._handlers[key_id]
+
+
+def _tidy_pictures(folder: str) -> None:
+    """Deletes the picture files in this extension's folder not used for a week, and pieces of writes that never
+    finished: frames whose content kept changing added a file each for good (growth review of 2026-12-12, S4). A file in
+    use is touched each time a key shows it (_picture). Only files named as _picture names them are touched."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    now = time.time()
+    for n in names:
+        m = _PICTURE_FILE.match(n)
+        if not m:
+            continue
+        p = os.path.join(folder, n)
+        try:
+            age = now - os.stat(p).st_mtime
+            if age > _PICTURE_KEEP or (m.group(2) and age > 3600):
+                os.remove(p)
+        except OSError:
+            pass
 
 
 def _handler(k: Key, name: str) -> Optional[Callable]:

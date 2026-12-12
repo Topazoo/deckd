@@ -1,7 +1,7 @@
 // Tests of deckd.mjs: an extension run over streams, as deckd talks to it. Run: node --test sdk/typescript/
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -72,6 +72,44 @@ function rig(ext, t) {
   };
   return r;
 }
+
+test("old picture files are tidied, and a closed page is forgotten", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "deckd-home-"));
+  const old = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    const folder = join(home, ".deckd", "extensions", "sky");
+    mkdirSync(folder, { recursive: true });
+    const week = 7 * 24 * 3600;
+    const files = { "aaaaaaaaaaaaaaaaaaaaaaaa.png": week + 60, "bbbbbbbbbbbbbbbbbbbbbbbb.gif": 60,
+      "cccccccccccccccccccccccc.png.123.part": 7200, "notes.txt": week + 60 };
+    for (const [name, age] of Object.entries(files)) {
+      const path = join(folder, name);
+      writeFileSync(path, "x");
+      const when = new Date(Date.now() - age * 1000);
+      utimesSync(path, when, when);
+    }
+    const ext = new Extension();
+    const counter = ext.page("counter", () => ({ title: "COUNTER", keys: [
+      { id: "plus", title: "ADD ONE", onPress: () => "ADDED" }, { title: "RESET", onHold: () => {} }] }));
+    ext.tile("count", () => ({ title: "5", opens: counter }));
+    const r = rig(ext, t);
+    await r.start();
+    await r.expect("tiles/set");
+    assert.deepEqual(readdirSync(folder).sort(), ["bbbbbbbbbbbbbbbbbbbbbbbb.gif", "notes.txt"]);
+    r.send("page/open", { page: "counter" });
+    await r.expect("page/set");
+    assert.ok(ext._handlers.has("plus") && ext._handlers.has("counter/reset"));
+    r.send("page/close", { page: "counter" });
+    await r.press("nobody"); // a round trip: each line is handled in order, so the close is handled by now
+    assert.ok(!ext._sent.has("page\u0000counter\u0000"));
+    assert.ok(!ext._handlers.has("plus") && !ext._handlers.has("counter/reset"), [...ext._handlers.keys()].join(" "));
+    await r.stop();
+  } finally {
+    process.env.HOME = old;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("a counter declared as keys and a page", async (t) => {
   const ext = new Extension();
