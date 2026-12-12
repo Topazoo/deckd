@@ -98,12 +98,12 @@ func approveHold(in Input, c command, r github.WorkflowRun, w github.Waiting, na
 	if c.s.ID == "" || !in.Cfg.GateOn("run") {
 		return hold, int(GateHold.Milliseconds()), "APPROVE", nil, ""
 	}
-	switch why := RunRefusal(c.s, ShellLine(append([]string{"gh"}, gates.ApproveArgs(g)...))); why {
-	case "":
+	switch why := RunRefusal(c.s, ShellLine(append([]string{"gh"}, gates.ApproveArgs(g)...))); {
+	case why == "":
 		hold.Session, hold.Tty, hold.Text = c.s.ID, c.s.Tty, c.g.Gate.Cmd
 		hold.Label = "approve " + w.Env + " for run " + r.Key + " in " + name
 		return hold, int(GateHold.Milliseconds()), "APPROVE", nil, c.s.ID
-	case "CHAT IS BUSY":
+	case chatWaits(why):
 		return nil, 0, "", &Refusal{Word: "CAN'T APPROVE", Why: why}, ""
 	}
 	return hold, int(GateHold.Milliseconds()), "APPROVE", nil, ""

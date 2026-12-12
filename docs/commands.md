@@ -9,7 +9,9 @@ on a tap, where each runs on a hold.
 Before it types, deckd reads the chat again, and types nothing unless all of these hold:
 
 - the chat still asks for that exact command;
-- Claude Code says the chat is idle at its prompt, and the chat runs Claude Code 2.1.333 or later;
+- the chat waits at its prompt, and runs Claude Code 2.1.333 or later. Claude Code says idle; or its turn has ended
+  and only background tasks still run in its shell (Claude Code says shell then, for as long as they run), with no
+  `!` command you or the deck typed still running and none that finished in the last 5 seconds;
 - the command is one line of at most 1,500 characters, with no control characters;
 - Claude Code's own keys are in use (there is no `~/.claude/keybindings.json`);
 - the chat's Claude Code is the program in front on its Terminal tab.
@@ -22,7 +24,8 @@ checks: the hold reads the PR again and checks it as the deck's own merge or app
 you saw, Atlantis's plan), then types the command it checked, pinned to that commit
 (`gh pr merge 11 --repo acme/widgets --squash --match-head-commit <sha>`), in place of the chat's own line. The key
 says MERGED once GitHub does. This holds on COMMANDS and on the PR and plan pages, whose holds read TO MERGE IN CHAT
-and TO APPLY IN CHAT. While the chat is busy, the key says CHAT IS BUSY and waits. A merge no chat asked for, and one
+and TO APPLY IN CHAT. While the chat is working, asking you something or running a command typed into it, the key
+says CHAT IS BUSY, CHAT IS ASKING or COMMAND RUNNING, and waits. A merge no chat asked for, and one
 whose chat the deck cannot type into (no Terminal tab, an older Claude Code), is run by the deck itself, as it is with
 `run` off.
 
@@ -35,7 +38,7 @@ CLAUDE). A chat's key on the home screen opens that chat's commands for a chain,
 merge.
 
 A key whose command cannot run or merge right now says why when you hold it, and does nothing else: CAN'T RUN, CHAT
-IS BUSY; CAN'T MERGE, NOT YOUR PR. A quick tap still copies it.
+IS BUSY (or CHAT IS ASKING, COMMAND RUNNING); CAN'T MERGE, NOT YOUR PR. A quick tap still copies it.
 
 ## A deployment waiting for your approval
 
@@ -52,7 +55,8 @@ GitHub still says you may approve it; otherwise the key says why (RUN CHANGED, N
 drawn from a read of GitHub more than 3 minutes old does not approve (CAN'T APPROVE, GITHUB 4M OLD).
 
 With `run` in `gates` too, the hold types the approval into the chat that linked the run, so the chat sees it done,
-and while that chat is busy the key says CHAT IS BUSY and waits. Without `run`, or when the deck cannot type into the
+and while that chat is working, asking or running a command the key says why (CHAT IS BUSY, CHAT IS ASKING, COMMAND
+RUNNING) and waits. Without `run`, or when the deck cannot type into the
 chat (no Terminal tab, an older Claude Code), the deck approves it itself. Either way the approval is one call to
 GitHub's API, with the environment's id from GitHub's answer:
 

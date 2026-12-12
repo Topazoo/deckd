@@ -35,17 +35,37 @@ func RunRefusal(s live.SessionSnap, cmd string) string {
 	return firstNonEmpty(chatRefusal(s), commandRefusal(cmd))
 }
 
-// chatRefusal is why chat s cannot take typed keys now, whatever the command.
+// chatRefusal is why chat s cannot take typed keys now, whatever the command. A chat takes them at its prompt: idle,
+// or with only background shells still running after its turn (live.SessionSnap.AtPrompt). Otherwise it is asking
+// you something (a permission prompt), running a command typed into it, or working; each of those passes by itself
+// (chatWaits).
 func chatRefusal(s live.SessionSnap) string {
 	switch {
 	case s.Tty == "":
 		return "NO TAB"
-	case s.Status != "idle":
+	case s.Status == "idle" || s.AtPrompt:
+	case s.Status == "waiting":
+		return "CHAT IS ASKING"
+	case s.BangRun:
+		return "COMMAND RUNNING"
+	default:
 		return "CHAT IS BUSY"
-	case !versionAtLeast(s.Version, minRunVersion):
+	}
+	if !versionAtLeast(s.Version, minRunVersion) {
 		return "UPDATE CLAUDE"
 	}
 	return ""
+}
+
+// chatWaits says whether why, a reason chat s cannot take typed keys now, passes by itself: the chat is working,
+// asking you something or running a command. A merge, an apply or an approval waits for it; no tab or an older
+// Claude Code does not pass, and the deck does those itself.
+func chatWaits(why string) bool {
+	switch why {
+	case "CHAT IS BUSY", "CHAT IS ASKING", "COMMAND RUNNING":
+		return true
+	}
+	return false
 }
 
 // commandRefusal is why cmd cannot be typed as one line: a heredoc or a command split over lines is copied instead.

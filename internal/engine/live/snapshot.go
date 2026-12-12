@@ -105,6 +105,8 @@ type SessionSnap struct {
 	Since      time.Time       `json:"since"`
 	WaitMin    *float64        `json:"waitMin"`
 	Background bool            `json:"background"`
+	AtPrompt   bool            `json:"atPrompt"`    // waits at its prompt: keys typed into its tab go in (model's AtPrompt)
+	BangRun    bool            `json:"bangRunning"` // a bang typed in it has not printed its output yet
 	Question   *model.Question `json:"question"`
 	Limit      *model.Limit    `json:"limit"`
 	Error      *model.APIError `json:"error"`
@@ -191,6 +193,7 @@ func (h *Hub) sessionSnap(s *Session, now time.Time, signing bool) SessionSnap {
 	out := SessionSnap{ID: s.ID(), Pid: s.Reg.Pid, Tty: s.Tty, Name: s.Reg.Name, NameSource: s.Reg.NameSource, Kind: s.Reg.Kind,
 		Status: status, Version: s.Reg.Version, Repo: filepath.Base(cwd), Cwd: cwd, Title: m.Title, FirstSeen: s.FirstSeen, Lane: v.Lane,
 		State: v.State, Since: v.Since, Background: v.Background || s.Reg.Kind == "background", Question: m.Question,
+		AtPrompt: m.AtPrompt(status, now), BangRun: m.BangRunning(),
 		Limit: m.Limit, Error: m.Error, Todo: m.Todo, Planning: m.Planning, CaseSlug: m.CaseSlug, Recap: m.Recap,
 		Activity: m.Activity, Context: m.ContextTokens, Model: m.Model, Signing: signing, ReadAt: s.ReadAt,
 		Transcript: s.Path != "", LastBang: m.LastBang, Origin: m.LastOrigin.String()}

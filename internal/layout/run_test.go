@@ -55,8 +55,13 @@ func TestRunRefusal(t *testing.T) {
 		{func(s *live.SessionSnap) { s.Version = "" }, "npm login", "UPDATE CLAUDE"},
 		{func(s *live.SessionSnap) { s.Version = "next" }, "npm login", "UPDATE CLAUDE"},
 		{func(s *live.SessionSnap) { s.Status = "busy" }, "npm login", "CHAT IS BUSY"},
-		{func(s *live.SessionSnap) { s.Status = "waiting" }, "npm login", "CHAT IS BUSY"},
+		{func(s *live.SessionSnap) { s.Status = "waiting" }, "npm login", "CHAT IS ASKING"},
 		{func(s *live.SessionSnap) { s.Status = "shell" }, "npm login", "CHAT IS BUSY"},
+		// Only background shells still running after the turn: the prompt takes keys as when idle.
+		{func(s *live.SessionSnap) { s.Status, s.AtPrompt = "shell", true }, "npm login", ""},
+		{func(s *live.SessionSnap) { s.Status, s.BangRun = "shell", true }, "npm login", "COMMAND RUNNING"},
+		{func(s *live.SessionSnap) { s.Status, s.AtPrompt = "shell", true; s.Tty = "" }, "npm login", "NO TAB"},
+		{func(s *live.SessionSnap) { s.Status, s.AtPrompt = "shell", true; s.Version = "2.1.300" }, "npm login", "UPDATE CLAUDE"},
 		{func(s *live.SessionSnap) { s.Status = "" }, "npm login", "CHAT IS BUSY"},
 		{func(s *live.SessionSnap) { s.Tty = "" }, "npm login", "NO TAB"},
 		{nil, "", "NO COMMAND"},
@@ -102,7 +107,8 @@ func TestAChatStalledOnACommandRunsItOnAHold(t *testing.T) {
 		why string
 	}{
 		{func(s *live.SessionSnap) { s.Status = "busy" }, "CHAT IS BUSY"},
-		{func(s *live.SessionSnap) { s.Status = "waiting" }, "CHAT IS BUSY"},
+		{func(s *live.SessionSnap) { s.Status = "waiting" }, "CHAT IS ASKING"},
+		{func(s *live.SessionSnap) { s.Status, s.BangRun = "shell", true }, "COMMAND RUNNING"},
 		{func(s *live.SessionSnap) { s.Version = "2.1.300" }, "UPDATE CLAUDE"},
 		{func(s *live.SessionSnap) { s.Tty = "" }, ""},
 	} {
@@ -224,6 +230,26 @@ func TestAMergeAChatAskedForRunsInThatChat(t *testing.T) {
 	busy.Status = "busy"
 	if k := mergeKey(in(busy, true), p); k.Hold != nil || k.Face.Name != "CAN'T MERGE YET" || k.Face.State != "CHAT IS BUSY" {
 		t.Errorf("busy chat: %+v hold %+v", k.Face, k.Hold)
+	}
+	// Asking you something or running a command typed into it, the chat makes the merge wait too, saying which.
+	for _, c := range []struct {
+		mut func(*live.SessionSnap)
+		why string
+	}{
+		{func(s *live.SessionSnap) { s.Status = "waiting" }, "CHAT IS ASKING"},
+		{func(s *live.SessionSnap) { s.Status, s.BangRun = "shell", true }, "COMMAND RUNNING"},
+	} {
+		w := idle
+		c.mut(&w)
+		if k := mergeKey(in(w, true), p); k.Hold != nil || k.Face.Name != "CAN'T MERGE YET" || k.Face.State != c.why {
+			t.Errorf("%s: %+v hold %+v", c.why, k.Face, k.Hold)
+		}
+	}
+	// With only background shells running after its turn, the chat is at its prompt: the merge goes in.
+	bg := idle
+	bg.Status, bg.AtPrompt = "shell", true
+	if k := mergeKey(in(bg, true), p); k.Hold == nil || k.Hold.Kind != "gateInChat" || k.Face.HoldWord != "MERGE IN CHAT" {
+		t.Errorf("chat with background shells: %+v hold %+v", k.Face, k.Hold)
 	}
 	x := in(busy, true)
 	x.View = View{Name: "commands"}
