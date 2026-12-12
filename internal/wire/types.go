@@ -86,6 +86,17 @@ type Key struct {
 	// ID names what the key is about, unique on its page. When the key in a place gets another ID, the deck counts it as
 	// new, and it ignores presses for a moment, so a press meant for the old key never acts on the new one.
 	ID string `json:"id,omitempty"`
+	// Answer is what a press that worked shows where the key's icon was, in place of deckd's check, with the press's
+	// word, if any, on its bottom line: a picture, or frames deckd plays from the first, for AnswerFor.
+	Answer *Answer `json:"answer,omitempty"`
+}
+
+// Answer is a key's own answer to a press that worked: a picture (Image) or an animation (Frames at Fps, 1 to 60, 10
+// when 0), each an address as Face.Image takes.
+type Answer struct {
+	Image  string   `json:"image,omitempty"`
+	Frames []string `json:"frames,omitempty"`
+	Fps    int      `json:"fps,omitempty"`
 }
 
 // Action is what a press does. Make one with Open, Copy, GoTo or Run.

@@ -162,6 +162,9 @@ func toWire(k Key, id, action string) wire.Key {
 		f.Image, f.Frames, f.Fps = "", k.Animation.Frames, k.Animation.Fps
 	}
 	w := wire.Key{Face: f, HoldFor: k.HoldFor, ID: id}
+	if a := k.Answer; a != nil { // the key's own answer to a press that worked, in place of deckd's check
+		w.Answer = &wire.Answer{Frames: a.Frames, Fps: a.Fps}
+	}
 	switch {
 	case k.Opens.page != "":
 		w.Tap = wire.GoTo(k.Opens.page, argsID(k.Opens.args))

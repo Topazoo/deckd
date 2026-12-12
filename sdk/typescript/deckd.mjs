@@ -33,8 +33,8 @@ import { deflateSync } from "node:zlib";
 const PROTOCOL = 1;
 const STYLES = { button: "", number: "count", note: "label", picture: "picture" };
 const STATUSES = { idle: "", "your-turn": "turn", decide: "decide", busy: "work", stuck: "stall", done: "ok", alert: "notice", warning: "warn" };
-const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "style", "status", "dim", "spin", "opens", "link", "copy",
-  "onPress", "onHold", "holdFor", "refresh", "id"];
+const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "opens", "link",
+  "copy", "onPress", "onHold", "holdFor", "refresh", "id"];
 const PAGE_FIELDS = ["title", "subtitle", "keys"];
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const INLINE = 48 << 10; // a picture this small goes in the message; a bigger one goes in a file
@@ -333,6 +333,14 @@ export class Extension {
     }
     const id = str(k.id) || keyId;
     const key = { face, id };
+    if (k.answer) { // what a press that worked shows where the icon was, in place of deckd's check
+      if (k.answer.frames) {
+        if (!k.answer.frames.length) throw new Error(`${keyId}: an answer's animation needs frames`);
+        key.answer = { frames: k.answer.frames.map((f) => this._picture(f, false)), fps: k.answer.fps || 10 };
+      } else {
+        key.answer = { image: this._picture(k.answer, true) };
+      }
+    }
     if (k.opens) {
       if (!(k.opens instanceof Opening)) throw new Error(`${keyId}: opens is what page(...) returns`);
       key.tap = drop({ kind: "page", page: k.opens.name, id: Object.keys(k.opens.args).length ? JSON.stringify(k.opens.args, Object.keys(k.opens.args).sort()) : "" });

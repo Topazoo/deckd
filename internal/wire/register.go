@@ -103,6 +103,14 @@ func toKeys(keys []Key) []layout.Key {
 // toKey is a key as the deck runs it.
 func toKey(k Key) layout.Key {
 	out := layout.Key{Face: toFace(k.Face), Tap: toAction(k.Tap), Hold: toAction(k.Hold), Ident: k.ID}
+	if a := k.Answer; a != nil { // the press's own answer, as a picture's name the deck plays
+		switch {
+		case len(a.Frames) > 0:
+			out.Answer = pictures.Frames(a.Frames, framesFps(a.Fps))
+		case a.Image != "":
+			out.Answer = pictures.Name(a.Image)
+		}
+	}
 	if out.Hold != nil {
 		d := min(k.HoldFor, maxHold)
 		if d <= 0 {

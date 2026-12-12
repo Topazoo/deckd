@@ -266,6 +266,33 @@ test("refresh, pictures and animations", async (t) => {
   }
 });
 
+test("a key's own answer: a picture or an animation in place of deckd's check", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "deckd-home-"));
+  const old = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    const ext = new Extension();
+    const small = png(2, 2, new Array(16).fill(0).map((_, i) => (i % 4 === 3 ? 255 : 120)));
+    const frames = [80, 160].map((v) => png(4, 4, new Array(64).fill(0).map((_, i) => (i % 4 === 1 ? v : 255))));
+    ext.tile("burst", () => ({ title: "ADD ONE", icon: "plus-circle", answer: { frames, fps: 30 }, onPress: () => "ADDED" }));
+    ext.tile("star", () => ({ title: "STAR", icon: "sparkle", answer: small, onPress: () => {} }));
+    const r = rig(ext, t);
+    await r.start();
+    const got = {};
+    for (let i = 0; i < 2; i++) {
+      const p = (await r.expect("tiles/set")).params;
+      got[p.tile] = p.keys[0];
+    }
+    assert.equal(got.burst.answer.fps, 30);
+    got.burst.answer.frames.forEach((path, i) => assert.deepEqual(readFileSync(path), Buffer.from(frames[i])));
+    assert.deepEqual(got.star.answer, { image: `data:image/png;base64,${Buffer.from(small).toString("base64")}` });
+    await r.stop();
+  } finally {
+    process.env.HOME = old;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("png holds the pixels", () => {
   const data = png(2, 1, [255, 0, 0, 255, 0, 0, 255, 128]);
   assert.deepEqual([...data.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

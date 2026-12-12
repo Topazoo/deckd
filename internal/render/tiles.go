@@ -252,7 +252,7 @@ func (d *drawer) tile(k face.Key) {
 			x, y, s = 49, 10, 46
 		}
 		switch {
-		case answering:
+		case answering && !k.AnswerPicture: // the key's own answer is its Image, drawn below
 			d.answerCheck(x, y, s, answerProgress(k), answerInk(t, wordCol))
 		case k.Image != "": // a picture stands where the icon would
 			d.iconPicture(k, x, y, s)
@@ -437,6 +437,8 @@ func (d *drawer) chat(k face.Key) {
 	}
 	answering := inlineAnswer(k) // the check where the bubble was, the word in green on the bottom line
 	switch {
+	case k.AnswerPicture && k.Image != "": // the key's own answer where the bubble was
+		d.iconPicture(k, 10, 9, 30)
 	case answering:
 		d.answerCheck(10, 9, 30, answerProgress(k), answerInk(t, wordCol))
 	case !d.c.icon(bubble, 10, 9, 30, iconCol):

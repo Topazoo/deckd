@@ -183,6 +183,7 @@ A `deck.Key`:
 | `Icon` | an icon's name; `deck.Icons()` lists the 58 there are, so check before you plan a key around one |
 | `Image` | a picture where the icon would go: a file, an https address, or `deck.ImageOf(img)` for one your code drew. An animated GIF plays at its own speed |
 | `Animation` | `&deck.Animation{Frames: ..., Fps: 12}`: pictures shown in turn, which deckd plays, and sends to the device only when the frame changes |
+| `Answer` | what a press that worked shows where the icon was, in place of deckd's check, with `OnPress`'s word under it: a `*deck.Animation`, of one frame for a picture, played from its first frame |
 | `Style` | `deck.Button` (the default: an icon or a picture, the title and the bottom line, in a box), `deck.Number` (the title set large, with what it counts as the bottom line), `deck.Note` (words on black, no box: information, not a button) or `deck.Picture` (a picture or an animation across the whole key) |
 | `Status` | the key's colour, which always means a state (below) |
 | `Dim`, `Spin` | drawn at about half brightness, for seen or not for now; its icon turning, for something running |

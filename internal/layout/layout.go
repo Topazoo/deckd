@@ -89,7 +89,10 @@ type Key struct {
 	// hold does nothing now. Held past a tap, the key shows it and does nothing, where a key with no hold would fire
 	// its tap: six holds on a merge that needed an approval each copied the command and went to its chat.
 	NoHold *Refusal `json:"noHold,omitempty"`
-	Ident  string   `json:"ident,omitempty"` // what the key is about; a change of ident inside HoldGuard disarms its hold
+	// Answer is the name of a picture (package pictures) a press that worked shows where the key's icon was, in place
+	// of the deck's check: an extension's own answer (wire.Key.Answer).
+	Answer string `json:"answer,omitempty"`
+	Ident  string `json:"ident,omitempty"` // what the key is about; a change of ident inside HoldGuard disarms its hold
 }
 
 // Refusal is a word and why, drawn over its key as a passing word: CAN'T MERGE, then NOT YOUR PR.

@@ -24,6 +24,9 @@ export interface Key {
   image?: Picture;
   /** Pictures shown in turn, fps a second (1 to 60; 10 when not given), looping: deckd plays them. */
   animation?: { frames: Picture[]; fps?: number };
+  /** What a press that worked shows where the icon was, in place of deckd's check, with onPress's word under it:
+   * a picture, or an animation deckd plays from its first frame. */
+  answer?: Picture | { frames: Picture[]; fps?: number };
   /** "button" (the default), "number" (the title set large), "note" (no box) or "picture" (across the whole key). */
   style?: Style;
   /** The key's colour: "idle" (the default), "your-turn", "decide", "busy", "stuck", "done", "alert" or "warning". */

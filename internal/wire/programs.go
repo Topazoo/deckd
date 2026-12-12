@@ -65,6 +65,14 @@ func Problems(k Key) []string {
 		out = append(out, "mark: "+strconv.Quote(string(k.Face.Mark))+" is not a mark, and draws as none")
 	}
 	out = append(out, pictureProblems(k.Face)...)
+	if a := k.Answer; a != nil { // checked as a tile's picture is
+		if a.Image == "" && len(a.Frames) == 0 {
+			out = append(out, "answer: no image or frames")
+		}
+		for _, p := range pictureProblems(Face{Kind: Tile, Image: a.Image, Frames: a.Frames, Fps: a.Fps}) {
+			out = append(out, "answer: "+strings.TrimPrefix(strings.TrimPrefix(p, "image: "), "frames: "))
+		}
+	}
 	for _, p := range []struct {
 		what string
 		a    *Action
