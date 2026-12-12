@@ -15,6 +15,15 @@ const ID = 'I'.repeat(22)
 const mac = (says, a, b, key = KEY) => createHmac('sha256', Buffer.from(key, 'base64url')).update(says + a + '|' + b).digest('base64url')
 const CALL = { app: 'meet', url: 'https://meet.google.com/abc-defg-hij', joined: true, mic: 'on', cam: 'off', hand: 'down', leave: true }
 const settle = () => new Promise(resolve => setTimeout(resolve, 30))
+// until waits for get() to give something, up to 2 s: the worker makes its pairing keys with WebCrypto first, which a
+// busy machine (CI) took longer than one settle for, and the test read a socket that was not there yet.
+const until = async (get, ms = 2000) => {
+  for (const end = Date.now() + ms; ; await new Promise(resolve => setTimeout(resolve, 5))) {
+    const v = get()
+    if (v) return v
+    if (Date.now() > end) throw new Error('timed out waiting for ' + get)
+  }
+}
 const BASE = 'chrome-extension://mfmmeepamehpdbhebaonjpgcnfgmabmf/'
 
 // worker runs worker.js in a fake browser. Each WebSocket it opens is kept, so the test can play deckd. stored is the
@@ -97,7 +106,7 @@ test('says hello with its id and nothing else until deckd proves the key', async
   const w = worker()
   const t = w.tab(1)
   await settle()
-  const s = w.sockets[0]
+  const s = await until(() => w.sockets[0])
   s.open()
   assert.equal(s.sent.length, 1)
   assert.equal(s.sent[0].type, 'hello')
@@ -116,7 +125,7 @@ test('drops a deckd whose proof is not the key', async () => {
   const w = worker()
   const t = w.tab(1)
   await settle()
-  const s = w.sockets[0]
+  const s = await until(() => w.sockets[0])
   s.open()
   const theirs = 'B'.repeat(22)
   s.hear({ type: 'hello', nonce: theirs, proof: mac('deckd server|', 'X'.repeat(22), theirs) }) // a proof for another nonce
@@ -125,7 +134,7 @@ test('drops a deckd whose proof is not the key', async () => {
   assert.equal(s.sent.length, 1, 'it answered a wrong proof')
   t.say(CALL) // connects again
   await settle()
-  const s2 = w.sockets[1]
+  const s2 = await until(() => w.sockets[1])
   s2.open()
   s2.hear({ type: 'hello', nonce: theirs, proof: 'not base64 at all!' })
   await settle()
@@ -139,7 +148,7 @@ test('with the shared vector it pairs, then reports and takes presses', async ()
   const w = worker({ zeros: true })
   const t = w.tab(1)
   await settle()
-  const s = w.sockets[0]
+  const s = await until(() => w.sockets[0])
   s.open()
   assert.equal(s.sent[0].nonce, 'A'.repeat(22))
   s.hear({ type: 'hello', nonce: 'B'.repeat(22), proof: 'FhvKFHdTsP_N6UkqhOuaM09Ld0jR6E9RL7-0b6yD-C4' })
@@ -157,7 +166,7 @@ test('a deckd that does not keep its id makes it forget the pairing and ask for 
   const w = worker()
   w.tab(1)
   await settle()
-  const s = w.sockets[0]
+  const s = await until(() => w.sockets[0])
   s.open()
   s.hear({ type: 'unpaired' })
   await settle()
@@ -197,7 +206,7 @@ test('pairing on the deck: the page shows deckd\'s code, and the hold leaves bot
   const p = w.page()
   p.say({ type: 'start' })
   await settle()
-  const s = w.sockets[0]
+  const s = await until(() => w.sockets[0])
   s.open()
   const ask = s.sent[0]
   assert.equal(ask.type, 'pair')
@@ -205,12 +214,12 @@ test('pairing on the deck: the page shows deckd\'s code, and the hold leaves bot
   assert.equal(Buffer.from(ask.pub, 'base64url').length, 65)
   const deck = await deckSide(ask.pub, ask.nonce)
   await s.hear({ type: 'pair', nonce: deck.nonce, pub: deck.pub })
-  await settle()
+  await until(() => p.heard.at(-1)?.type === 'code')
   assert.equal(p.heard.at(-1).type, 'code') // made in the worker's realm: compare its fields
   assert.equal(p.heard.at(-1).code, deck.code)
   const id = 'J'.repeat(22)
   await s.hear({ type: 'paired', id, proof: mac('deckd paired|', id, ask.nonce + '|' + deck.nonce, deck.key) })
-  await settle()
+  await until(() => w.store.pairing)
   assert.deepEqual(w.store.pairing, { id, key: deck.key })
   assert.equal(p.heard.at(-1).type, 'paired')
   assert.equal(w.badges.at(-1), '')
@@ -222,7 +231,7 @@ test('a pairing whose proof is wrong keeps nothing; busy and refused reach the p
   const p = w.page()
   p.say({ type: 'start' })
   await settle()
-  const s = w.sockets[0]
+  const s = await until(() => w.sockets[0])
   s.open()
   const deck = await deckSide(s.sent[0].pub, s.sent[0].nonce)
   await s.hear({ type: 'pair', nonce: deck.nonce, pub: deck.pub })
@@ -253,7 +262,7 @@ test('only the extension\'s own pairing page starts a pairing, and closing it en
   const p = w.page()
   p.say({ type: 'start' })
   await settle()
-  w.sockets[0].open()
+  ;(await until(() => w.sockets[0])).open()
   p.close()
   assert.equal(w.sockets[0].closed, true)
 })
@@ -271,7 +280,7 @@ test('deckd closing right after paired still leaves the page saying paired, neve
   const p = w.page()
   p.say({ type: 'start' })
   await settle()
-  const s = w.sockets[0]
+  const s = await until(() => w.sockets[0])
   s.open()
   const deck = await deckSide(s.sent[0].pub, s.sent[0].nonce)
   await s.hear({ type: 'pair', nonce: deck.nonce, pub: deck.pub })
