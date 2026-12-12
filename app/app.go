@@ -1038,9 +1038,7 @@ func plugin(args []string) int {
 	logf("%s", startLine(os.Getpid(), version.Self()))
 	cfg := setup(logf)
 
-	// SIGQUIT too: a stop by SIGQUIT wrote a 79 KB dump of every goroutine into the Stream Deck app's log each time
-	// (growth review of 2026-12-12); deckd stops as it does for the others.
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	// startAgain stops this run so the Stream Deck app starts deckd again (startAgainStatus). A new run gets what this
 	// one cannot: the keys of a deck the app attached again (device.HandBack), and the settings and time zone, which are
@@ -1053,6 +1051,19 @@ func plugin(args []string) int {
 			cancel()
 		}
 	}
+	// SIGQUIT starts deckd again, as Go's own SIGQUIT stop (status 2) did, but cleanly: that wrote a 79 KB dump of every
+	// goroutine into the Stream Deck app's log each time (growth review of 2026-12-12), and a clean stop on its own
+	// (status 0) would leave the plugin stopped, as the app starts deckd again only after status 2.
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGQUIT)
+	go func() {
+		select {
+		case <-quit:
+			startAgain("SIGQUIT")
+		case <-ctx.Done():
+		}
+		signal.Stop(quit)
+	}()
 
 	var rt atomic.Pointer[device.Runtime]
 	var quiet atomic.Bool // nobody can see the deck: no key shows yet (device.Config.Quiet)
