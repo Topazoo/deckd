@@ -151,7 +151,7 @@ A face:
 | `mark` | `page` (a chevron: it opens a page of keys) or `out` (an arrow: it opens something on the Mac) |
 | `dim` | seen, or not for now: drawn at about half brightness |
 | `spin` | the icon turns once a second: something is running |
-| `progress` | a gauge: a number from 0 to 1 (outside that, the nearer end), or `"loading"` while it cannot tell how far along it is. A `meter` or `dial` fills to it; a `tile` draws it round its edge |
+| `progress` | a gauge: a number from 0 to 1 (outside that, the nearer end; `deckd doctor` names one well over 1, most likely a percent: 42% is 0.42), or `"loading"` while it cannot tell how far along it is. A `meter` or `dial` fills to it; a `tile` draws it round its edge |
 | `reading` | a `meter`'s or `dial`'s words set large in place of the percent, such as `"1.2 GB"` |
 | `bars` | a `meter`'s rows in place of its reading and bar, two at most: `[{"label": "TESTS", "progress": 0.7, "reading": "35/50", "lane": "ok"}]`; `reading` and `lane` may be left out |
 | `warnAt`, `alertAt` | from 0 to 1: the gauge turns amber, then red, at or above them; left out, never. A `levels` bar turns only above them, as a VU meter's does |

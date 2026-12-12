@@ -16,10 +16,11 @@ func (p Progress) MarshalJSON() ([]byte, error) {
 	if p.Loading {
 		return []byte(`"loading"`), nil
 	}
-	return json.Marshal(min(max(p.Share, 0), 1))
+	return json.Marshal(p.Share)
 }
 
-// UnmarshalJSON reads a number, taking one outside 0 to 1 as the nearer end, or "loading".
+// UnmarshalJSON reads a number as it is, or "loading". A number outside 0 to 1 draws as the nearer end (gaugeOf), and
+// Problems names one well over 1, most likely a percent.
 func (p *Progress) UnmarshalJSON(b []byte) error {
 	var s string
 	if json.Unmarshal(b, &s) == nil {
@@ -33,7 +34,7 @@ func (p *Progress) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &v); err != nil {
 		return fmt.Errorf("deck: progress %s is not a number from 0 to 1 or \"loading\"", b)
 	}
-	*p = Progress{Share: min(max(v, 0), 1)}
+	*p = Progress{Share: v}
 	return nil
 }
 

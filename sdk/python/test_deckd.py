@@ -428,10 +428,15 @@ class ExtensionTest(unittest.TestCase):
             style = "meter"
             colors = ["teal"]
 
+        @ext.tile
+        class Percent(deckd.Key):
+            style = "meter"
+            progress = 42  # a percent where a share goes: refused with a hint
+
         deck = Deck(ext)
         deck.start()
         faces = {}
-        for _ in range(5):
+        for _ in range(6):
             p = deck.expect("tiles/set")["params"]
             faces[p["tile"]] = p["keys"][0]["face"]
         self.assertEqual(faces["build"], {"kind": "meter", "words": "BUILD", "progress": 0.0, "warnAt": 0.8})
@@ -441,6 +446,7 @@ class ExtensionTest(unittest.TestCase):
         self.assertEqual(faces["eq"], {"kind": "levels", "colors": deckd.SPECTRUM, "levels": [0.2, 1.0, 0.0],
                                        "segments": True, "peaks": True})
         self.assertEqual((faces["bad"]["words"], faces["bad"]["lane"]), ("TILE FAILED", "notice"))
+        self.assertEqual(faces["percent"]["words"], "TILE FAILED")
         box["done"] = 4
         ext.refresh()
         self.assertEqual(deck.expect("tiles/set")["params"]["keys"][0]["face"]["progress"], 0.4)
@@ -449,6 +455,10 @@ class ExtensionTest(unittest.TestCase):
             deckd.Bar("ROW", 0.5, status="purple")
         with self.assertRaises(TypeError):
             deckd.Bar("ROW", "half")
+        with self.assertRaises(ValueError) as e:
+            deckd.Bar("ROW", 42)
+        self.assertIn("42% is 0.42", str(e.exception))
+        self.assertEqual(deckd.Bar("ROW", 1.03).progress, 1.0)  # a little over 1 is 1
 
 
 class DeclaringTest(unittest.TestCase):

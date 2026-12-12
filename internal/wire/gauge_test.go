@@ -8,9 +8,9 @@ import (
 	"github.com/topazoo/deckd/internal/face"
 )
 
-// progress is a number from 0 to 1, a number outside taken as the nearer end, or "loading"; anything else is refused.
+// progress is a number, kept as sent (it draws as the nearer end of 0 to 1), or "loading"; anything else is refused.
 func TestProgressIsANumberOrLoading(t *testing.T) {
-	for in, want := range map[string]Progress{`0.42`: {Share: 0.42}, `1.7`: {Share: 1}, `-2`: {}, `"loading"`: {Loading: true}} {
+	for in, want := range map[string]Progress{`0.42`: {Share: 0.42}, `1.7`: {Share: 1.7}, `-2`: {Share: -2}, `"loading"`: {Loading: true}} {
 		var p Progress
 		if err := json.Unmarshal([]byte(in), &p); err != nil || p != want {
 			t.Errorf("%s: %+v, %v", in, p, err)
@@ -77,17 +77,20 @@ func TestAGaugeFaceIsWhatItsKindDraws(t *testing.T) {
 // Problems names what a key's gauge gets wrong, so an extension's tests catch it before the deck leaves it out.
 func TestGaugeProblemsAreNamed(t *testing.T) {
 	cases := map[string]Face{
-		"progress: a label key": {Kind: Label, Progress: &Progress{Share: 0.5}},
-		"reading: a tile key":   {Kind: Tile, Reading: "1 GB"},
-		"bars: a dial key":      {Kind: Dial, Bars: []Bar{{Label: "A"}}},
-		"bars: 3, the most":     {Kind: Meter, Bars: []Bar{{Label: "A"}, {Label: "B"}, {Label: "C"}}},
-		"row 1's lane":          {Kind: Meter, Bars: []Bar{{Label: "A", Lane: "purple"}}},
-		"levels: a meter key":   {Kind: Meter, Levels: []float64{1}},
-		"levels: 65, the most":  {Kind: Levels, Levels: make([]float64, 65)},
-		"levels: bar 2 is 1.5":  {Kind: Levels, Levels: []float64{0, 1.5}},
-		"warnAt: 2 is not":      {Kind: Meter, WarnAt: 2},
-		"colors: 9, the most":   {Kind: Meter, Colors: []string{"#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000"}},
-		`colors: "teal" is not`: {Kind: Meter, Colors: []string{"teal"}},
+		"progress: a label key":                    {Kind: Label, Progress: &Progress{Share: 0.5}},
+		"reading: a tile key":                      {Kind: Tile, Reading: "1 GB"},
+		"bars: a dial key":                         {Kind: Dial, Bars: []Bar{{Label: "A"}}},
+		"bars: 3, the most":                        {Kind: Meter, Bars: []Bar{{Label: "A"}, {Label: "B"}, {Label: "C"}}},
+		"row 1's lane":                             {Kind: Meter, Bars: []Bar{{Label: "A", Lane: "purple"}}},
+		"levels: a meter key":                      {Kind: Meter, Levels: []float64{1}},
+		"levels: 65, the most":                     {Kind: Levels, Levels: make([]float64, 65)},
+		"levels: bar 2 is 1.5":                     {Kind: Levels, Levels: []float64{0, 1.5}},
+		"warnAt: 2 is not":                         {Kind: Meter, WarnAt: 2},
+		"colors: 9, the most":                      {Kind: Meter, Colors: []string{"#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000"}},
+		`colors: "teal" is not`:                    {Kind: Meter, Colors: []string{"teal"}},
+		"progress: 42 is not 0 to 1 (42% is 0.42)": {Kind: Meter, Progress: &Progress{Share: 42}},
+		"row 1's progress: 80 is not 0 to 1":       {Kind: Meter, Bars: []Bar{{Label: "A", Progress: 80}}},
+		"progress: -1 is below 0":                  {Kind: Dial, Progress: &Progress{Share: -1}},
 	}
 	for want, f := range cases {
 		ps := gaugeProblems(f)

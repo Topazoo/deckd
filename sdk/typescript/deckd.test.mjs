@@ -307,10 +307,11 @@ test("gauges: a meter, a dial, rows and an equalizer's bars", async (t) => {
     bars: [{ label: "TESTS", progress: 0.7, reading: "35/50" }, { label: "LINT", progress: 1, status: "done" }] }));
   ext.tile("eq", () => ({ style: "levels", segments: true, peaks: true, colors: SPECTRUM, levels: [0.2, 1.4, NaN] }));
   ext.tile("bad", () => ({ style: "meter", colors: ["teal"] }));
+  ext.tile("percent", () => ({ style: "meter", progress: 42 })); // a percent where a share goes: refused with a hint
   const r = rig(ext, t);
   await r.start();
   const faces = {};
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     const p = (await r.expect("tiles/set")).params;
     faces[p.tile] = p.keys[0].face;
   }
@@ -319,6 +320,7 @@ test("gauges: a meter, a dial, rows and an equalizer's bars", async (t) => {
   assert.deepEqual(faces.checks.bars, [{ label: "TESTS", progress: 0.7, reading: "35/50" }, { label: "LINT", progress: 1, lane: "ok" }]);
   assert.deepEqual(faces.eq, { kind: "levels", colors: SPECTRUM, levels: [0.2, 1, 0], segments: true, peaks: true });
   assert.deepEqual([faces.bad.words, faces.bad.lane], ["TILE FAILED", "notice"]);
+  assert.equal(faces.percent.words, "TILE FAILED");
   box.done = 4;
   ext.refresh();
   assert.equal((await r.expect("tiles/set")).params.keys[0].face.progress, 0.4);

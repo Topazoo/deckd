@@ -45,9 +45,14 @@ export const LOADING = "loading";
 /** An equalizer's colours from the bottom up, green to red, for a gauge's colors. */
 export const SPECTRUM = ["#22b83a", "#9ccc1e", "#f2c21c", "#f07a1a", "#e8321e"];
 
-/** v as a share from 0 to 1, taking one outside as the nearer end and one that is not a number (NaN) as 0. */
-function share(v, what) {
+const OVER = 1.05; // the most a share may be over 1 and still be taken as 1
+
+/** v as a share from 0 to 1. A little over 1 (rounding, a count past its total) is 1, and below 0 is 0; more than OVER
+ * is refused with a hint, since it is most likely a percent (42 for 0.42). A level (a bar of a levels key) is a signal
+ * that may run over: any number outside is taken as the nearer end. Not a number (NaN) is 0. */
+function share(v, what, level = false) {
   if (typeof v !== "number") throw new Error(`${what} ${JSON.stringify(v)}: a number from 0 to 1`);
+  if (!level && v > OVER) throw new Error(`${what} ${v}: a share from 0 to 1, so ${v}% is ${v / 100}`);
   return Number.isNaN(v) ? 0 : Math.min(Math.max(v, 0), 1);
 }
 
@@ -79,7 +84,7 @@ function gauge(k, keyId) {
   }
   if (k.levels) {
     if (k.levels.length > 64) throw new Error(`${keyId}: levels: ${k.levels.length} bars, 64 at most`);
-    out.levels = [...k.levels].map((v) => share(v, `${keyId}: levels`));
+    out.levels = [...k.levels].map((v) => share(v, `${keyId}: levels`, true));
   }
   return { ...out, ...drop({ segments: !!k.segments, peaks: !!k.peaks }) };
 }

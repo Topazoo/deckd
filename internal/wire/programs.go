@@ -117,6 +117,20 @@ func pictureProblems(f Face) []string {
 // maxFrames is the most frames a face may have.
 const maxFrames = 240
 
+// overShare is the most a share may be over 1 and still be taken as 1 without a word, as the libraries take it.
+const overShare = 1.05
+
+// shareProblems says what is wrong with a share from 0 to 1: one well over 1 is most likely a percent (42 for 0.42).
+func shareProblems(what string, v float64) []string {
+	switch {
+	case v > overShare:
+		return []string{fmt.Sprintf("%s: %g is not 0 to 1 (%g%% is %g), and draws as 1", what, v, v, v/100)}
+	case v < 0:
+		return []string{fmt.Sprintf("%s: %g is below 0, and draws as 0", what, v)}
+	}
+	return nil
+}
+
 // gaugeProblems says what in a face's gauge deckd leaves out or cannot use: a part its kind does not draw, more rows,
 // bars or colours than it takes, a colour that is not "#rrggbb", a level outside 0 to 1, a lane that is not one.
 func gaugeProblems(f Face) []string {
@@ -125,6 +139,12 @@ func gaugeProblems(f Face) []string {
 	gauge := f.Kind == Meter || f.Kind == Dial
 	if f.Progress != nil && !gauge && f.Kind != Tile {
 		out = append(out, fmt.Sprintf("progress: a %s key shows none (a meter, a dial or a tile does)", name))
+	}
+	if p := f.Progress; p != nil && !p.Loading {
+		out = append(out, shareProblems("progress", p.Share)...)
+	}
+	for i, b := range f.Bars {
+		out = append(out, shareProblems(fmt.Sprintf("bars: row %d's progress", i+1), b.Progress)...)
 	}
 	if f.Reading != "" && !gauge {
 		out = append(out, fmt.Sprintf("reading: a %s key shows none (a meter or a dial does)", name))
@@ -152,14 +172,8 @@ func gaugeProblems(f Face) []string {
 			break
 		}
 	}
-	for _, t := range []struct {
-		what string
-		v    float64
-	}{{"warnAt", f.WarnAt}, {"alertAt", f.AlertAt}} {
-		if t.v < 0 || t.v > 1 {
-			out = append(out, fmt.Sprintf("%s: %g is not 0 to 1", t.what, t.v))
-		}
-	}
+	out = append(out, shareProblems("warnAt", f.WarnAt)...)
+	out = append(out, shareProblems("alertAt", f.AlertAt)...)
 	if len(f.Colors) > maxColors {
 		out = append(out, fmt.Sprintf("colors: %d, the most is %d", len(f.Colors), maxColors))
 	}

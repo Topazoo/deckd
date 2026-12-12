@@ -97,12 +97,19 @@ class Animation:
         self.fps = fps
 
 
-def _share(v: Any, what: str) -> float:
-    """v as a share from 0 to 1, taking one outside as the nearer end and one that is not a number (NaN) as 0."""
+def _share(v: Any, what: str, level: bool = False) -> float:
+    """v as a share from 0 to 1. A little over 1 (rounding, a count past its total) is 1, and below 0 is 0; more than
+    _OVER is refused with a hint, since it is most likely a percent (42 for 0.42). A level (a bar of a levels key) is a
+    signal that may run over: any number outside is taken as the nearer end. Not a number (NaN) is 0."""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise TypeError(f"{what} {v!r}: a number from 0 to 1")
     v = float(v)
+    if not level and v > _OVER:
+        raise ValueError(f"{what} {v:g}: a share from 0 to 1, so {v:g}% is {v / 100:g}")
     return 0.0 if v != v else min(max(v, 0.0), 1.0)
+
+
+_OVER = 1.05  # the most a share may be over 1 and still be taken as 1
 
 
 class Bar:
@@ -866,7 +873,7 @@ def _gauge(look: dict, key_id: str) -> dict:
         out["colors"] = colors
     levels = look["levels"]
     if levels is not None:
-        levels = [_share(v, f"{key_id}: levels") for v in levels]
+        levels = [_share(v, f"{key_id}: levels", level=True) for v in levels]
         if len(levels) > 64:
             raise ValueError(f"{key_id}: levels: {len(levels)} bars, 64 at most")
         out["levels"] = levels

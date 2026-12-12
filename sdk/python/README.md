@@ -157,7 +157,8 @@ win: a screen laid out there is laid out so, whatever the code says.
 ## Gauges
 
 A key can be a gauge drawn from any number your code keeps: a meter, a dial, a ring round a button, or vertical bars.
-Give it `progress` from 0 to 1, or `deckd.LOADING` while it cannot tell how far along it is, and deckd draws the rest.
+Give it `progress` from 0 to 1 (a share: 42% is 0.42, and a number well over 1 is refused as most likely a percent),
+or `deckd.LOADING` while it cannot tell how far along it is, and deckd draws the rest.
 
 ```python
 import deckd
