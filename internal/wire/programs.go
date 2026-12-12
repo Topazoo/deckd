@@ -3,6 +3,7 @@ package wire
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,6 +66,7 @@ func Problems(k Key) []string {
 		out = append(out, "mark: "+strconv.Quote(string(k.Face.Mark))+" is not a mark, and draws as none")
 	}
 	out = append(out, pictureProblems(k.Face)...)
+	out = append(out, gaugeProblems(k.Face)...)
 	if a := k.Answer; a != nil { // checked as a tile's picture is
 		if a.Image == "" && len(a.Frames) == 0 {
 			out = append(out, "answer: no image or frames")
@@ -107,14 +109,100 @@ func pictureProblems(f Face) []string {
 			break
 		}
 	}
-	if f.Fps < 0 || f.Fps > 60 {
-		out = append(out, fmt.Sprintf("fps: %d is not 1 to 60, and plays as %d", f.Fps, min(max(framesFps(f.Fps), 1), 60)))
+	if f.Fps < 0 || f.Fps > 120 {
+		out = append(out, fmt.Sprintf("fps: %d is not 1 to 120, and plays as %d", f.Fps, min(max(framesFps(f.Fps), 1), 120)))
 	}
 	return out
 }
 
 // maxFrames is the most frames a face may have.
 const maxFrames = 240
+
+// overShare is the most a share may be over 1 and still be taken as 1 without a word, as the libraries take it.
+const overShare = 1.05
+
+// shareProblems says what is wrong with a share from 0 to 1: one well over 1 is most likely a percent (42 for 0.42).
+func shareProblems(what string, v float64) []string {
+	switch {
+	case math.IsNaN(v):
+		return []string{fmt.Sprintf("%s: not a number (0 divided by 0?), and draws as 0", what)}
+	case v > overShare:
+		return []string{fmt.Sprintf("%s: %g is not 0 to 1 (%g%% is %g), and draws as 1", what, v, v, v/100)}
+	case v < 0:
+		return []string{fmt.Sprintf("%s: %g is below 0, and draws as 0", what, v)}
+	}
+	return nil
+}
+
+// gaugeProblems says what in a face's gauge deckd leaves out or cannot use: a part its kind does not draw, more rows,
+// bars or colours than it takes, a colour that is not "#rrggbb", a level outside 0 to 1, a lane that is not one.
+func gaugeProblems(f Face) []string {
+	var out []string
+	name := kindNames[f.Kind]
+	gauge := f.Kind == Meter || f.Kind == Dial
+	if f.Progress != nil && !gauge && f.Kind != Tile {
+		out = append(out, fmt.Sprintf("progress: a %s key shows none (a meter, a dial or a tile does)", name))
+	}
+	if p := f.Progress; p != nil && !p.Loading {
+		out = append(out, shareProblems("progress", p.Share)...)
+	}
+	for i, b := range f.Bars {
+		out = append(out, shareProblems(fmt.Sprintf("bars: row %d's progress", i+1), b.Progress)...)
+	}
+	if f.Reading != "" && !gauge {
+		out = append(out, fmt.Sprintf("reading: a %s key shows none (a meter or a dial does)", name))
+	}
+	switch {
+	case len(f.Bars) > 0 && f.Kind != Meter:
+		out = append(out, fmt.Sprintf("bars: a %s key has no rows (a meter does)", name))
+	case len(f.Bars) > maxBars:
+		out = append(out, fmt.Sprintf("bars: %d, the most is %d", len(f.Bars), maxBars))
+	}
+	for i, b := range f.Bars {
+		if b.Lane != "" && !lanes[b.Lane] {
+			out = append(out, fmt.Sprintf("bars: row %d's lane %s is not a lane, and draws in the key's colour", i+1, strconv.Quote(string(b.Lane))))
+		}
+	}
+	switch {
+	case f.Kind != Levels && (len(f.Levels) > 0 || f.Segments || f.Peaks):
+		out = append(out, fmt.Sprintf("levels: a %s key has no bars (a levels key does)", name))
+	case len(f.Levels) > maxLevels:
+		out = append(out, fmt.Sprintf("levels: %d, the most is %d", len(f.Levels), maxLevels))
+	}
+	for i, v := range f.Levels {
+		if v < 0 || v > 1 {
+			out = append(out, fmt.Sprintf("levels: bar %d is %g, not 0 to 1, and draws as %g", i+1, v, min(max(v, 0), 1)))
+			break
+		}
+	}
+	out = append(out, shareProblems("warnAt", f.WarnAt)...)
+	out = append(out, shareProblems("alertAt", f.AlertAt)...)
+	// Parts a key draws in place of another, left out without a word before (review of PR 62).
+	if f.Kind == Dial && f.Words != "" && f.State != "" {
+		out = append(out, "state: a dial shows its words under the arc, so its state is not drawn")
+	}
+	if f.Kind == Meter && len(f.Bars) > 0 {
+		if f.Progress != nil {
+			out = append(out, "progress: a meter with rows shows its rows, not progress")
+		}
+		if f.Reading != "" {
+			out = append(out, "reading: a meter with rows shows its rows, not a reading")
+		}
+	}
+	hasGauge := gauge || f.Kind == Levels || (f.Kind == Tile && f.Progress != nil)
+	if !hasGauge && (len(f.Colors) > 0 || f.WarnAt != 0 || f.AlertAt != 0) {
+		out = append(out, fmt.Sprintf("colors: a %s key with no progress has no gauge to colour (nor warnAt or alertAt)", name))
+	}
+	if len(f.Colors) > maxColors {
+		out = append(out, fmt.Sprintf("colors: %d, the most is %d", len(f.Colors), maxColors))
+	}
+	for _, c := range f.Colors {
+		if !hexColor(c) {
+			out = append(out, "colors: "+strconv.Quote(clip(c))+" is not a colour as #rrggbb, and is left out")
+		}
+	}
+	return out
+}
 
 // pictureAddress reports whether a is an address deckd reads a picture from.
 func pictureAddress(a string) bool {

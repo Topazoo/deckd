@@ -37,6 +37,11 @@ const (
 	Count               // a number set large (Words), with what it counts as the bottom line (State)
 	Label               // words on black with no box: information, not a button
 	Picture             // a picture across the whole key (Image or Frames), and nothing else
+	// Meter is a gauge: its title (Words) top left, the reading set large (Reading, else Progress as a percent), a bar
+	// under it, and the bottom line (State); or Bars, in up to two rows.
+	Meter
+	Dial   // a gauge on an arc of three quarters of a circle: the reading in its middle, the title (Words) under it
+	Levels // vertical bars on black (Levels), in one key or across the block of keys its id fills in a layout
 )
 
 // Mark is what a key's corner says a tap opens.
@@ -57,7 +62,7 @@ type Face struct {
 	// address with the picture in it (data:image/png;base64,...), best kept small. PNG, JPEG or GIF: an animated GIF
 	// plays at its own speed. A Tile shows it where its icon would go, a Picture key across the whole key.
 	Image string `json:"image,omitempty"`
-	// Frames are pictures shown in turn, Fps a second (1 to 60; 10 when 0), looping: an animation made in code. Each
+	// Frames are pictures shown in turn, Fps a second (1 to 120; 10 when 0), looping: an animation made in code. Each
 	// is an address as Image takes; files suit more than a few. They take Image's place.
 	Frames []string `json:"frames,omitempty"`
 	Fps    int      `json:"fps,omitempty"`
@@ -67,6 +72,41 @@ type Face struct {
 	Mark   Mark     `json:"mark,omitempty"`
 	Dim    bool     `json:"dim,omitempty"`  // seen, or not for now: drawn at about half brightness
 	Spin   bool     `json:"spin,omitempty"` // the icon turns once a second: something is running
+
+	// Progress is how far along a Meter, a Dial or a Tile is, from 0 to 1 (a Tile draws it round its edge), or
+	// Loading while it cannot tell: a stretch slides along the bar or arc, or travels round the edge. deckd eases a
+	// gauge from one value to the next, so one that changes in steps still moves smoothly.
+	Progress *Progress `json:"progress,omitempty"`
+	Reading  string    `json:"reading,omitempty"` // a Meter's or a Dial's words set large in place of the percent ("1.2 GB")
+	Bars     []Bar     `json:"bars,omitempty"`    // a Meter's rows, in place of its reading and bar: at most 2
+	// WarnAt and AlertAt are levels from 0 to 1 a gauge turns amber, then red, at or above; 0 is none. A Levels bar
+	// turns only above them, as a VU meter's does.
+	WarnAt  float64 `json:"warnAt,omitempty"`
+	AlertAt float64 `json:"alertAt,omitempty"`
+	// Colors are a gauge's own colours, "#rrggbb", from empty (or the bottom) to full (or the top), in place of its
+	// lane's: one is its colour; more are blended, by value on a Meter, a Dial or a ring, and by height on Levels
+	// (green to red, as an equalizer's). WarnAt and AlertAt win over them. At most 8.
+	Colors []string `json:"colors,omitempty"`
+	// Levels are the Levels bars' heights from 0 to 1, left to right across the key or its block: at most 64.
+	Levels   []float64 `json:"levels,omitempty"`
+	Segments bool      `json:"segments,omitempty"` // Levels: each bar stacked of blocks, lit to its height, as an LED meter's
+	Peaks    bool      `json:"peaks,omitempty"`    // Levels: a cap at each bar's recent highest, which deckd holds and lets fall
+}
+
+// Progress is a gauge's share done, from 0 to 1, or Loading. In JSON it is a number, or "loading"; a number outside 0
+// to 1 is taken as the nearer end.
+type Progress struct {
+	Share   float64
+	Loading bool
+}
+
+// Bar is one row of a Meter: what it measures, how full it is from 0 to 1, the words in place of its percent, and the
+// row's own colour, which a lane names (ok green, warn amber, notice red).
+type Bar struct {
+	Label    string  `json:"label"`
+	Progress float64 `json:"progress"`
+	Reading  string  `json:"reading,omitempty"`
+	Lane     Lane    `json:"lane,omitempty"`
 }
 
 // Key is one key: what it shows, what a tap and a hold do, and what it is.
@@ -94,7 +134,7 @@ type Key struct {
 	Answer *Answer `json:"answer,omitempty"`
 }
 
-// Answer is a key's own answer to a press that worked: a picture (Image) or an animation (Frames at Fps, 1 to 60, 10
+// Answer is a key's own answer to a press that worked: a picture (Image) or an animation (Frames at Fps, 1 to 120, 10
 // when 0), each an address as Face.Image takes.
 type Answer struct {
 	Image  string   `json:"image,omitempty"`

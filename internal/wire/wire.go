@@ -9,7 +9,34 @@ import (
 // maxHold is the longest hold a key may ask for.
 const maxHold = 5 * time.Second
 
-var kindNames = map[Kind]string{Tile: "tile", Count: "count", Label: "label", Picture: "picture"}
+var kindNames = map[Kind]string{Tile: "tile", Count: "count", Label: "label", Picture: "picture", Meter: "meter", Dial: "dial", Levels: "levels"}
+
+// MarshalJSON writes a share as a number, and Loading as "loading".
+func (p Progress) MarshalJSON() ([]byte, error) {
+	if p.Loading {
+		return []byte(`"loading"`), nil
+	}
+	return json.Marshal(p.Share)
+}
+
+// UnmarshalJSON reads a number as it is, or "loading". A number outside 0 to 1 draws as the nearer end (gaugeOf), and
+// Problems names one well over 1, most likely a percent.
+func (p *Progress) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		if s != "loading" {
+			return fmt.Errorf("deck: progress %q is not a number from 0 to 1 or \"loading\"", s)
+		}
+		*p = Progress{Loading: true}
+		return nil
+	}
+	var v float64
+	if err := json.Unmarshal(b, &v); err != nil {
+		return fmt.Errorf("deck: progress %s is not a number from 0 to 1 or \"loading\"", b)
+	}
+	*p = Progress{Share: v}
+	return nil
+}
 
 // MarshalText writes a kind as its name: tile, count or label.
 func (k Kind) MarshalText() ([]byte, error) {
@@ -27,7 +54,7 @@ func (k *Kind) UnmarshalText(b []byte) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("deck: %q is not a kind (tile, count, label or picture)", b)
+	return fmt.Errorf("deck: %q is not a kind (tile, count, label, picture, meter, dial or levels)", b)
 }
 
 // MarshalText writes an effect as go or do.

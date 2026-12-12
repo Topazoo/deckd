@@ -64,7 +64,7 @@ func mockScreens() map[string][15]face.Key {
 			chat("ledger-review-decisions", "WORKING", "3M", face.Work), allChats, newKey,
 			count("1", face.Turn, "PRS", "TO MERGE"), count("0", face.None, "PLANS", "TO APPLY"),
 			count("0", face.None, "COMMANDS", "TO RUN"), tile("key", "AWS", "SIGNED IN", face.None, ""),
-			{Kind: face.Meter, Pct: pct(27), Lines: []string{"CLAUDE USE", "RESETS MON"}, Mark: face.MarkOut},
+			{Kind: face.Meter, Name: "CLAUDE USE", Pct: pct(27), State: "RESETS MON", Mark: face.MarkOut},
 			places[0], places[1], places[2], places[3], places[4],
 		},
 		"home-busy": {

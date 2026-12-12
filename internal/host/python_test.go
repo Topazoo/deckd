@@ -14,6 +14,7 @@ import (
 	"github.com/topazoo/deckd/internal/actions"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/engine/live"
+	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/layout"
 	"github.com/topazoo/deckd/internal/wire"
 )
@@ -163,4 +164,30 @@ func TestThePythonFocusTimer(t *testing.T) {
 		f := draw(cfg, layout.View{}, live.Snapshot{})[0].Face
 		return f.Name == "FOCUS" && f.State == "TAP FOR 2 MIN"
 	})
+}
+
+// The equalizer: its home key is a small equalizer of its own that opens SOUND, where the bars stand across the two
+// bottom rows, kept moving by the example's own thread.
+func TestThePythonEqualizer(t *testing.T) {
+	cfg, l := pythonExtension(t, "eq", "sdk/python/examples/equalizer.py", "equalizer", `{}`)
+	waitFor(t, "the home key", func() bool {
+		f := draw(cfg, layout.View{}, live.Snapshot{})[0].Face
+		return f.Kind == face.Levels && len(f.Levels) == 5 && f.Mark == face.MarkPage
+	})
+	view := layout.View{Name: "eq:sound", Entered: time.Now()}
+	var page [layout.N]layout.Key
+	waitFor(t, "the page", func() bool {
+		page = draw(cfg, view, live.Snapshot{})
+		return page[5].Face.Kind == face.Levels
+	})
+	for i := 5; i < layout.N; i++ {
+		if f := page[i].Face; f.Kind != face.Levels || f.Wide != 5 || f.Tall != 2 || len(f.Levels) != 20 || !f.Segments || !f.HoldPeaks {
+			t.Fatalf("key %d: %+v (log %q)", i, f, l.lines)
+		}
+	}
+	if m := page[2].Face; m.Kind != face.Meter || m.Name != "LEVEL" || m.Pct == nil || m.WarnAt != 0.6 {
+		t.Fatalf("LEVEL: %+v", m)
+	}
+	first := page[5].Face.Levels[0]
+	waitFor(t, "the bars to move", func() bool { return draw(cfg, view, live.Snapshot{})[5].Face.Levels[0] != first })
 }
