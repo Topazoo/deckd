@@ -314,6 +314,46 @@ class ExtensionTest(unittest.TestCase):
         deck.stop()
 
 
+    def test_a_keys_own_answer(self) -> None:
+        ext = deckd.Extension()
+        frames = [deckd.png(4, 4, bytes([0, v, 0, 255] * 16)) for v in (80, 160)]
+        small = deckd.png(2, 2, bytes([255, 255, 0, 255] * 4))
+
+        @ext.tile
+        class Burst(deckd.Key):
+            title = "ADD ONE"
+            icon = "plus-circle"
+            answer = deckd.Animation(frames, fps=30)
+
+            def on_press(self):
+                return "ADDED"
+
+        @ext.tile
+        class Star(deckd.Key):
+            title = "STAR"
+            icon = "sparkle"
+            answer = small
+
+            def on_press(self):
+                return None
+
+        deck = Deck(ext)
+        deck.start()
+        got = {}
+        for _ in range(2):
+            p = deck.expect("tiles/set")["params"]
+            got[p["tile"]] = p["keys"][0]
+        a = got["burst"]["answer"]
+        self.assertEqual(a["fps"], 30)
+        self.assertEqual(len(a["frames"]), 2)
+        for path, data in zip(a["frames"], frames):
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), data)
+        self.assertEqual(got["star"]["answer"], {"image": "data:image/png;base64," + base64.b64encode(small).decode()})
+        self.assertEqual(deck.press("burst"), {"ok": True, "word": "ADDED"})
+        deck.stop()
+
+
 class DeclaringTest(unittest.TestCase):
     def test_a_misspelt_attribute_says_what_a_key_has(self) -> None:
         with self.assertRaises(AttributeError) as e:

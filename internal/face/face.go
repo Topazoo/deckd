@@ -138,6 +138,10 @@ type Key struct {
 	Phase float64
 	Fps   int
 
+	// AnswerPicture says Image is a press's own answer (an extension's), standing where the icon was in place of the
+	// deck's check; Phase is then the seconds since the answer began, so it plays from its first frame.
+	AnswerPicture bool
+
 	// Image, Span, Col and Row place a Picture key's part of its image.
 	Image          string
 	Span, Col, Row int

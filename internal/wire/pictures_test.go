@@ -144,3 +144,43 @@ func TestAPictureFromTheAPIIsDrawn(t *testing.T) {
 		t.Fatalf("at 0.6 s: %v", got)
 	}
 }
+
+// A key's own answer to a press is checked as a tile's picture is, and reaches the deck as a picture's name: frames
+// played at their rate, or one picture.
+func TestAKeysAnswer(t *testing.T) {
+	for _, c := range []struct {
+		a    Answer
+		want string
+	}{
+		{Answer{}, "answer: no image or frames"},
+		{Answer{Image: "sun.gif"}, `answer: "sun.gif" is not a file`},
+		{Answer{Frames: []string{"/tmp/a.png", "relative.png"}}, "answer: frame 2"},
+		{Answer{Frames: make([]string, 241)}, "answer: 241, the most is 240"},
+		{Answer{Frames: []string{"/tmp/a.png"}, Fps: 90}, "answer: fps: 90 is not 1 to 60"},
+	} {
+		a := c.a
+		p := strings.Join(Problems(Key{Face: Face{Words: "ADD ONE"}, Answer: &a}), "; ")
+		if !strings.Contains(p, c.want) {
+			t.Errorf("%+v: %q, want %q", c.a, p, c.want)
+		}
+	}
+	for _, ok := range []Answer{{Image: "/tmp/a.png"}, {Frames: []string{"/tmp/a.png", "/tmp/b.png"}, Fps: 30}} {
+		a := ok
+		if p := Problems(Key{Face: Face{Words: "ADD ONE"}, Answer: &a}); len(p) > 0 {
+			t.Errorf("%+v: %q", ok, p)
+		}
+	}
+	if k := toKey(Key{Face: Face{Words: "ADD ONE"}, Answer: &Answer{Frames: []string{"/tmp/a.png", "/tmp/b.png"}, Fps: 30}}); !strings.HasPrefix(k.Answer, "frames:") {
+		t.Errorf("frames: %q", k.Answer)
+	}
+	if k := toKey(Key{Face: Face{Words: "ADD ONE"}, Answer: &Answer{Image: "/tmp/a.png"}}); k.Answer != "/tmp/a.png" {
+		t.Errorf("a picture: %q", k.Answer)
+	}
+	if k := toKey(Key{Face: Face{Words: "ADD ONE"}}); k.Answer != "" {
+		t.Errorf("no answer: %q", k.Answer)
+	}
+	b, err := json.Marshal(Key{Face: Face{Words: "ADD ONE"}, Answer: &Answer{Frames: []string{"/tmp/a.png"}, Fps: 30}})
+	if err != nil || !strings.Contains(string(b), `"answer":{"frames":["/tmp/a.png"],"fps":30}`) {
+		t.Errorf("as JSON: %s %v", b, err)
+	}
+}

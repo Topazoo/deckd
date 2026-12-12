@@ -132,6 +132,7 @@ A key:
 | `hold` | what a completed hold does |
 | `holdMs` | how long the hold takes, in milliseconds: 1000 when left out or 0, and 5000 at most. Say it in the bottom line (HOLD 1 SECOND) |
 | `noHold` | on a key with no hold where a hold is what you would try: `{"word": "CAN'T CLEAR", "why": "OFFLINE"}`. A press held past a tap shows it and does nothing |
+| `answer` | what a press that worked shows where the key's icon was for 2 seconds, in place of deckd's check, with the press's `word` under it: `{"image": ...}` or `{"frames": [...], "fps": 12}`, each an address as a face's `image` takes, played from the first frame |
 | `id` | what the key is about, unique on its page. When the key in a place gets another id, deckd ignores presses on it for a moment, so a press meant for the old key never acts on the new one |
 
 A face:

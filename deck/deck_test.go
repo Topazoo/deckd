@@ -38,6 +38,14 @@ func TestAKeyAsTheDeckRunsIt(t *testing.T) {
 	if w.Tap != nil || w.Hold == nil || w.Hold.Kind != holdKind || w.Face.State != "HOLD 1 SECOND" {
 		t.Fatalf("a hold: %+v / %+v", w.Hold, w.Face)
 	}
+	// A key's own answer to a press that worked goes as the wire's answer, frames and rate as given.
+	w = toWire(Key{Title: "ADD", OnPress: func() string { return "ADDED" }, Answer: &Animation{Frames: []string{"/tmp/a.png", "/tmp/b.png"}, Fps: 30}}, "id", "a")
+	if w.Answer == nil || len(w.Answer.Frames) != 2 || w.Answer.Fps != 30 || w.Answer.Image != "" {
+		t.Fatalf("an answer: %+v", w.Answer)
+	}
+	if w = toWire(Key{Title: "ADD"}, "id", "a"); w.Answer != nil {
+		t.Fatalf("no answer: %+v", w.Answer)
+	}
 	if w := toWire(Key{OnHold: func() string { return "" }, HoldFor: 2500 * time.Millisecond}, "id", "a"); w.Face.State != "HOLD 2.5 SECONDS" || w.HoldFor != 2500*time.Millisecond {
 		t.Fatalf("a long hold: %q %v", w.Face.State, w.HoldFor)
 	}

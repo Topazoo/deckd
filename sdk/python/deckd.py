@@ -44,7 +44,8 @@ __all__ = ["Key", "Page", "Animation", "Deck", "Chat", "PullRequest", "tile", "p
 PROTOCOL = 1
 
 # What a key may say about itself: how it looks, and what a press does.
-LOOKS = ("title", "subtitle", "icon", "image", "animation", "style", "status", "dim", "spin", "hold_for", "refresh", "id")
+LOOKS = ("title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "hold_for", "refresh",
+         "id")
 DOES = ("opens", "link", "copy", "on_press", "on_hold")
 STYLES = {"button": "", "number": "count", "note": "label", "picture": "picture"}
 STATUSES = {"idle": "", "your-turn": "turn", "decide": "decide", "busy": "work", "stuck": "stall", "done": "ok",
@@ -681,6 +682,11 @@ class Extension:
         elif look["image"] is not None:
             face["image"] = self._picture(look["image"], inline=True)
         key: dict = {"face": face, "id": str(look["id"] or key_id)}
+        answer = look["answer"]  # what a press that worked shows where the icon was, in place of deckd's check
+        if isinstance(answer, Animation):
+            key["answer"] = {"frames": [self._picture(f, inline=False) for f in answer.frames], "fps": answer.fps}
+        elif answer is not None:
+            key["answer"] = {"image": self._picture(answer, inline=True)}
         opens = acts["opens"]
         if opens is not None:
             if isinstance(opens, type) and issubclass(opens, Page):

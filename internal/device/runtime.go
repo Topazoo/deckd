@@ -41,6 +41,7 @@ const (
 	CancelFor = time.Second             // CANCELLED, after a hold let go before it fired
 	QuietFor  = time.Second             // the word of an action that succeeded without one (quietWord)
 	WordWait  = 150 * time.Millisecond  // a success's word waits this long: a key that changes in it shows none
+	AnswerFor = 2 * time.Second         // a key's own answer to a press that worked (layout.Key.Answer)
 	AsideFor  = 1500 * time.Millisecond // SET ASIDE, where the chat was, after the finger lifts
 )
 
@@ -123,6 +124,9 @@ type flash struct {
 	// start is when the word began to show: a success's check draws itself in its key from then, over
 	// face.AnswerDraw (face.AnimAnswer).
 	start time.Time
+	// image is the key's own answer (layout.Key.Answer), shown where its icon was from start, in place of the check;
+	// it shows at once and whatever the press did to the key, as its key asked for it.
+	image string
 }
 
 // lookOf is what a key says, for telling whether a press changed it: its words, icon, picture, colour and marks,
@@ -1012,6 +1016,9 @@ func (r *Runtime) picture(f face.Key, now time.Time) face.Key {
 		f.Anim = face.AnimPlay
 		step := time.Second / time.Duration(r.rateOf(f))
 		t = float64(int64(now.Sub(r.started)/step)) * step.Seconds()
+		if f.AnswerPicture { // an answer plays from its first frame, in whole frames
+			t = math.Floor(f.Phase/step.Seconds()) * step.Seconds()
+		}
 	}
 	phase, moves := r.cfg.PictureClock(f, t)
 	f.Phase, f.Anim = phase, ""
@@ -1094,7 +1101,7 @@ func (r *Runtime) rateOf(f face.Key) int {
 	switch {
 	case f.Anim == "":
 		return 0
-	case f.Anim == face.AnimAnswer: // the deck's own motion, at the settings' rate whatever the key's picture runs at
+	case f.Anim == face.AnimAnswer, f.AnswerPicture: // an answer moves at the settings' rate, whatever the key's own
 	case f.Fps > 0:
 		return f.Fps
 	}
@@ -1151,7 +1158,10 @@ func (r *Runtime) faceStill(i int, now time.Time) face.Key {
 			if fl.why != "" {
 				f.Subject = fl.why
 			}
-			if el := now.Sub(fl.start); fl.ok && !fl.busy && el >= 0 && el < face.AnswerDraw {
+			switch el := now.Sub(fl.start); {
+			case fl.image != "": // the key's own answer where its icon was, from its first frame
+				f.Image, f.Icon, f.AnswerPicture, f.Phase = fl.image, "", true, max(el, 0).Seconds()
+			case fl.ok && !fl.busy && el >= 0 && el < face.AnswerDraw:
 				f.Anim, f.Phase = face.AnimAnswer, el.Seconds() // the check draws itself (render's answerCheck)
 			}
 		}
@@ -1357,6 +1367,10 @@ func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome, on
 		if head, w, ok := layout.NotDone(a.Gate, word); ok {
 			word, why = head, w
 		}
+	}
+	if out.OK && !isGate(&a) && key.Answer != "" { // the key's own answer, with the press's own word if it gave one
+		r.flashes[key.Ident] = flash{word: out.Word, ok: true, until: now.Add(AnswerFor), start: now, image: key.Answer}
+		return
 	}
 	until := now.Add(FlashFor)
 	if word == "" { // a success with no word of its own (out.OK: a failure says FAILED above)

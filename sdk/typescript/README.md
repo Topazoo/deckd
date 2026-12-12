@@ -125,6 +125,7 @@ out there is laid out so, whatever the code says.
 | `icon` | one of deckd's icons by name, such as `plus-circle` (the files in `internal/render/icons`) |
 | `image` | a picture where the icon would go: a path, an https address, or PNG, JPEG or GIF bytes. An animated GIF plays at its own speed |
 | `animation` | `{ frames: [...], fps: 12 }`: pictures shown in turn, which deckd plays, so they are smooth however busy Node is |
+| `answer` | what a press that worked shows where the icon was, in place of deckd's check, with `onPress`'s word under it: a picture, or `{ frames: [...], fps }` deckd plays from its first frame |
 | `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box) or `"picture"` (an image or animation across the whole key) |
 | `status` | the key's colour, which means a state: `"idle"` (the default), `"your-turn"`, `"decide"`, `"busy"`, `"stuck"`, `"done"`, `"alert"`, `"warning"` |
 | `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
