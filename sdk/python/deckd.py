@@ -22,6 +22,7 @@ pixels), or a Pillow image when Pillow is installed.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import datetime
 import hashlib
@@ -55,6 +56,23 @@ _INLINE = 48 << 10  # a picture this small goes in the message; a bigger one goe
 def log(*parts: Any) -> None:
     """Writes a line to deckd's log."""
     print(*parts, file=sys.stderr, flush=True)
+
+
+def _settle(got: Any) -> Any:
+    """What a press, a hold or a start gave back, awaited when it is async def: deckd waits for it to finish."""
+    if inspect.iscoroutine(got):
+        return asyncio.run(got)
+    return got
+
+
+_ASYNC_OK = ("on_press", "on_hold")
+
+
+def _check_not_async(owner: str, name: str, value: Any) -> None:
+    """A look is read on every draw, so it cannot wait: an async def look would draw its coroutine, not its words."""
+    if name not in _ASYNC_OK and inspect.iscoroutinefunction(value):
+        raise TypeError(f"{owner}.{name}: a look is read on every draw and cannot be async def. Do slow work in "
+                        f"on_press, on_start or a thread, keep the result, and return it here")
 
 
 class Animation:
@@ -100,6 +118,7 @@ class Key:
     def __init__(self, **attrs: Any) -> None:
         for name, value in attrs.items():
             _check_attr(type(self).__name__, name, LOOKS + DOES + ("look",))
+            _check_not_async(type(self).__name__, name, value)
             setattr(self, name, value)
         taps = [n for n in ("opens", "link", "copy", "on_press") if n in attrs]
         if len(taps) > 1:
@@ -110,6 +129,7 @@ class Key:
         for name in vars(cls):
             if not name.startswith("_"):
                 _check_attr(cls.__name__, name, LOOKS + DOES + ("look", "page"))
+                _check_not_async(cls.__name__, name, vars(cls)[name])
         taps = [n for n in ("opens", "link", "copy", "on_press") if n in vars(cls)]
         if len(taps) > 1:
             raise TypeError(f"{cls.__name__}: a tap does one thing, but it has {' and '.join(taps)}")
@@ -136,6 +156,7 @@ class Page:
         for name, value in vars(cls).items():
             if not name.startswith("_") and not (isinstance(value, type) and issubclass(value, Key)):
                 _check_attr(cls.__name__, name, ("title", "subtitle", "keys", "layout"))
+                _check_not_async(cls.__name__, name, value)
 
 
 def _check_attr(owner: str, name: str, allowed: tuple) -> None:
@@ -526,7 +547,7 @@ class Extension:
             with self._lock:
                 for fn in self._starts:
                     try:
-                        fn()
+                        _settle(fn())
                     except Exception:
                         log(f"on_start {getattr(fn, '__name__', fn)} failed:\n{traceback.format_exc()}")
                 self._running = True
@@ -561,7 +582,7 @@ class Extension:
             self._reply(mid, {"ok": False, "word": "GONE"})  # the key changed under the press
             return
         try:
-            got = fn()
+            got = _settle(fn())
             self._reply(mid, _drop({"ok": True, "word": got if isinstance(got, str) else ""}, keep=("ok",)))
         except Exception:
             log(f"{key_id}: the press failed:\n{traceback.format_exc()}")

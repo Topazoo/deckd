@@ -223,6 +223,51 @@ class ExtensionTest(unittest.TestCase):
         self.assertEqual(deck.press("broken"), {"ok": False, "word": "FAILED"})
         deck.stop()
 
+    def test_async_presses_holds_and_starts_run(self) -> None:
+        ext = deckd.Extension()
+        box = {"n": 0, "started": False}
+
+        @ext.on_start
+        async def warm_up():
+            box["started"] = True
+
+        @ext.tile
+        class Fetch(deckd.Key):
+            title = "FETCH"
+
+            async def on_press(self):
+                box["n"] += 1
+                return "FETCHED"
+
+            async def on_hold(self):
+                box["n"] = 0
+
+        deck = Deck(ext)
+        deck.start()
+        deck.expect("tiles/set")
+        self.assertTrue(box["started"])
+        self.assertEqual(deck.press("fetch"), {"ok": True, "word": "FETCHED"})
+        self.assertEqual(box["n"], 1)
+        self.assertEqual(deck.press("fetch", hold=True), {"ok": True})
+        self.assertEqual(box["n"], 0)
+        deck.stop()
+
+    def test_an_async_look_fails_as_the_code_loads(self) -> None:
+        with self.assertRaisesRegex(TypeError, r"Slow\.title: a look is read on every draw and cannot be async def"):
+            class Slow(deckd.Key):
+                async def title(self):
+                    return "LATER"
+
+        async def later():
+            return "LATER"
+
+        with self.assertRaisesRegex(TypeError, r"subtitle: a look is read on every draw"):
+            deckd.Key(title="NOW", subtitle=later)
+        with self.assertRaisesRegex(TypeError, r"Weather\.title: a look is read on every draw"):
+            class Weather(deckd.Page):
+                async def title(self):
+                    return "LATER"
+
     def test_look_refresh_and_pictures(self) -> None:
         ext = deckd.Extension()
         ticks = [0]
