@@ -261,6 +261,8 @@ type Runtime struct {
 	started   time.Time
 	animAt    time.Time            // when the motion clock last started (clockStarts); its ticks are animAt plus whole animEvery
 	animEvery time.Duration        // the motion clock's period; 0 while it is stopped
+	tickAt    time.Time            // the motion clock's last tick, where it falls on its grid (tick): moving keys are drawn at it
+	tickN     int64                // which tick of the grid that was, to count ticks that came twice or were missed
 	startSaid bool                 // the line 30 s after start, when no device was named, is written
 	devices   map[string]*device   // connected, by the app's id
 	shownOn   map[string]bool      // devices that showed one of the deck's keys this run
@@ -1051,6 +1053,8 @@ const AnimBacklog = 4
 // animCount counts moving keys' frames since they were last logged.
 type animCount struct {
 	sent, dropped int
+	missed, twice int           // motion clock ticks missed, and ticks that came twice (tick)
+	off           time.Duration // the furthest a tick came from its place
 	since         time.Time
 }
 
@@ -1091,10 +1095,39 @@ func (r *Runtime) move(f face.Key, now time.Time) face.Key {
 func (r *Runtime) clockStarts(now time.Time, rate int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.animAt, r.animEvery = now, 0
+	r.animAt, r.animEvery, r.tickAt, r.tickN = now, 0, now, 0
 	if rate > 0 {
 		r.animEvery = time.Second / time.Duration(rate)
 	}
+}
+
+// tick moves the motion clock on to its tick nearest now, counting a tick that came twice (one late, the next early)
+// or was missed (the loop busy for over half a tick), and how far off its place the worst one came. Called with mu
+// held.
+func (r *Runtime) tick(now time.Time) {
+	if r.animEvery <= 0 || now.Before(r.animAt) {
+		return
+	}
+	at := r.onTick(now)
+	n := int64(at.Sub(r.animAt) / r.animEvery)
+	switch {
+	case n == r.tickN && n > 0:
+		r.frames.twice++
+	case n > r.tickN+1:
+		r.frames.missed += int(n - r.tickN - 1)
+	}
+	r.frames.off = max(r.frames.off, now.Sub(at).Abs())
+	r.tickAt, r.tickN = at, n
+}
+
+// motionAt is when moving keys are drawn: the motion clock's last tick. A key drawn between ticks, for a change or the
+// layout's second, shows the frame the clock shows; drawn at the moment itself, it showed the next frame up to half a
+// tick early and then held it, a stutter every few seconds in a video (2026-12-12). Called with mu held.
+func (r *Runtime) motionAt(now time.Time) time.Time {
+	if r.animEvery <= 0 || r.tickAt.IsZero() {
+		return now
+	}
+	return r.tickAt
 }
 
 // onTick is the motion clock's tick nearest now, where it would fall without the few milliseconds a tick comes early
@@ -1122,7 +1155,7 @@ func (r *Runtime) moveOwn(f face.Key, now time.Time) face.Key {
 		return f
 	}
 	step := time.Second / time.Duration(r.rateOf(f))
-	n := int64(r.onTick(now).Sub(r.started) / step) // whole frames so far
+	n := int64(r.motionAt(now).Sub(r.started) / step) // whole frames so far
 	if f.Anim == face.AnimPlay {
 		f.Phase = float64(n) * step.Seconds() // seconds into the picture's animation, in whole frames
 		return f
@@ -1140,7 +1173,7 @@ func (r *Runtime) picture(f face.Key, now time.Time) face.Key {
 	if !f.Away {
 		f.Anim = face.AnimPlay
 		step := time.Second / time.Duration(r.rateOf(f))
-		t = float64(int64(r.onTick(now).Sub(r.started)/step)) * step.Seconds()
+		t = float64(int64(r.motionAt(now).Sub(r.started)/step)) * step.Seconds()
 		if f.AnswerPicture { // an answer plays from its first frame, in whole frames
 			t = math.Floor(f.Phase/step.Seconds()) * step.Seconds()
 		}
@@ -1162,6 +1195,7 @@ func (r *Runtime) AnimFrame() {
 		return
 	}
 	now := r.cfg.Now()
+	r.tick(now)
 	behind := r.cfg.Backlog != nil && r.cfg.Backlog() > AnimBacklog
 	var out []drawing
 	moving := 0
@@ -1208,8 +1242,9 @@ func (r *Runtime) logFrames(now time.Time) {
 		return
 	}
 	if r.frames.sent+r.frames.dropped > 0 {
-		r.cfg.Log("frames: %d moving-key pictures sent in %s, %d dropped while the app was behind", r.frames.sent,
-			now.Sub(r.frames.since).Round(time.Second), r.frames.dropped)
+		r.cfg.Log("frames: %d moving-key pictures sent in %s, %d dropped while the app was behind; %d ticks missed, %d came twice, the worst %s off its time",
+			r.frames.sent, now.Sub(r.frames.since).Round(time.Second), r.frames.dropped, r.frames.missed, r.frames.twice,
+			r.frames.off.Round(time.Millisecond))
 	}
 	r.frames = animCount{since: now}
 }
