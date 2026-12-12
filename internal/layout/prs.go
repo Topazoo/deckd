@@ -410,7 +410,7 @@ func mergeKeyFrom(in Input, p github.PR, s live.SessionSnap, o live.GateSnap, as
 	}
 	if asked {
 		switch hold, why := inChat(in, s, o, g, gateLine(g, &p), k.Hold.Heads, "merge "+p.Key); {
-		case why == "CHAT IS BUSY":
+		case chatWaits(why):
 			return Key{Face: face.Key{Kind: face.Flat, Name: "CAN'T MERGE YET", State: why, Lane: face.Quiet, Icon: "git-merge"}, Ident: id}
 		case hold != nil:
 			k.Hold, k.Face.HoldWord = hold, "MERGE IN CHAT"
@@ -588,7 +588,7 @@ func applyKey(in Input, g live.GateSnap, s live.SessionSnap) Key {
 	// Every apply is one a chat asked for (plansOf): with running in chats on, it is typed into that chat, as a merge is.
 	p := prOf(g)
 	switch hold, why := inChat(in, s, g, gate, gateLine(gate, &p), g.Heads, "apply "+planWhere(gate)); {
-	case why == "CHAT IS BUSY":
+	case chatWaits(why):
 		return flatKey("stack", "CAN'T APPLY YET", why, face.Quiet, id)
 	case hold != nil:
 		k.Hold, k.Face.HoldWord = hold, "APPLY IN CHAT"

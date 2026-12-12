@@ -96,6 +96,25 @@ func TestAnApprovalGoesIntoTheChatThatAsked(t *testing.T) {
 	if k.Tap == nil || k.Tap.URL != runURL {
 		t.Fatalf("busy chat: the tap still opens the run: %+v", k.Tap)
 	}
+	// Asking you something or running a command typed into it, the chat makes the approval wait too, saying which;
+	// with only background shells running after its turn, the approval goes in.
+	for _, w := range []struct {
+		mut func()
+		why string
+	}{
+		{func() { c.Status, c.BangRun, c.AtPrompt = "waiting", false, false }, "CHAT IS ASKING"},
+		{func() { c.Status, c.BangRun, c.AtPrompt = "shell", true, false }, "COMMAND RUNNING"},
+		{func() { c.Status, c.BangRun, c.AtPrompt = "shell", false, true }, ""},
+	} {
+		w.mut()
+		k = commandsView(gatesOn(t, snapOf(c), "deploy", "run"))[2]
+		switch {
+		case w.why == "" && (k.Hold == nil || k.Hold.Session != "aa01"):
+			t.Errorf("background shells: hold %+v, want it typed into the chat", k.Hold)
+		case w.why != "" && (k.Hold != nil || k.NoHold == nil || k.NoHold.Word != "CAN'T APPROVE" || k.NoHold.Why != w.why):
+			t.Errorf("%s: hold %+v no %+v", w.why, k.Hold, k.NoHold)
+		}
+	}
 }
 
 // The hold re-reads the run, but a key drawn from an old read may show an approval already gone: past runStale, the

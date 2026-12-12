@@ -185,6 +185,7 @@ type Session struct {
 	Activity   string
 	Recap      *Recap
 	LastBang   *Bang
+	BangDoneAt time.Time // when the last bang's output came back: its <bash-stdout> or <bash-stderr> line
 	AnsweredAt time.Time // the person ran a bang or a local slash command after the last turn ended: that answers it
 
 	PRs      map[string]PRRef     // "owner/repo#n"
@@ -682,6 +683,9 @@ func (s *Session) user(e *record, m *message, at time.Time) {
 		return
 	}
 	t := strings.TrimSpace(textOf(m.Content))
+	if strings.HasPrefix(t, "<bash-stdout>") || strings.HasPrefix(t, "<bash-stderr>") {
+		s.BangDoneAt = at // a bang's <bash-input> line comes as it starts, this one as it ends (BangRunning)
+	}
 	if strings.HasPrefix(t, interrupted) {
 		s.endTurn(at, "aborted")
 		return

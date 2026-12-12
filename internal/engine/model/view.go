@@ -29,6 +29,30 @@ type View struct {
 // Busy reports whether a live status from Claude Code's session registry means the session is working.
 func Busy(status string) bool { return status == "busy" || status == "shell" }
 
+// bangSettle is how long after a bang's output a session still counts as busy: Claude Code hands the output to
+// Claude, and its status can show that turn a moment after the transcript shows the output.
+const bangSettle = 5 * time.Second
+
+// BangRunning reports whether a bang typed in the session has not printed its output yet. Claude Code writes a bang's
+// <bash-input> line as the command starts and its <bash-stdout> line as it ends: 1,145 of 1,160 bangs in 87
+// transcripts (2026-11-20 to 12-11) were two lines, a median 5 s apart.
+func (s *Session) BangRunning() bool { return s.LastBang != nil && s.LastBang.At.After(s.BangDoneAt) }
+
+// AtPrompt reports whether the session waits at its prompt, where keys typed into its tab go in as a person's would:
+// Claude Code says idle; or it says shell with no turn open, no bang still running and none that ended within
+// bangSettle. Claude Code says shell for as long as background shells run after a turn ends, and its prompt takes
+// keys then as it does when idle (2026-12-11: two sessions said shell with background Bash tasks still running, one
+// for 46 hours after its last turn).
+func (s *Session) AtPrompt(status string, now time.Time) bool {
+	switch status {
+	case "idle":
+		return true
+	case "shell":
+		return s.Turn == nil && !s.BangRunning() && now.Sub(s.BangDoneAt) >= bangSettle
+	}
+	return false
+}
+
 // FinalAsks reports whether the last reply asks you something, by the deck's ask rules (package ask): its last
 // paragraph, or a direct question in one of the two paragraphs above it (ask.AskAtEnd).
 func (s *Session) FinalAsks() bool { return ask.AskAtEnd(s.LastText) != nil }
