@@ -106,7 +106,7 @@ type Config struct {
 	// app with nothing dropped. deckd drops a moving key's frame rather than queue it while the app is behind; 10 keeps
 	// to Elgato's guideline for keys a plugin draws through its app.
 	FrameRate int `json:"frameRate,omitempty"`
-	// FrameTest puts FRAME RATE on MORE: four keys turning at 10, 20, 30 and 60 frames a second, to see on your own
+	// FrameTest puts FRAME RATE on MORE: five keys turning at 10, 20, 30, 60 and 120 frames a second, to see on your own
 	// device which rate looks smooth before you choose frameRate.
 	FrameTest bool `json:"frameTest,omitempty"`
 	// AWS is the AWS page: which roles it lists and names for their accounts.
@@ -357,7 +357,7 @@ func (c *Config) fill() {
 	case c.FrameRate == 0:
 		c.FrameRate = DefaultFrameRate
 	case c.FrameRate < MinFrameRate || c.FrameRate > MaxFrameRate:
-		c.problems = append(c.problems, fmt.Sprintf("frameRate %d is not 10 to 60 frames a second; %d is used", c.FrameRate, DefaultFrameRate))
+		c.problems = append(c.problems, fmt.Sprintf("frameRate %d is not %d to %d frames a second; %d is used", c.FrameRate, MinFrameRate, MaxFrameRate, DefaultFrameRate))
 		c.FrameRate = DefaultFrameRate
 	}
 	switch c.MergeMethod {
@@ -682,13 +682,14 @@ func (c *Config) Login(gh string) string {
 }
 
 // MinFrameRate and MaxFrameRate bound frameRate: Elgato's guideline for keys drawn through its app, and the most
-// frames a second a moving key is drawn at. DefaultFrameRate is the most: a key is sent only when its picture changes
-// (a still picture never, a GIF at its own pace), so the rate costs only what moves; a turning circle at 60 looked
-// smooth on an MK.2, and one frame of it takes well under a millisecond to draw.
+// frames a second a moving key is drawn at (120, raised from 60 on 2026-12-12). A key is sent only when its picture
+// changes (a still picture never, a GIF at its own pace), so the rate costs only what moves; a turning circle at 60
+// looked smooth on an MK.2, and one frame of it takes well under a millisecond to draw. DefaultFrameRate stays at 60
+// until 120 is measured through the Stream Deck app; FRAME RATE (frameTest) shows both side by side.
 const (
 	MinFrameRate     = 10
 	DefaultFrameRate = 60
-	MaxFrameRate     = 60
+	MaxFrameRate     = 120
 )
 
 // Frames is how many frames a second a moving key is drawn at: the settings' frameRate, or the default.

@@ -184,9 +184,14 @@ A `deck.Key`:
 | `Image` | a picture where the icon would go: a file, an https address, or `deck.ImageOf(img)` for one your code drew. An animated GIF plays at its own speed |
 | `Animation` | `&deck.Animation{Frames: ..., Fps: 12}`: pictures shown in turn, which deckd plays, and sends to the device only when the frame changes |
 | `Answer` | what a press that worked shows where the icon was, in place of deckd's check, with `OnPress`'s word under it: a `*deck.Animation`, of one frame for a picture, played from its first frame |
-| `Style` | `deck.Button` (the default: an icon or a picture, the title and the bottom line, in a box), `deck.Number` (the title set large, with what it counts as the bottom line), `deck.Note` (words on black, no box: information, not a button) or `deck.Picture` (a picture or an animation across the whole key) |
+| `Style` | `deck.Button` (the default: an icon or a picture, the title and the bottom line, in a box), `deck.Number` (the title set large, with what it counts as the bottom line), `deck.Note` (words on black, no box: information, not a button), `deck.Picture` (a picture or an animation across the whole key), or a gauge: `deck.Meter` (the title, the reading set large, a bar), `deck.Dial` (the same on an arc) or `deck.Levels` (vertical bars) |
 | `Status` | the key's colour, which always means a state (below) |
 | `Dim`, `Spin` | drawn at about half brightness, for seen or not for now; its icon turning, for something running |
+| `Progress`, `Loading` | a gauge: `deck.Share(0.42)`, from 0 to 1, which a `Meter` or `Dial` fills to and a `Button` draws round its edge; or `Loading` while it cannot tell how far along it is. deckd eases it from one value to the next |
+| `Reading`, `Bars` | a meter's words in place of the percent (`"1.2 GB"`); its rows in place of its reading and bar, two at most: `[]deck.Bar{{Label: "TESTS", Progress: 0.7}}` |
+| `WarnAt`, `AlertAt` | the gauge turns amber, then red, at or above these (0 to 1) |
+| `Colors` | the gauge's own colours, `"#rrggbb"`, empty to full (bottom to top on `Levels`), blended; `deck.Spectrum` runs green to red |
+| `Levels`, `Segments`, `Peaks` | a `Levels` key's bars from 0 to 1, left to right; drawn as blocks, as an LED meter's; with a cap at each bar's recent highest. Named over a rectangle of a `deck.Layout`, the key stands across those keys |
 | `Opens` | a tap opens one of your pages, with a chevron in the corner |
 | `Link`, `Copy` | a tap opens an https address (with an arrow in the corner), or puts text on the clipboard |
 | `OnPress` | a tap runs it; it returns a word the key shows for a moment, such as ADDED, or "" for none. A press that changed the key itself shows the change instead |

@@ -611,12 +611,26 @@ func (d *drawer) countdown(frac float64, lane face.Lane) {
 		col = colInk2
 	}
 	d.frameShape(colLine)
-	if frac >= 1 {
+	d.frameBand(0, frac, col)
+}
+
+// frameBand draws a stretch of the frame's own path: from from, a share of the way round from the top centre
+// clockwise, for length, a share, going on past the top centre. The countdown's part still left, a progress ring's
+// part done and a loading stretch are each one.
+func (d *drawer) frameBand(from, length float64, col color.NRGBA) {
+	if length <= 0 {
+		return
+	}
+	if length >= 1 {
 		d.frameShape(col)
 		return
 	}
-	if frac <= 0 {
-		return
+	if from = math.Mod(from, 1); from < 0 {
+		from++
+	}
+	if from+length > 1 { // past the top centre: the rest from the start
+		d.frameBand(0, from+length-1, col)
+		length = 1 - from
 	}
 	const (
 		lo, hi = 3.5, 140.5 // the frame's centre line
@@ -647,24 +661,23 @@ func (d *drawer) countdown(frac float64, lane face.Lane) {
 	// Points on the centre line with their outward normals: piece ends, and every half pixel round the corners.
 	type pt struct{ x, y, nx, ny float64 }
 	var pts []pt
-	left := frac * total
+	start, end, pos := from*total, (from+length)*total, 0.0
 	for _, p := range pieces {
-		l := math.Min(p.length, left)
-		if l <= 0 {
-			break
-		}
-		if p.corner {
-			n := int(math.Ceil(l/0.5)) + 1
-			for i := 0; i < n; i++ {
-				a := p.a0 + (l*float64(i)/float64(n-1))/rad
-				c, s := math.Cos(a), math.Sin(a)
-				pts = append(pts, pt{p.cx + rad*c, p.cy + rad*s, c, s})
+		if a, b := math.Max(start, pos), math.Min(end, pos+p.length); b > a {
+			s, l := a-pos, b-a // where in the piece the stretch starts, and how much of it it takes
+			if p.corner {
+				n := int(math.Ceil(l/0.5)) + 1
+				for i := 0; i < n; i++ {
+					a := p.a0 + (s+l*float64(i)/float64(n-1))/rad
+					c, sn := math.Cos(a), math.Sin(a)
+					pts = append(pts, pt{p.cx + rad*c, p.cy + rad*sn, c, sn})
+				}
+			} else {
+				nx, ny := p.dy, -p.dx // the outward normal of a clockwise path on screen
+				pts = append(pts, pt{p.x + p.dx*s, p.y + p.dy*s, nx, ny}, pt{p.x + p.dx*(s+l), p.y + p.dy*(s+l), nx, ny})
 			}
-		} else {
-			nx, ny := p.dy, -p.dx // the outward normal of a clockwise path on screen
-			pts = append(pts, pt{p.x, p.y, nx, ny}, pt{p.x + p.dx*l, p.y + p.dy*l, nx, ny})
 		}
-		left -= l
+		pos += p.length
 	}
 	var band path
 	for i, q := range pts {
@@ -798,8 +811,19 @@ func knownLane(l face.Lane) face.Lane {
 // sanitize returns a copy of k with every number in range and every text field of bounded length. The caller's
 // pointers and slices are not changed.
 func sanitize(k face.Key) face.Key {
-	for _, s := range []*string{&k.Head, &k.HeadRight, &k.Name, &k.State, &k.Verb, &k.Ref, &k.Refusal, &k.Resets, &k.BackIn, &k.Flash, &k.Icon, &k.Mark, &k.Age, &k.Badge} {
+	for _, s := range []*string{&k.Head, &k.HeadRight, &k.Name, &k.State, &k.Verb, &k.Ref, &k.Refusal, &k.Resets, &k.BackIn, &k.Flash, &k.Icon, &k.Mark, &k.Age, &k.Badge, &k.Reading} {
 		*s = clipText(*s)
+	}
+	if len(k.Colors) > maxColors { // a palette is a few colours; a colour is 7 characters, so longer ones are not colours
+		k.Colors = k.Colors[:maxColors]
+	}
+	if len(k.Bars) > 0 {
+		bars := append([]face.Bar(nil), k.Bars...)
+		for i := range bars {
+			bars[i].Label, bars[i].Reading = clipText(bars[i].Label), clipText(bars[i].Reading)
+			bars[i].Pct, bars[i].Lane = clampInt(bars[i].Pct, 0, 100), knownLane(bars[i].Lane)
+		}
+		k.Bars = bars
 	}
 	if len(k.Lines) > 0 {
 		n := len(k.Lines)
@@ -855,9 +879,53 @@ func sanitize(k face.Key) face.Key {
 		k.HoldFill = 0
 	}
 	k.HoldFill = math.Max(0, math.Min(1, k.HoldFill))
+	if k.Progress != nil {
+		if math.IsNaN(*k.Progress) {
+			k.Progress = nil
+		} else {
+			v := math.Max(0, math.Min(1, *k.Progress))
+			k.Progress = &v
+		}
+	}
+	if math.IsNaN(k.Phase) || math.IsInf(k.Phase, 0) {
+		k.Phase = 0
+	}
+	for _, p := range []*float64{&k.WarnAt, &k.AlertAt} {
+		if math.IsNaN(*p) {
+			*p = 0
+		}
+		*p = math.Max(0, math.Min(1, *p))
+	}
+	k.Levels, k.Peaks = shares(k.Levels), shares(k.Peaks)
+	if k.Kind == face.Levels { // a Picture's Col and Row are its own (Span)
+		k.Wide, k.Tall = clampInt(k.Wide, 1, 5), clampInt(k.Tall, 1, 3)
+		k.Col, k.Row = clampInt(k.Col, 0, k.Wide-1), clampInt(k.Row, 0, k.Tall-1)
+	}
 	k.Lane = knownLane(k.Lane)
 	k.HeadRightLane = knownLane(k.HeadRightLane)
 	return k
+}
+
+// shares returns a copy of vs, each from 0 to 1 (not a number is 0), at most maxLevels + 1 of them: one more than a
+// block draws, so the renderer can say some were left out.
+func shares(vs []float64) []float64 {
+	if len(vs) == 0 {
+		return vs
+	}
+	out := append([]float64(nil), vs[:min(len(vs), maxLevels+1)]...)
+	for i, v := range out {
+		if math.IsNaN(v) {
+			v = 0
+		}
+		out[i] = math.Max(0, math.Min(1, v))
+	}
+	return out
+}
+
+// tileRing says whether a Tile draws a gauge round its frame: its Progress, or a stretch travelling round while it is
+// Loading. A countdown (Ring) takes the frame first.
+func tileRing(k face.Key) bool {
+	return k.Kind == face.Tile && k.Ring == nil && (k.Progress != nil || k.Loading)
 }
 
 // Draw renders one key as a 144 x 144 PNG and returns the overflows: text that did not fit and was left out. It never
@@ -872,12 +940,12 @@ func Draw(k face.Key) (pngData []byte, overflow []face.Overflow) {
 	}()
 	k = sanitize(k)
 	d.hold = k.HoldFill > 0
-	d.ringOn = k.Ring != nil
+	d.ringOn = k.Ring != nil || tileRing(k)
 	if err := FontError(); err != nil {
 		d.overflow("font", err.Error(), 0, 0)
 	}
 	switch {
-	case k.Kind < face.Blank || k.Kind > face.Picture:
+	case k.Kind < face.Blank || k.Kind > face.Levels:
 		d.overflow("kind", strconv.Itoa(int(k.Kind)), 0, 0)
 	case k.Away:
 		d.away(k)
@@ -907,12 +975,19 @@ func Draw(k face.Key) (pngData []byte, overflow []face.Overflow) {
 		d.flat(k)
 	case k.Kind == face.Picture:
 		d.picture(k)
+	case k.Kind == face.Dial:
+		d.dial(k)
+	case k.Kind == face.Levels:
+		d.levels(k)
 	}
 	if k.Tick > 0 && !k.Away {
 		d.tick(k.Tick)
 	}
 	if k.Ring != nil {
 		d.countdown(*k.Ring, keyLane(k))
+	}
+	if tileRing(k) && !k.Away && k.HoldFill == 0 {
+		d.progressRing(k)
 	}
 	level := 1.0
 	if k.Away {

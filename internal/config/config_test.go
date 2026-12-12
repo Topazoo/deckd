@@ -114,8 +114,9 @@ func TestFrameRate(t *testing.T) {
 		{`{"frameRate": 10}`, 10, false},
 		{`{"frameRate": 30}`, 30, false},
 		{`{"frameRate": 60}`, 60, false},
+		{`{"frameRate": 120}`, 120, false},
 		{`{"frameRate": 5}`, 60, true},
-		{`{"frameRate": 120}`, 60, true},
+		{`{"frameRate": 121}`, 60, true},
 	} {
 		cfg, err := Parse([]byte(c.settings))
 		if err != nil {

@@ -551,7 +551,7 @@ func TestWhatAnExtensionSendsIsKeptInBounds(t *testing.T) {
 	for _, bad := range []struct{ method, params string }{
 		{mTilesSet, `{"tile":"later","keys":[]}`},
 		{mPageSet, `{"page":"other","keys":[]}`},
-		{mTilesSet, `{"tile":"now","keys":[{"face":{"kind":"meter"}}]}`},
+		{mTilesSet, `{"tile":"now","keys":[{"face":{"kind":"gauge"}}]}`},
 		{"tiles/clear", `{}`},
 	} {
 		if x.handle(c, bad.method, json.RawMessage(bad.params)) == nil {

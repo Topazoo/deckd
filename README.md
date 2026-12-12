@@ -16,7 +16,9 @@ and makes the usual next step one press:
   and Safari), Slack's unread badge and your channels, and calls in Zoom, and in Google Meet and Microsoft Teams in the
   browser: mute and camera on home, and a page for the call with the hand, leaving, and sharing the screen in Zoom.
   With Granola, the meeting notes app, the call's key says whether the call is recorded, and a hold starts a recording.
-- **Your own keys**: a script or a small Go file can add a key or a page.
+- **Your own keys**: a script, or a small file in Python, TypeScript or Go, can add a key or a page, with pictures,
+  animations and gauges drawn from its own numbers: meters, dials, progress rings and vertical bars, such as an
+  equalizer across several keys.
 
 deckd is not tied to Claude: Claude Code is its first and deepest integration, and each integration adds its own
 keys and pages. It is early software, used daily by its author, macOS only, and built for the 15-key MK.2.

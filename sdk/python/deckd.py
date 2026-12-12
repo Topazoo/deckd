@@ -38,16 +38,24 @@ import traceback
 import zlib
 from typing import Any, Callable, Optional
 
-__all__ = ["Key", "Page", "Animation", "Deck", "Chat", "PullRequest", "tile", "page", "on_start", "run", "refresh",
-           "settings", "log", "png"]
+__all__ = ["Key", "Page", "Animation", "Bar", "Deck", "Chat", "PullRequest", "tile", "page", "on_start", "run",
+           "refresh", "settings", "log", "png", "LOADING", "SPECTRUM"]
 
 PROTOCOL = 1
 
 # What a key may say about itself: how it looks, and what a press does.
 LOOKS = ("title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "hold_for", "refresh",
-         "id")
+         "id", "progress", "reading", "bars", "warn_at", "alert_at", "colors", "levels", "segments", "peaks")
 DOES = ("opens", "link", "copy", "on_press", "on_hold", "on_double_tap")
-STYLES = {"button": "", "number": "count", "note": "label", "picture": "picture"}
+STYLES = {"button": "", "number": "count", "note": "label", "picture": "picture", "meter": "meter", "dial": "dial",
+          "levels": "levels"}
+
+# A gauge's progress while it cannot tell how far along it is: a stretch slides along the bar or arc, or travels round
+# a button's edge.
+LOADING = "loading"
+# An equalizer's colours from the bottom up, green to red, for a gauge's colors.
+SPECTRUM = ["#22b83a", "#9ccc1e", "#f2c21c", "#f07a1a", "#e8321e"]
+_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 STATUSES = {"idle": "", "your-turn": "turn", "decide": "decide", "busy": "work", "stuck": "stall", "done": "ok",
             "alert": "notice", "warning": "warn"}
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -77,16 +85,39 @@ def _check_not_async(owner: str, name: str, value: Any) -> None:
 
 
 class Animation:
-    """Pictures shown in turn, fps a second (1 to 60), looping: deckd plays them, so they move smoothly however slow
+    """Pictures shown in turn, fps a second (1 to 120), looping: deckd plays them, so they move smoothly however slow
     the code that made them. Each picture is what a key's image may be."""
 
     def __init__(self, frames: Any, fps: int = 10) -> None:
         self.frames = list(frames)
         if not self.frames:
             raise ValueError("an animation needs frames")
-        if not 1 <= fps <= 60:
-            raise ValueError(f"fps {fps}: 1 to 60")
+        if not 1 <= fps <= 120:
+            raise ValueError(f"fps {fps}: 1 to 120")
         self.fps = fps
+
+
+def _share(v: Any, what: str) -> float:
+    """v as a share from 0 to 1, taking one outside as the nearer end and one that is not a number (NaN) as 0."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise TypeError(f"{what} {v!r}: a number from 0 to 1")
+    v = float(v)
+    return 0.0 if v != v else min(max(v, 0.0), 1.0)
+
+
+class Bar:
+    """One row of a meter: what it measures, how full it is from 0 to 1, the words in place of its percent, and its
+    own status, which colours the row: "done" green, "warning" amber, "alert" red (else the key's colour)."""
+
+    def __init__(self, label: str, progress: float, reading: Optional[str] = None, status: Optional[str] = None) -> None:
+        if status is not None and status not in STATUSES:
+            raise ValueError(f"Bar {label!r}: status {status!r} is one of {', '.join(STATUSES)}")
+        self.label, self.progress, self.reading, self.status = label, _share(progress, f"Bar {label!r}: progress"), reading, status
+
+    def _json(self) -> dict:
+        row = {"label": _str(self.label), "progress": self.progress}  # a row at 0 still says 0%
+        row.update(_drop({"reading": _str(self.reading), "lane": STATUSES[self.status] if self.status else ""}))
+        return row
 
 
 class Key:
@@ -101,6 +132,16 @@ class Key:
         status               the key's colour, which means a state: "idle" (the default), "your-turn", "decide",
                              "busy", "stuck", "done", "alert" or "warning"
         dim, spin            drawn at half brightness; its icon turning (something is running)
+        progress             a gauge, from 0 to 1, or deckd.LOADING: a "meter" or "dial" fills to it, a "button"
+                             draws it round its edge; deckd eases it from one value to the next
+        reading              a meter's or dial's words set large in place of the percent, such as "1.2 GB"
+        bars                 a meter's rows in place of its reading and bar, two at most: [deckd.Bar("TESTS", 0.7)]
+        warn_at, alert_at    the gauge turns amber, then red, at or above these (0 to 1)
+        colors               the gauge's own colours, "#rrggbb", empty to full (bottom to top on levels), blended:
+                             one is its colour; deckd.SPECTRUM runs green to red, as an equalizer's
+        levels               a "levels" key's bars, each from 0 to 1, left to right; repeat the key over a rectangle
+                             of a layout to stretch them across those keys
+        segments, peaks      levels: bars stacked of blocks, as an LED meter's; a cap at each bar's recent highest
         opens                a tap opens a page: a Page class, or one called with arguments, Week(city="north")
         link, copy           a tap opens an https address, or puts text on the clipboard
         on_press(self)       a tap runs this; it may return a word for the key, such as "ADDED"
@@ -675,6 +716,7 @@ class Extension:
         face = _drop({"kind": STYLES[style], "icon": look["icon"] or "", "words": _str(look["title"]),
                       "state": _str(look["subtitle"]), "lane": STATUSES[status], "dim": bool(look["dim"]),
                       "spin": bool(look["spin"])})
+        face.update(_gauge(look, key_id))
         anim = look["animation"]
         if anim is not None:
             if not isinstance(anim, Animation):
@@ -789,6 +831,47 @@ def _call(fn: Callable, deck: Deck) -> Any:
     except (TypeError, ValueError):
         params = []
     return fn(deck) if params else fn()
+
+
+def _gauge(look: dict, key_id: str) -> dict:
+    """A key's gauge as its face carries it: progress (a 0 that is a gauge's value is kept), reading, bars, the levels
+    it turns at, its colours and a levels key's bars."""
+    out: dict = {}
+    p = look["progress"]
+    if p == LOADING:
+        out["progress"] = LOADING
+    elif p is not None:
+        out["progress"] = _share(p, f"{key_id}: progress")
+    if look["reading"] is not None:
+        out["reading"] = _str(look["reading"])
+    bars = look["bars"]
+    if bars is not None:
+        bars = list(bars)
+        if any(not isinstance(b, Bar) for b in bars):
+            raise TypeError(f"{key_id}: bars are made with deckd.Bar(label, progress)")
+        if len(bars) > 2:
+            raise ValueError(f"{key_id}: bars: {len(bars)}, a meter has two at most")
+        out["bars"] = [b._json() for b in bars]
+    for name, field in (("warn_at", "warnAt"), ("alert_at", "alertAt")):
+        if look[name] is not None:
+            out[field] = _share(look[name], f"{key_id}: {name}")
+    colors = look["colors"]
+    if colors is not None:
+        colors = [colors] if isinstance(colors, str) else list(colors)
+        bad = [c for c in colors if not (isinstance(c, str) and _COLOR.match(c))]
+        if bad:
+            raise ValueError(f"{key_id}: colors: {bad[0]!r} is not a colour as #rrggbb")
+        if len(colors) > 8:
+            raise ValueError(f"{key_id}: colors: {len(colors)}, eight at most")
+        out["colors"] = colors
+    levels = look["levels"]
+    if levels is not None:
+        levels = [_share(v, f"{key_id}: levels") for v in levels]
+        if len(levels) > 64:
+            raise ValueError(f"{key_id}: levels: {len(levels)} bars, 64 at most")
+        out["levels"] = levels
+    out.update(_drop({"segments": bool(look["segments"]), "peaks": bool(look["peaks"])}))
+    return out
 
 
 def _drop(d: dict, keep: tuple = ()) -> dict:

@@ -40,19 +40,31 @@ const (
 	Tile  // a button: Icon, Name (or Lines), State, Mark; Quote sets Name as a quoted title of up to 3 lines
 	Chat  // a Claude Code chat: Name large, Age at the top, State; the bubble follows Lane; Badge replaces the spark
 	Count // Name is the number, Lines (or State) what it counts; Dim when it is zero
-	Meter // Pct with a bar, Lines (or State) what it measures
+	Meter // a gauge: Name its title, Reading (or Pct's percent) set large over a bar, or Bars in rows; State the bottom line
 	Flat  // information, not a button: Name or Lines on black, State small, Icon optional
 	// Picture is one key's part of an image (a gallery's): Image is its address, Span the side of the square of keys it
 	// fills, Col and Row this key's place in that square. The image is drawn across the gaps between keys, which hide
 	// what falls under them, as on the device.
 	Picture
+	// Dial is a gauge drawn as an arc round three quarters of a circle: Pct (or Loading) along it, Reading (or Pct's
+	// percent) in its middle, Name in the gap under it.
+	Dial
+	// Levels is vertical bars on black, one per value of Levels, standing across a block of keys Wide by Tall (an
+	// equalizer, a tall volume bar): Col and Row are this key's place in the block, and the bars are drawn across the
+	// gaps between keys, which hide what falls under them, as on the device. Name is a title on the block's top left
+	// key, State a line under the bars on its bottom row.
+	Levels
 )
 
 // AnimSpin turns a key's icon once a second: the circle of a running action. AnimPlay plays a Picture's animation at
-// its own pace, as an animated GIF does.
+// its own pace, as an animated GIF does. AnimSlide moves a Loading gauge's stretch along its bar, arc or frame, one
+// pass a turn of Phase.
 const (
-	AnimSpin = "spin"
-	AnimPlay = "play"
+	AnimSpin  = "spin"
+	AnimPlay  = "play"
+	AnimSlide = "slide"
+	// AnimGlide marks a gauge still easing to its value (the deck sets its values each frame): it moves, with no Phase.
+	AnimGlide = "glide"
 	// AnimAnswer draws a success's check in its key, where the icon was, over AnswerDraw: Phase is the seconds since
 	// the answer began. Once drawn, the key shows the whole check without motion.
 	AnimAnswer = "answer"
@@ -104,6 +116,27 @@ type Key struct {
 	Limited int
 	BackIn  string
 
+	// Gauges: Meter, Dial, Levels, and a Tile's Progress. Pct (above) is how full a Meter or a Dial is.
+	Reading  string   // Meter, Dial: the words set large in place of Pct's percent ("1.2 GB", "3/8")
+	Loading  bool     // Meter, Dial, Tile: how far is not known: a stretch of the bar, arc or frame moves (AnimSlide)
+	Progress *float64 // Tile: how far along, 0 to 1, drawn round the key's frame from the top centre, clockwise
+	// WarnAt and AlertAt are levels from 0 to 1 a gauge turns amber, then red, at or above; 0 is none. A Meter's,
+	// Dial's or ring's whole gauge turns; a Levels bar turns only above them, as a VU meter's does.
+	WarnAt, AlertAt float64
+	// Colors are a gauge's own colours, "#rrggbb", from empty (or the bottom) to full (or the top), in place of the
+	// key's: one is the gauge's colour; more are blended, so a Meter, a Dial or a ring takes the colour at its value
+	// and a Levels bar the colour at each height (green to red, as an equalizer's). WarnAt and AlertAt win over them,
+	// since they say a limit is near.
+	Colors []string
+	// Levels: the bars' heights from 0 to 1, left to right across the block; Peaks, when given, a short cap at each
+	// bar's recent highest; Segments draws each bar as stacked blocks, lit up to its height and dim above it, as an LED
+	// meter does. Wide and Tall are the block's size in keys, 1 when left out. HoldPeaks asks the deck to keep Peaks
+	// itself: each bar's highest, held a moment, then falling.
+	Levels, Peaks []float64
+	Segments      bool
+	HoldPeaks     bool
+	Wide, Tall    int
+
 	// Option
 	N      int
 	Rec    bool
@@ -154,11 +187,14 @@ type Key struct {
 	FlashBusy bool // the action is under way (MERGING): drawn with a turning ring, neither done nor failed
 }
 
-// Bar is one limit on a Meter key: its name, the share used, and whether it is near the limit (amber).
+// Bar is one row on a Meter key: its name, the share used, and whether it is near the limit (amber). Reading is
+// drawn in place of the percent; Lane colours the row's figure and bar (Warn amber, Notice red) as Warn does.
 type Bar struct {
-	Label string
-	Pct   int
-	Warn  bool
+	Label   string
+	Pct     int
+	Warn    bool
+	Reading string
+	Lane    Lane
 }
 
 // Overflow records text that did not fit where it was meant to go. A render with any overflow is a failed render

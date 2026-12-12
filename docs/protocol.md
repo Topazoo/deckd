@@ -140,17 +140,25 @@ A face:
 
 | Field | What it is |
 | --- | --- |
-| `kind` | `tile` (when left out: an icon or a picture, words and a bottom line, a button), `count` (a number set large, with what it counts as the bottom line), `label` (words on black, no box: information, not a button) or `picture` (a picture across the whole key, and nothing else) |
+| `kind` | `tile` (when left out: an icon or a picture, words and a bottom line, a button), `count` (a number set large, with what it counts as the bottom line), `label` (words on black, no box: information, not a button), `picture` (a picture across the whole key, and nothing else), `meter` (a gauge: `words` as its title, the reading set large, a bar, and the bottom line), `dial` (a gauge on an arc, the reading in its middle and `words` under it) or `levels` (vertical bars on black; see [Gauges](#gauges)) |
 | `words` | at most two lines; deckd picks the size and never cuts a word |
 | `state` | the bottom line |
 | `icon` | an icon's name: the files in [`internal/render/icons`](../internal/render/icons), without `.svg` |
 | `image` | a picture: a file (`~` is your home), an https address (fetched once and kept), or a `data:image/...;base64,...` address with the picture in it, best kept small. PNG, JPEG or GIF; an animated GIF plays at its own speed. A tile shows it where its icon would go, a `picture` key across the whole key |
 | `frames` | pictures shown in turn, `fps` a second, looping: an animation made in code. Each is an address as `image` takes; files suit more than a few, as a message is 1 MiB at most. They take `image`'s place; 240 at most, all one size |
-| `fps` | how many of `frames` a second: 1 to 60, 10 when left out |
+| `fps` | how many of `frames` a second: 1 to 120, 10 when left out |
 | `lane` | the key's colour, which always means a state: `quiet` (the default), `turn`, `decide`, `work`, `stall`, `ok`, `notice`, `warn`; [EXTENDING.md](../EXTENDING.md#2-a-home-key) shows what each looks like and means |
 | `mark` | `page` (a chevron: it opens a page of keys) or `out` (an arrow: it opens something on the Mac) |
 | `dim` | seen, or not for now: drawn at about half brightness |
 | `spin` | the icon turns once a second: something is running |
+| `progress` | a gauge: a number from 0 to 1 (outside that, the nearer end), or `"loading"` while it cannot tell how far along it is. A `meter` or `dial` fills to it; a `tile` draws it round its edge |
+| `reading` | a `meter`'s or `dial`'s words set large in place of the percent, such as `"1.2 GB"` |
+| `bars` | a `meter`'s rows in place of its reading and bar, two at most: `[{"label": "TESTS", "progress": 0.7, "reading": "35/50", "lane": "ok"}]`; `reading` and `lane` may be left out |
+| `warnAt`, `alertAt` | from 0 to 1: the gauge turns amber, then red, at or above them; left out, never. A `levels` bar turns only above them, as a VU meter's does |
+| `colors` | the gauge's own colours as `"#rrggbb"`, from empty to full (bottom to top on `levels`), eight at most: one is its colour, more are blended. `warnAt` and `alertAt` win over them |
+| `levels` | a `levels` key's bars from left to right, each from 0 to 1, 64 at most |
+| `segments` | `levels`: each bar stacked of blocks, lit to its height and dim above it, as an LED meter's |
+| `peaks` | `levels`: a cap at each bar's recent highest, which deckd holds a moment and lets fall |
 
 An action:
 
@@ -163,6 +171,23 @@ An action:
 
 Each may have a `label`: a few words for deckd's log of what it did. A key whose action is any other kind loses that
 action, and the log says so: an extension cannot run deckd's own actions, such as a merge.
+
+### Gauges
+
+A gauge is drawn from numbers alone: send `progress` again when it changes, and deckd eases the gauge from one value
+to the next at the settings' frame rate, so one that changes ten times a second still moves smoothly. A `levels` key's
+bars ease the same way, and with `peaks` deckd keeps each bar's recent highest itself.
+
+A `levels` key can stand across a block of keys: name it over a rectangle of a page's layout, or give the tile it is
+the only key of a rectangle of places in the grid, and its bars are laid out across the block, each key holding its
+share of them whole. Any other key named twice keeps its first place.
+
+```json
+{"jsonrpc":"2.0","method":"page/set","params":{"page":"sound","title":"SOUND","keys":[{"face":{"kind":"levels","levels":[0.3,0.8,0.6,0.9,0.4,0.2],"colors":["#22b83a","#f2c21c","#e8321e"],"segments":true,"peaks":true},"id":"eq"}]}}
+```
+
+With `"sound": [["back", "title", "eq", "eq", "eq"], ["", "", "eq", "eq", "eq"], ["", "", "eq", "eq", "eq"]]` in the
+manifest's `layouts`, that page's `eq` fills the nine keys on the right.
 
 ### Pictures and animations
 

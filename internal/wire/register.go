@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/topazoo/deckd/internal/actions"
@@ -134,7 +136,14 @@ func toFace(f Face) face.Key {
 		k.Kind = face.Flat
 	case Picture:
 		k.Kind = face.Picture
+	case Meter:
+		k.Kind = face.Meter
+	case Dial:
+		k.Kind = face.Dial
+	case Levels:
+		k.Kind = face.Levels
 	}
+	gaugeOf(f, &k)
 	if k.Kind == face.Tile || k.Kind == face.Picture { // a count and a label show no picture
 		switch {
 		case len(f.Frames) > 0:
@@ -153,6 +162,67 @@ func toFace(f Face) face.Key {
 		k.Anim = face.AnimSpin
 	}
 	return k
+}
+
+// gaugeOf puts a face's gauge on k, as k's kind draws it: Progress as a Meter's or a Dial's percent, a Tile's ring,
+// or Loading; the Meter's rows (two at most), and a Levels key's bars (maxLevels at most). Colours that are not
+// "#rrggbb", and lanes that are not lanes, are left out; numbers outside 0 to 1 are taken as the nearer end.
+func gaugeOf(f Face, k *face.Key) {
+	share := func(v float64) float64 { return min(max(v, 0), 1) }
+	pct := func(v float64) int { return int(math.Round(share(v) * 100)) }
+	if p := f.Progress; p != nil {
+		switch {
+		case p.Loading && k.Kind != face.Levels:
+			k.Loading = true
+		case k.Kind == face.Meter || k.Kind == face.Dial:
+			v := pct(p.Share)
+			k.Pct = &v
+		case k.Kind == face.Tile:
+			v := share(p.Share)
+			k.Progress = &v
+		}
+	}
+	if k.Kind == face.Meter || k.Kind == face.Dial {
+		k.Reading = f.Reading
+	}
+	if k.Kind == face.Meter {
+		for _, b := range f.Bars[:min(len(f.Bars), maxBars)] {
+			row := face.Bar{Label: b.Label, Pct: pct(b.Progress), Reading: b.Reading}
+			if lanes[b.Lane] && b.Lane != Quiet {
+				row.Lane = face.Lane(b.Lane)
+			}
+			k.Bars = append(k.Bars, row)
+		}
+	}
+	if k.Kind == face.Levels {
+		k.Levels = make([]float64, 0, min(len(f.Levels), maxLevels))
+		for _, v := range f.Levels[:min(len(f.Levels), maxLevels)] {
+			k.Levels = append(k.Levels, share(v))
+		}
+		k.Segments, k.HoldPeaks = f.Segments, f.Peaks
+	}
+	k.WarnAt, k.AlertAt = share(f.WarnAt), share(f.AlertAt)
+	for _, c := range f.Colors[:min(len(f.Colors), maxColors)] {
+		if hexColor(c) {
+			k.Colors = append(k.Colors, c)
+		}
+	}
+}
+
+// The most rows a Meter has, bars a Levels key has, and colours a gauge blends.
+const (
+	maxBars   = 2
+	maxLevels = 64
+	maxColors = 8
+)
+
+// hexColor reports whether c is a colour as "#rrggbb".
+func hexColor(c string) bool {
+	if len(c) != 7 || c[0] != '#' {
+		return false
+	}
+	_, err := strconv.ParseUint(c[1:], 16, 32)
+	return err == nil
 }
 
 // lanes are the lanes a face may name; any other draws as Quiet.

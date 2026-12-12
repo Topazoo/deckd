@@ -72,8 +72,8 @@ func toneOf(l face.Lane) tone {
 	return tonePlain
 }
 
-// isTileKind reports whether a kind is one of the 2026-12-08 styles.
-func isTileKind(k face.Kind) bool { return k >= face.Tile && k <= face.Flat }
+// isTileKind reports whether a kind is one of the 2026-12-08 styles, or the dial drawn in them.
+func isTileKind(k face.Kind) bool { return k >= face.Tile && k <= face.Flat || k == face.Dial }
 
 // gradient fills the key top to bottom from one colour to another, as CSS linear-gradient(180deg) does.
 func (d *drawer) gradient(top, bottom color.NRGBA) {
@@ -604,64 +604,57 @@ func (d *drawer) countWithLine(k face.Key, num string, given []string, small str
 	d.mark(k.Mark, mc)
 }
 
-// meter is a share used, with a bar: Claude use this week.
+// meter is a gauge: its title at the top left, the reading set large (the percent unless Reading says otherwise), a
+// bar under it filled as far as Pct (a stretch sliding along it while Loading) and the bottom line; with Bars, rows
+// (Claude use). The mark is the key's own: a meter opens nothing unless its key says so.
 func (d *drawer) meter(k face.Key) {
-	if len(k.Bars) > 0 {
-		d.meterBars(k)
+	t := toneOf(k.Lane)
+	accent, wordCol, _ := d.background(t, false)
+	if k.HoldFill > 0 {
+		d.holdFrame(k, accent, wordCol)
 		return
 	}
-	accent, wordCol, _ := d.background(toneOf(k.Lane), false) // the number and bar take the accent: amber near a limit
-	pct := 0
-	if k.Pct != nil {
-		pct = *k.Pct
+	if len(k.Bars) > 0 {
+		d.meterBars(k, t, wordCol)
+		return
 	}
-	d.center(strconv.Itoa(pct)+"%", 58.8, 50, accent, fontNumber, wordsW, "number")
-	words, given := upperWords(k.State), upperLines(k.Lines)
-	lines, sz, ok := fitLines(words, given, 25, []float64{22, 20}, fontLabel, wordsW)
-	if !ok {
-		d.overflow("words", strings.Join(append(words, given...), " "), sz, 0)
+	v, has := gaugeValue(k)
+	ink := gaugeInk(k, t, accent, v, has)
+	titled := d.gaugeTitle(k.Name, k.Mark, wordCol)
+	state := strings.TrimSpace(k.State) != ""
+	// The reading and the bar move down into the room a missing title or bottom line leaves.
+	readY, barY := 84.0, 97.0
+	switch {
+	case titled && !state:
+		readY, barY = 88, 111
+	case !titled && state:
+		readY, barY = 70, 88
+	case !titled && !state:
+		readY, barY = 78, 100
 	}
-	switch len(lines) {
-	case 1:
-		d.drawLines(lines, []float64{144 - 25 - 0.95*sz + 0.687*sz}, sz, wordCol, "words")
-	case 2:
-		l2 := 144 - 25 - 0.95*sz + 0.687*sz
-		d.drawLines(lines, []float64{l2 - 0.95*sz, l2}, sz, wordCol, "words")
-	}
-	var track path
-	track.roundRect(14, 125, 116, 8, 4, 4, false)
-	d.c.fill(&track, tTrack)
-	if w := 116 * float64(pct) / 100; w > 0 {
-		var bar path
-		r := 4.0
-		if w < 2*r {
-			r = w / 2
+	if rd := gaugeReading(k); rd != "" {
+		d.fitCenter(rd, readY, []float64{46, 40, 34, 28}, ink, fontNumber, wordsW, "reading")
+	} else { // nothing to read (still loading): the bar alone, halfway between the title and the bottom line
+		top, bottom := 14.0, 130.0
+		if titled {
+			top = 31
 		}
-		bar.roundRect(14, 125, w, 8, r, r, false)
-		d.c.fill(&bar, accent)
+		if state {
+			bottom = 118
+		}
+		barY = (top+bottom)/2 - 4
 	}
-	d.mark(firstMark(k.Mark, face.MarkOut), wordCol)
+	d.gaugeBar(14, barY, 116, 8, k.Pct, k.Loading, k.Phase, ink)
+	d.bottomLine(k.State, wordCol)
+	d.mark(k.Mark, wordCol)
 }
 
 // meterBars draws a Meter key as a title and one row per limit, at most two: the limit's name on the left, the share
-// used on the right, its bar under them; amber words and bar when near the limit. A small line at the bottom says
-// when the nearer limit resets. Each limit keeps its place, so the key never swaps one number for another (readers
-// asked whether 36% was used or left, and read the switch to the 5-hour limit as a jump).
-func (d *drawer) meterBars(k face.Key) {
-	_, wordCol, _ := d.background(toneOf(k.Lane), false)
-	if title := strings.ToUpper(strings.TrimSpace(k.Name)); title != "" {
-		drawn := false
-		for _, sz := range []float64{21, 19, 17} { // left-aligned, clear of the corner mark (x 109)
-			if 14+Advance(title, sz, fontLabel) <= 105 {
-				d.c.text(title, 14, 31, sz, wordCol, fontLabel, anchorStart)
-				drawn = true
-				break
-			}
-		}
-		if !drawn {
-			d.overflow("words", title, 17, 14+Advance(title, 17, fontLabel)-105)
-		}
-	}
+// used (or the row's Reading) on the right, its bar under them; amber words and bar when near the limit. A small line
+// at the bottom says when the nearer limit resets. Each limit keeps its place, so the key never swaps one number for
+// another (readers asked whether 36% was used or left, and read the switch to the 5-hour limit as a jump).
+func (d *drawer) meterBars(k face.Key, t tone, wordCol color.NRGBA) {
+	d.gaugeTitle(k.Name, k.Mark, wordCol)
 	bars := k.Bars
 	if len(bars) > 2 {
 		d.overflow("bars", strconv.Itoa(len(bars))+" bars", 0, 0)
@@ -672,11 +665,16 @@ func (d *drawer) meterBars(k face.Key) {
 		rows = []float64{80}
 	}
 	for i, b := range bars {
-		col := tInk
+		col := gaugeInk(k, t, tInk, float64(b.Pct)/100, true)
 		if b.Warn {
 			col = tAmber
+		} else if c, ok := laneInkOf(b.Lane); ok && t != toneLit && t != toneBad {
+			col = c
 		}
 		label, num := strings.ToUpper(strings.TrimSpace(b.Label)), strconv.Itoa(b.Pct)+"%"
+		if r := strings.ToUpper(strings.TrimSpace(b.Reading)); r != "" {
+			num = r
+		}
 		y, fit := rows[i], false
 		for _, sz := range []float64{22, 21, 20, 19} {
 			if Advance(label, sz, fontLabel)+8+Advance(num, sz, fontLabel) <= 116 {
@@ -702,17 +700,8 @@ func (d *drawer) meterBars(k face.Key) {
 			d.c.fill(&bar, col)
 		}
 	}
-	if st := strings.ToUpper(strings.TrimSpace(k.State)); st != "" {
-		for _, sz := range []float64{20, 19, 17} {
-			if adv := Advance(st, sz, fontLabel); adv <= stateW {
-				d.c.text(st, 72-adv/2, 144-11-sz+0.712*sz, sz, wordCol, fontLabel, anchorStart)
-				break
-			} else if sz == 17 {
-				d.overflow("state", st, sz, adv-stateW)
-			}
-		}
-	}
-	d.mark(firstMark(k.Mark, face.MarkOut), wordCol)
+	d.bottomLine(k.State, wordCol)
+	d.mark(k.Mark, wordCol)
 }
 
 // flat is information, not a button: words on black, an optional icon, a small line under them.

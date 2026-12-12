@@ -239,8 +239,9 @@ type Runtime struct {
 	timedHome time.Time // when a page last went home on its own (ViewTimeout), not by a press
 	press     [layout.N]*press
 	view      layout.View
-	flashes   map[string]flash   // by ident
-	taps      map[int]pendingTap // a tap on a key with a double tap, waiting DoubleWait for a second, by place
+	flashes   map[string]flash       // by ident
+	gauges    map[string]*gaugeShown // what each key's gauge shows as it eases to its value, by ident (glide)
+	taps      map[int]pendingTap     // a tap on a key with a double tap, waiting DoubleWait for a second, by place
 	says      map[int]sayFace
 	inflight  map[string]bool // one shot: idents with an action running or waiting for its read-back
 	pend      map[string]pending
@@ -296,7 +297,7 @@ func New(cfg Config) *Runtime {
 		cfg.Layout = layout.Layout
 	}
 	r := &Runtime{cfg: cfg, ctxAt: map[string]int{}, ctxDev: map[string]string{}, sent: map[string]string{},
-		flashes: map[string]flash{}, taps: map[int]pendingTap{}, says: map[int]sayFace{}, inflight: map[string]bool{},
+		flashes: map[string]flash{}, gauges: map[string]*gaugeShown{}, taps: map[int]pendingTap{}, says: map[int]sayFace{}, inflight: map[string]bool{},
 		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64),
 		devices: map[string]*device{}, shownOn: map[string]bool{}, askedOn: map[string]bool{},
 		gone: map[string]bool{}, backAt: map[string]time.Time{}}
@@ -885,6 +886,7 @@ func (r *Runtime) frame() {
 		}
 	}
 	r.keys = keys
+	r.dropGauges()
 	r.settlePending(snap, now)
 	var out []drawing
 	moving := 0
@@ -999,6 +1001,9 @@ func (r *Runtime) saying(i int, now time.Time) (sayFace, bool) {
 // spinTurn is how long a spinning key's icon takes to turn once.
 const spinTurn = time.Second
 
+// slideTurn is how long a Loading gauge's stretch takes to slide along its bar or arc and back, or round its frame.
+const slideTurn = 1400 * time.Millisecond
+
 // AnimBacklog is how many messages may wait to go to the app before a moving key's frame is dropped rather than
 // queued: a press's answer never waits behind more than this many frames.
 const AnimBacklog = 4
@@ -1020,11 +1025,18 @@ func (r *Runtime) move(f face.Key, now time.Time) face.Key {
 	if f.FlashBusy && f.Anim == "" {
 		f.Anim = face.AnimSpin
 	}
-	if f.Image != "" && r.cfg.PictureClock != nil && f.Anim != face.AnimSpin {
+	if f.Loading && f.Anim == "" { // how far is not known: the gauge's stretch slides (its picture, if any, holds still)
+		f.Anim = face.AnimSlide
+	}
+	if f.Image != "" && r.cfg.PictureClock != nil && f.Anim != face.AnimSpin && f.Anim != face.AnimSlide {
 		return r.picture(f, now)
 	}
 	if f.Anim == "" || f.Away {
 		f.Anim, f.Phase = "", 0
+		return f
+	}
+	if f.Anim == face.AnimGlide { // the values move (glide), not a phase: a frame with nothing new draws nothing new
+		f.Phase = 0
 		return f
 	}
 	step := time.Second / time.Duration(r.rateOf(f))
@@ -1033,7 +1045,11 @@ func (r *Runtime) move(f face.Key, now time.Time) face.Key {
 		f.Phase = float64(n) * step.Seconds() // seconds into the picture's animation, in whole frames
 		return f
 	}
-	f.Phase = math.Mod(float64(n)*step.Seconds()/spinTurn.Seconds(), 1)
+	turn := spinTurn
+	if f.Anim == face.AnimSlide {
+		turn = slideTurn
+	}
+	f.Phase = math.Mod(float64(n)*step.Seconds()/turn.Seconds(), 1)
 	return f
 }
 
@@ -1141,7 +1157,9 @@ func (r *Runtime) rateOf(f face.Key) int {
 
 // faceOf is what key i shows now: the frozen key with its fill while held, a passing word after an action, or the
 // live layout.
-func (r *Runtime) faceOf(i int, now time.Time) face.Key { return r.move(r.faceStill(i, now), now) }
+func (r *Runtime) faceOf(i int, now time.Time) face.Key {
+	return r.move(r.glide(r.keys[i].Ident, r.faceStill(i, now), now), now)
+}
 
 // faceStill is faceOf before the key's motion: where it is in its motion is move's.
 func (r *Runtime) faceStill(i int, now time.Time) face.Key {
