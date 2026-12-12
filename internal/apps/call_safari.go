@@ -23,19 +23,27 @@ var ErrAccessibility = errors.New("ACCESSIBILITY")
 // errNoAXWindow is no window with the title asked for: the tab is not the one on show, or the window closed.
 var errNoAXWindow = errors.New("no such window")
 
-// callPhrases are what a call page's buttons begin with: on is a label that offers to turn the control off (so it
-// is on now), off one that offers to turn it on. Meet's mic, camera and leave labels are the ones Safari showed in a
-// Meet call on 2026-12-11; the hand, and all of Teams's, are the calls extension's (calls.js), not seen in Safari yet.
+// callPhrases are the labels of a call page's buttons: on is a label that offers to turn the control off (so it is
+// on now), off one that offers to turn it on. Meet's mic, camera and leave labels are the ones Safari showed in a Meet
+// call on 2026-12-11, and a Meet label may go on after them (a shortcut). Teams's have not been seen in Safari: they
+// are the calls extension's (calls.js), which finds each button by its id first. Safari's Accessibility shows only
+// labels, of every button on the page, and other Teams buttons begin with the same words (Mute all, Mute and a
+// person's name, Lower all hands), so a Teams label must be whole: one of these, with at most a shortcut in brackets
+// after it.
 type callPhrases struct {
-	micOn, micOff, camOn, camOff, handUp, handDown string
+	micOn, micOff, camOn, camOff, handUp, handDown []string
 	leave                                          []string
+	whole                                          bool
 }
 
 var callPages = map[string]callPhrases{
-	"meet": {micOn: "Turn off microphone", micOff: "Turn on microphone", camOn: "Turn off camera", camOff: "Turn on camera",
-		handUp: "Lower hand", handDown: "Raise hand", leave: []string{"Leave call"}},
-	"teams": {micOn: "Mute", micOff: "Unmute", camOn: "Turn camera off", camOff: "Turn camera on",
-		handUp: "Lower", handDown: "Raise", leave: []string{"Leave", "Hang up"}},
+	"meet": {micOn: []string{"Turn off microphone"}, micOff: []string{"Turn on microphone"},
+		camOn: []string{"Turn off camera"}, camOff: []string{"Turn on camera"},
+		handUp: []string{"Lower hand"}, handDown: []string{"Raise hand"}, leave: []string{"Leave call"}},
+	"teams": {micOn: []string{"Mute", "Mute mic", "Mute microphone"}, micOff: []string{"Unmute", "Unmute mic", "Unmute microphone"},
+		camOn: []string{"Turn camera off"}, camOff: []string{"Turn camera on"},
+		handUp: []string{"Lower", "Lower hand", "Lower your hand"}, handDown: []string{"Raise", "Raise hand", "Raise your hand"},
+		leave: []string{"Leave", "Hang up"}, whole: true},
 }
 
 // begins says whether label begins with the words phrase, in any case: the next character, if any, is not a letter,
@@ -48,6 +56,40 @@ func begins(label, phrase string) bool {
 	return rest == "" || !unicode.IsLetter([]rune(rest)[0])
 }
 
+// wholeLabel says whether label is phrase, in any case, with at most a shortcut in brackets after it:
+// "Mute (Ctrl+Shift+M)" is Mute; "Mute all" and "Mute" with a person's name are not.
+func wholeLabel(label, phrase string) bool {
+	if !begins(label, phrase) {
+		return false
+	}
+	rest := strings.TrimSpace(label[len(phrase):])
+	return rest == "" || strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")")
+}
+
+// forEveryone says whether a button acts on the whole call rather than on you: its words name all of it
+// (Mute all, Lower all hands, End call for everyone). The deck never reads or presses those.
+func forEveryone(label string) bool {
+	for _, w := range strings.FieldsFunc(strings.ToLower(label), func(r rune) bool { return !unicode.IsLetter(r) }) {
+		if w == "all" || w == "everyone" || w == "everybody" {
+			return true
+		}
+	}
+	return false
+}
+
+// names says whether label is one of phrases on the page ph: whole on a page that needs it, else by its first words.
+func (ph callPhrases) names(label string, phrases []string) bool {
+	if forEveryone(label) {
+		return false
+	}
+	for _, p := range phrases {
+		if ph.whole && wholeLabel(label, p) || !ph.whole && begins(label, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // callFromLabels reads a call from its page's button labels: each control from the first label that names it, and
 // joined while the page offers to leave (a waiting room does not).
 func callFromLabels(app string, labels []string) Call {
@@ -55,23 +97,21 @@ func callFromLabels(app string, labels []string) Call {
 	c := Call{App: app}
 	for _, l := range labels {
 		switch {
-		case c.Mic == "" && begins(l, ph.micOff):
+		case c.Mic == "" && ph.names(l, ph.micOff):
 			c.Mic = "off"
-		case c.Mic == "" && begins(l, ph.micOn):
+		case c.Mic == "" && ph.names(l, ph.micOn):
 			c.Mic = "on"
-		case c.Cam == "" && begins(l, ph.camOff):
+		case c.Cam == "" && ph.names(l, ph.camOff):
 			c.Cam = "off"
-		case c.Cam == "" && begins(l, ph.camOn):
+		case c.Cam == "" && ph.names(l, ph.camOn):
 			c.Cam = "on"
-		case c.Hand == "" && begins(l, ph.handUp):
+		case c.Hand == "" && ph.names(l, ph.handUp):
 			c.Hand = "up"
-		case c.Hand == "" && begins(l, ph.handDown):
+		case c.Hand == "" && ph.names(l, ph.handDown):
 			c.Hand = "down"
 		}
-		for _, p := range ph.leave {
-			if begins(l, p) {
-				c.Leave = true
-			}
+		if ph.names(l, ph.leave) {
+			c.Leave = true
 		}
 	}
 	c.Joined = c.Leave
@@ -79,29 +119,38 @@ func callFromLabels(app string, labels []string) Call {
 }
 
 // labelFor is the label, as the page showed it, of the button that works ctl: the one that names it. "" when the
-// page shows none, and always for share, which the deck works only in Zoom. Leaving takes only a label that begins
-// with the page's own leave words, never one that ends the call for everyone.
+// page shows none, and always for share, which the deck works only in Zoom. Leaving takes only a label that is the
+// page's own leave words, never one that ends the call for everyone. On a page whose labels must be whole (Teams), two
+// different labels that both name ctl press nothing: the deck cannot tell which is yours.
 func labelFor(app string, labels []string, ctl Control) string {
 	ph := callPages[app]
 	var phrases []string
 	switch ctl {
 	case Mic:
-		phrases = []string{ph.micOff, ph.micOn}
+		phrases = append(append(phrases, ph.micOff...), ph.micOn...)
 	case Cam:
-		phrases = []string{ph.camOff, ph.camOn}
+		phrases = append(append(phrases, ph.camOff...), ph.camOn...)
 	case Hand:
-		phrases = []string{ph.handUp, ph.handDown}
+		phrases = append(append(phrases, ph.handUp...), ph.handDown...)
 	case Leave:
 		phrases = ph.leave
 	}
+	found := ""
 	for _, l := range labels {
-		for _, p := range phrases {
-			if begins(l, p) {
-				return l
+		if !ph.names(l, phrases) {
+			continue
+		}
+		switch {
+		case found == "":
+			found = l
+			if !ph.whole {
+				return found
 			}
+		case l != found:
+			return ""
 		}
 	}
-	return ""
+	return found
 }
 
 // safariCallTab is the Safari tab on show in its window at a Meet meeting or a Teams page, with its app: a tab in front

@@ -47,6 +47,12 @@ so the call's keys come while its tab is the one showing; behind another tab, th
 camera and leave buttons have been read this way; Teams's buttons and Meet's hand have not been seen in Safari yet.
 When Meet asks whether to leave or end the call for everyone, answer in Meet.
 
+Accessibility shows the labels of every button on the page, and a meeting's organizer and its participants have
+buttons that begin with the same words as yours (Mute all, Mute and a person's name, Lower all hands). The deck never
+reads or presses a button whose label names everyone or all of the call. On Teams, whose labels have not been seen in
+Safari, it takes only a whole label it knows (Mute, Unmute, Turn camera off, Raise hand, Leave and the like, with at
+most a shortcut in brackets after it), and presses nothing when two different labels name the same control.
+
 In a call, one key of the call row (the bottom row, unless `callRow` names another) names the call and how long it
 has run (ZOOM CALL, IN CALL 12M) and opens its page: the mic, the camera, SHARE SCREEN, the hand, LEAVE CALL (a hold)
 and GO TO ZOOM, with MORE in its usual corner. The call takes the row's last blank key, or else its last key other
