@@ -418,6 +418,79 @@ class ExtensionTest(unittest.TestCase):
         self.assertNotIn(("page", "counter", ""), ext._sent)
         self.assertFalse([k for k in ext._handlers if k.startswith("counter/")])
         deck.stop()
+    def test_gauges(self) -> None:
+        ext, box = deckd.Extension(), {"done": 0}
+
+        @ext.tile
+        class Build(deckd.Key):
+            style = "meter"
+            title = "BUILD"
+            warn_at = 0.8
+
+            def progress(self):
+                return box["done"] / 10
+
+        @ext.tile
+        class Index(deckd.Key):
+            style = "dial"
+            title = "INDEX"
+            progress = deckd.LOADING
+
+        @ext.tile
+        class Checks(deckd.Key):
+            style = "meter"
+            title = "CHECKS"
+            bars = [deckd.Bar("TESTS", 0.7, reading="35/50"), deckd.Bar("LINT", 1, status="done")]
+
+        @ext.tile
+        class Eq(deckd.Key):
+            style = "levels"
+            segments, peaks, colors = True, True, deckd.SPECTRUM
+            levels = [0.2, 1.4, float("nan")]
+
+        @ext.tile
+        class Bad(deckd.Key):
+            style = "meter"
+            colors = ["teal"]
+
+        @ext.tile
+        class Percent(deckd.Key):
+            style = "meter"
+            progress = 42  # a percent where a share goes: refused with a hint
+
+        deck = Deck(ext)
+        deck.start()
+        faces = {}
+        for _ in range(6):
+            p = deck.expect("tiles/set")["params"]
+            faces[p["tile"]] = p["keys"][0]["face"]
+        self.assertEqual(faces["build"], {"kind": "meter", "words": "BUILD", "progress": 0.0, "warnAt": 0.8})
+        self.assertEqual(faces["index"], {"kind": "dial", "words": "INDEX", "progress": "loading"})
+        self.assertEqual(faces["checks"]["bars"], [{"label": "TESTS", "progress": 0.7, "reading": "35/50"},
+                                                   {"label": "LINT", "progress": 1.0, "lane": "ok"}])
+        self.assertEqual(faces["eq"], {"kind": "levels", "colors": deckd.SPECTRUM, "levels": [0.2, 1.0, 0.0],
+                                       "segments": True, "peaks": True})
+        self.assertEqual((faces["bad"]["words"], faces["bad"]["lane"]), ("TILE FAILED", "notice"))
+        self.assertEqual(faces["percent"]["words"], "TILE FAILED")
+        box["done"] = 4
+        ext.refresh()
+        self.assertEqual(deck.expect("tiles/set")["params"]["keys"][0]["face"]["progress"], 0.4)
+        deck.stop()
+        with self.assertRaises(ValueError):
+            deckd.Bar("ROW", 0.5, status="purple")
+        with self.assertRaises(TypeError):
+            deckd.Bar("ROW", "half")
+        with self.assertRaises(ValueError) as e:
+            deckd.Bar("ROW", 42)
+        self.assertIn("42% is 0.42", str(e.exception))
+        self.assertEqual(deckd.Bar("ROW", 1.03).progress, 1.0)  # a little over 1 is 1
+
+        class Trailing(deckd.Key):
+            style = "meter"
+            colors = ["#00ff00\n"]  # a colour with a line after it is not a colour
+
+        with self.assertRaises(ValueError):
+            deckd.Extension()._key_json(Trailing(), "trailing", ("tile", "trailing"))
 
 
 class DeclaringTest(unittest.TestCase):
@@ -437,6 +510,12 @@ class DeclaringTest(unittest.TestCase):
                     pass
         with self.assertRaises(TypeError):
             deckd.Key(title="X", link="https://example.com", copy="text")
+
+    def test_an_animation_plays_at_1_to_120(self) -> None:
+        self.assertEqual(deckd.Animation([b"x"], fps=120).fps, 120)
+        for bad in (0, 121):
+            with self.assertRaises(ValueError):
+                deckd.Animation([b"x"], fps=bad)
 
     def test_names(self) -> None:
         ext = deckd.Extension()

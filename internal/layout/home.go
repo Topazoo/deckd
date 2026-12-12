@@ -207,6 +207,14 @@ func home(in Input) [N]Key {
 			continue
 		}
 		keys := safeKeys(t, in, len(idx), name)
+		if len(keys) == 1 { // a tile of one Levels key stands across its places when they make a rectangle
+			if parts, ok := spread(keys[0], idx); ok {
+				for at, part := range parts {
+					k[at] = part
+				}
+				continue
+			}
+		}
 		for j, i := range idx {
 			if j < len(keys) {
 				k[i] = keys[j]

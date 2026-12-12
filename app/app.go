@@ -826,7 +826,7 @@ func doctor() int {
 	if cfg.GateOn("merge") && slices.Contains(cfg.Gates, "apply") && !cfg.GateOn("apply") {
 		say(false, "gates", "apply is off until \"tools\" names atlantis")
 	}
-	fmt.Printf("     %-16s %s\n", "frames", fmt.Sprintf("%d a second for moving keys (settings \"frameRate\", 10 to 60; \"frameTest\" puts FRAME RATE on MORE)", cfg.Frames()))
+	fmt.Printf("     %-16s %s\n", "frames", fmt.Sprintf("%d a second for moving keys (settings \"frameRate\", %d to %d; \"frameTest\" puts FRAME RATE on MORE)", cfg.Frames(), config.MinFrameRate, config.MaxFrameRate))
 	if cfg.GalleryOn() {
 		web := 0
 		for _, it := range cfg.Gallery.Items {

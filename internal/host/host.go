@@ -220,6 +220,7 @@ type ext struct {
 	stale   map[string]bool // kinds whose effect changed since deckd registered them
 	bad     int
 	warned  map[string]bool
+	silent  bool            // past maxWarned problems: the log has said so once, and says no more until a restart
 	checked map[vetted]bool // keys already checked for what would not draw: checking one draws it
 }
 
@@ -779,14 +780,30 @@ func (x *ext) badLine(why string) bool {
 
 func (x *ext) warnOnce(key, format string, args ...any) {
 	x.mu.Lock()
-	seen := x.warned[key]
-	if !seen && len(x.warned) < maxWarned {
-		x.warned[key] = true
-	}
+	first, say := x.noteLocked(key)
 	x.mu.Unlock()
-	if !seen {
+	switch {
+	case first:
 		x.log(format, args...)
+	case say != "":
+		x.log("%s", say)
 	}
+}
+
+// noteLocked records a problem's key, so each is logged once: first says this is its first time. Past maxWarned keys
+// nothing more is recorded or logged, and say is the one line that says so: before, every new problem past the cap was
+// logged, with no end (review of PR 62: a key whose problem carried its value logged a line for each value). Called
+// with x.mu held.
+func (x *ext) noteLocked(key string) (first bool, say string) {
+	if x.warned[key] || x.silent {
+		return false, ""
+	}
+	if len(x.warned) >= maxWarned {
+		x.silent = true
+		return false, fmt.Sprintf("extension %s: over %d problems; no more are logged until it starts again", x.name, maxWarned)
+	}
+	x.warned[key] = true
+	return true, ""
 }
 
 // handle takes a notification.
@@ -854,7 +871,9 @@ func (x *ext) vetLocked(keys []wire.Key) []wire.Key {
 		if v := vettedOf(k); !x.checked[v] {
 			x.checked[v] = true
 			for _, p := range wire.Problems(k) {
-				x.warnLocked(k.ID+"\x00"+p, "extension %s: key %q: %s", x.name, k.ID, p)
+				// once a key and field: a problem's words carry its value, which may change each draw
+				field, _, _ := strings.Cut(p, ":")
+				x.warnLocked(k.ID+"\x00"+field, "extension %s: key %q: %s", x.name, k.ID, p)
 			}
 		}
 		out[i] = k
@@ -886,13 +905,13 @@ func (x *ext) vetAction(a *wire.Action, what, id string) *wire.Action {
 
 // warnLocked is warnOnce for a caller that holds x.mu.
 func (x *ext) warnLocked(key, format string, args ...any) {
-	if x.warned[key] {
-		return
+	first, say := x.noteLocked(key)
+	switch { // the log may take a lock of its own: never under x.mu
+	case first:
+		go x.log(format, args...)
+	case say != "":
+		go x.log("%s", say)
 	}
-	if len(x.warned) < maxWarned {
-		x.warned[key] = true
-	}
-	go x.log(format, args...) // the log may take a lock of its own: never under x.mu
 }
 
 // logStderr writes what the extension prints on its standard error to deckd's log, a line at most 1 KiB, at most 20

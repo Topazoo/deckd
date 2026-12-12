@@ -551,7 +551,7 @@ func TestWhatAnExtensionSendsIsKeptInBounds(t *testing.T) {
 	for _, bad := range []struct{ method, params string }{
 		{mTilesSet, `{"tile":"later","keys":[]}`},
 		{mPageSet, `{"page":"other","keys":[]}`},
-		{mTilesSet, `{"tile":"now","keys":[{"face":{"kind":"meter"}}]}`},
+		{mTilesSet, `{"tile":"now","keys":[{"face":{"kind":"gauge"}}]}`},
 		{"tiles/clear", `{}`},
 	} {
 		if x.handle(c, bad.method, json.RawMessage(bad.params)) == nil {
@@ -632,5 +632,19 @@ func TestAnExtensionsArgumentsUnderHome(t *testing.T) {
 	})
 	if want := filepath.Join(home, "deck", "sky.txt") + " not~/home"; k.Face.State != want {
 		t.Fatalf("arguments %q, want %q", k.Face.State, want)
+	}
+}
+
+// Problems are logged once each, and past maxWarned of them the log says so once and goes quiet: before, every new
+// problem past the cap was logged, with no end (review of PR 62).
+func TestWarningsStopAtTheirCap(t *testing.T) {
+	var lines []string
+	x := &ext{name: "fake-noisy", log: func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, warned: map[string]bool{}}
+	for i := 0; i < maxWarned+50; i++ {
+		x.warnOnce(fmt.Sprintf("problem %d", i), "problem %d", i)
+		x.warnOnce(fmt.Sprintf("problem %d", i), "problem %d again", i)
+	}
+	if len(lines) != maxWarned+1 || !strings.Contains(lines[maxWarned], "no more are logged") {
+		t.Fatalf("%d lines; the last: %q", len(lines), lines[len(lines)-1])
 	}
 }

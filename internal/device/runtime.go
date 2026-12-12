@@ -239,8 +239,9 @@ type Runtime struct {
 	timedHome time.Time // when a page last went home on its own (ViewTimeout), not by a press
 	press     [layout.N]*press
 	view      layout.View
-	flashes   map[string]flash   // by ident
-	taps      map[int]pendingTap // a tap on a key with a double tap, waiting DoubleWait for a second, by place
+	flashes   map[string]flash       // by ident
+	gauges    map[string]*gaugeShown // what each key's gauge shows as it eases to its value, by ident (glide)
+	taps      map[int]pendingTap     // a tap on a key with a double tap, waiting DoubleWait for a second, by place
 	says      map[int]sayFace
 	inflight  map[string]bool // one shot: idents with an action running or waiting for its read-back
 	pend      map[string]pending
@@ -296,7 +297,7 @@ func New(cfg Config) *Runtime {
 		cfg.Layout = layout.Layout
 	}
 	r := &Runtime{cfg: cfg, ctxAt: map[string]int{}, ctxDev: map[string]string{}, sent: map[string]string{},
-		flashes: map[string]flash{}, taps: map[int]pendingTap{}, says: map[int]sayFace{}, inflight: map[string]bool{},
+		flashes: map[string]flash{}, gauges: map[string]*gaugeShown{}, taps: map[int]pendingTap{}, says: map[int]sayFace{}, inflight: map[string]bool{},
 		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64),
 		devices: map[string]*device{}, shownOn: map[string]bool{}, askedOn: map[string]bool{},
 		gone: map[string]bool{}, backAt: map[string]time.Time{}}
@@ -885,6 +886,7 @@ func (r *Runtime) frame() {
 		}
 	}
 	r.keys = keys
+	r.dropGauges()
 	r.dropEndedFlashes(now)
 	r.settlePending(snap, now)
 	var out []drawing
@@ -1011,6 +1013,9 @@ func (r *Runtime) saying(i int, now time.Time) (sayFace, bool) {
 // spinTurn is how long a spinning key's icon takes to turn once.
 const spinTurn = time.Second
 
+// slideTurn is how long a Loading gauge's stretch takes to slide along its bar or arc and back, or round its frame.
+const slideTurn = 1400 * time.Millisecond
+
 // AnimBacklog is how many messages may wait to go to the app before a moving key's frame is dropped rather than
 // queued: a press's answer never waits behind more than this many frames.
 const AnimBacklog = 4
@@ -1029,6 +1034,34 @@ func (r *Runtime) move(f face.Key, now time.Time) face.Key {
 		f.Phase = math.Floor(f.Phase/step.Seconds()) * step.Seconds()
 		return f
 	}
+	gliding := f.Anim == face.AnimGlide // glide's mark: a gauge still easing to its value
+	if gliding {
+		f.Anim = ""
+	}
+	f = r.moveOwn(f, now)
+	if f.Away {
+		return f
+	}
+	// A gauge moves whatever the rest of the key does, after the key's own motion and its picture have had their say:
+	// a stretch that slides while it cannot tell how far along it is, at a phase of its own so a picture keeps its
+	// Phase, and a value still easing in (review of PR 62: a still picture left the key still and the ring jumped).
+	if f.Loading {
+		step := time.Second / time.Duration(r.cfg.Cfg.Frames())
+		n := int64(now.Sub(r.started) / step) // whole frames so far
+		f.SlidePhase = math.Mod(float64(n)*step.Seconds()/slideTurn.Seconds(), 1)
+		if f.Anim == "" {
+			f.Anim = face.AnimSlide
+		}
+	}
+	if gliding && f.Anim == "" {
+		f.Anim = face.AnimGlide
+	}
+	return f
+}
+
+// moveOwn is the key's own motion: a running action's circle spins, a picture or animation steps at the key's frame
+// rate, counted from the runtime's start.
+func (r *Runtime) moveOwn(f face.Key, now time.Time) face.Key {
 	if f.FlashBusy && f.Anim == "" {
 		f.Anim = face.AnimSpin
 	}
@@ -1153,7 +1186,9 @@ func (r *Runtime) rateOf(f face.Key) int {
 
 // faceOf is what key i shows now: the frozen key with its fill while held, a passing word after an action, or the
 // live layout.
-func (r *Runtime) faceOf(i int, now time.Time) face.Key { return r.move(r.faceStill(i, now), now) }
+func (r *Runtime) faceOf(i int, now time.Time) face.Key {
+	return r.move(r.glide(r.keys[i].Ident, r.faceStill(i, now), now), now)
+}
 
 // faceStill is faceOf before the key's motion: where it is in its motion is move's.
 func (r *Runtime) faceStill(i int, now time.Time) face.Key {

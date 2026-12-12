@@ -189,7 +189,8 @@ func forgetOldPages() {
 }
 
 var (
-	kinds = map[Style]wire.Kind{Button: wire.Tile, Number: wire.Count, Note: wire.Label, Picture: wire.Picture}
+	kinds = map[Style]wire.Kind{Button: wire.Tile, Number: wire.Count, Note: wire.Label, Picture: wire.Picture,
+		Meter: wire.Meter, Dial: wire.Dial, Levels: wire.Levels}
 	lanes = map[Status]wire.Lane{Idle: wire.Quiet, YourTurn: wire.Turn, Decide: wire.Decide, Busy: wire.Work,
 		Stuck: wire.Stall, Done: wire.OK, Alert: wire.Notice, Warning: wire.Warn}
 )
@@ -200,6 +201,17 @@ func toWire(k Key, id, action string) wire.Key {
 		Lane: lanes[k.Status], Dim: k.Dim, Spin: k.Spin}
 	if k.Animation != nil {
 		f.Image, f.Frames, f.Fps = "", k.Animation.Frames, k.Animation.Fps
+	}
+	switch {
+	case k.Loading:
+		f.Progress = &wire.Progress{Loading: true}
+	case k.Progress != nil:
+		f.Progress = &wire.Progress{Share: *k.Progress}
+	}
+	f.Reading, f.WarnAt, f.AlertAt, f.Colors = k.Reading, k.WarnAt, k.AlertAt, k.Colors
+	f.Levels, f.Segments, f.Peaks = k.Levels, k.Segments, k.Peaks
+	for _, b := range k.Bars {
+		f.Bars = append(f.Bars, wire.Bar{Label: b.Label, Progress: b.Progress, Reading: b.Reading, Lane: lanes[b.Status]})
 	}
 	w := wire.Key{Face: f, HoldFor: k.HoldFor, ID: id}
 	if a := k.Answer; a != nil { // the key's own answer to a press that worked, in place of deckd's check

@@ -7,9 +7,9 @@ import (
 )
 
 // frameTestRates are the frame rates the FRAME RATE page shows side by side.
-var frameTestRates = []int{10, 20, 30, 60}
+var frameTestRates = []int{10, 20, 30, 60, 120}
 
-// framesPage is four keys turning at 10, 20, 30 and 60 frames a second, with the settings' frameRate in its title,
+// framesPage is five keys turning at 10, 20, 30, 60 and 120 frames a second, with the settings' frameRate in its title,
 // to see on your own device which rate looks smooth before you choose frameRate (settings "frameTest"). The deck
 // logs how many of their pictures went to the app and how many it dropped while the app was behind.
 func framesPage(in Input) [N]Key {
