@@ -847,6 +847,7 @@ func (x *ext) vetLocked(keys []wire.Key) []wire.Key {
 	for i, k := range keys {
 		k.Tap = x.vetAction(k.Tap, "tap", k.ID)
 		k.Hold = x.vetAction(k.Hold, "hold", k.ID)
+		k.DoubleTap = x.vetAction(k.DoubleTap, "double tap", k.ID)
 		if x.checked == nil || len(x.checked) >= maxChecked {
 			x.checked = map[vetted]bool{}
 		}
@@ -989,8 +990,8 @@ func (x *ext) probe(ctx context.Context) (Manifest, error) {
 
 func vettedOf(k wire.Key) vetted {
 	b, _ := json.Marshal(struct {
-		Face      wire.Face
-		Tap, Hold string
-	}{k.Face, actionKey(k.Tap), actionKey(k.Hold)})
+		Face                 wire.Face
+		Tap, Hold, DoubleTap string
+	}{k.Face, actionKey(k.Tap), actionKey(k.Hold), actionKey(k.DoubleTap)})
 	return vetted(b)
 }

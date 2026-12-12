@@ -34,7 +34,7 @@ const PROTOCOL = 1;
 const STYLES = { button: "", number: "count", note: "label", picture: "picture" };
 const STATUSES = { idle: "", "your-turn": "turn", decide: "decide", busy: "work", stuck: "stall", done: "ok", alert: "notice", warning: "warn" };
 const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "opens", "link",
-  "copy", "onPress", "onHold", "holdFor", "refresh", "id"];
+  "copy", "onPress", "onHold", "onDoubleTap", "holdFor", "refresh", "id"];
 const PAGE_FIELDS = ["title", "subtitle", "keys"];
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const INLINE = 48 << 10; // a picture this small goes in the message; a bigger one goes in a file
@@ -202,7 +202,8 @@ export class Extension {
         Object.assign(this.settings, params.settings || {});
         this._cache = join(homedir(), ".deckd", "extensions", this.name || "extension");
         this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], pages: [...this.pages.keys()],
-          actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }], subscribe: SUBSCRIBE, layouts: this._layouts() }));
+          actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }, { kind: "doubletap", effect: "go" }],
+          subscribe: SUBSCRIBE, layouts: this._layouts() }));
         break;
       case "initialized":
         for (const fn of this._starts) {
@@ -244,7 +245,7 @@ export class Extension {
       return;
     }
     const pair = this._handlers.get(params.id || "");
-    const fn = pair && (params.kind === "hold" ? pair.hold : pair.press);
+    const fn = pair && { press: pair.press, hold: pair.hold, doubletap: pair.double }[params.kind];
     if (!fn) {
       this._reply(id, { ok: false, word: "GONE" }); // the key changed under the press
       return;
@@ -353,6 +354,7 @@ export class Extension {
     } else if (k.onPress) {
       key.tap = { kind: "press", id: keyId };
     }
+    if (k.onDoubleTap) key.doubleTap = { kind: "doubletap", id: keyId }; // deckd waits a moment after a tap for a second
     if (k.onHold) {
       key.hold = { kind: "hold", id: keyId };
       if (holdFor) key.holdMs = Math.round(holdFor * 1000);
@@ -361,7 +363,7 @@ export class Extension {
         face.state = `HOLD ${secs} SECOND${secs === 1 ? "" : "S"}`;
       }
     }
-    this._handlers.set(keyId, { press: k.onPress || null, hold: k.onHold || null });
+    this._handlers.set(keyId, { press: k.onPress || null, hold: k.onHold || null, double: k.onDoubleTap || null });
     if (k.refresh) {
       const when = Date.now() + k.refresh * 1000;
       this._due.set(where, Math.min(this._due.get(where) ?? Infinity, when));

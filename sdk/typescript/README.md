@@ -133,6 +133,7 @@ out there is laid out so, whatever the code says.
 | `link`, `copy` | a tap opens an https address, or puts text on the clipboard |
 | `onPress` | a tap runs it; it may return a word for the key, or a promise of one, shown unless the press changed the key itself (then the change is the answer) |
 | `onHold` | a one-second hold runs it: for anything that changes something. deckd refuses it on a tap, whatever your code says |
+| `onDoubleTap` | two taps in a row run it, in place of `onPress` twice; it may return a word. deckd waits a moment after a tap on a key with one, so its `onPress` runs that much later |
 | `holdFor` | how long the hold takes, in seconds: 1 when not given, 5 at most |
 | `refresh` | draw the key again every so many seconds, for a key that shows time passing |
 | `id` | what the key is about, unique on its page; made from the title when not given |

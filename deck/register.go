@@ -82,22 +82,24 @@ func ImageOf(img image.Image) string {
 // The two kinds of action every Go key's presses run through: deckd refuses a hold's kind on a tap, and writes a
 // receipt before either runs.
 const (
-	pressKind = "deck:press"
-	holdKind  = "deck:hold"
+	pressKind  = "deck:press"
+	holdKind   = "deck:hold"
+	doubleKind = "deck:doubletap"
 )
 
 func init() {
-	wire.RegisterAction(pressKind, wire.Go, pressed(false))
-	wire.RegisterAction(holdKind, wire.Do, pressed(true))
+	wire.RegisterAction(pressKind, wire.Go, pressed(pressKind))
+	wire.RegisterAction(holdKind, wire.Do, pressed(holdKind))
+	wire.RegisterAction(doubleKind, wire.Go, pressed(doubleKind)) // a tap's reach: it never changes anything outside
 }
 
-// pressed runs the handler of the key a press reached, as drawn last. In deckd preview no handler runs.
-func pressed(hold bool) func(context.Context, wire.Env, wire.Action) wire.Outcome {
+// pressed runs the handler of the key a press of kind reached, as drawn last. In deckd preview no handler runs.
+func pressed(kind string) func(context.Context, wire.Env, wire.Action) wire.Outcome {
 	return func(_ context.Context, env wire.Env, a wire.Action) wire.Outcome {
 		if env.DryRun {
 			return wire.Outcome{OK: true, Word: "DRY RUN"}
 		}
-		fn := handlerOf(a.ID, hold)
+		fn := handlerOf(a.ID, kind)
 		if fn == nil {
 			return wire.Outcome{Word: "GONE"} // the key changed under the press
 		}
@@ -105,22 +107,25 @@ func pressed(hold bool) func(context.Context, wire.Env, wire.Action) wire.Outcom
 	}
 }
 
-type pair struct{ press, hold func() string }
+type presses struct{ press, hold, double func() string }
 
 // handlers are the presses of the keys as drawn last, by action id; drawn tells which ids each tile and page made, so
 // a page drawn again lets go of its keys' old ones.
 var handlers = struct {
 	sync.Mutex
-	by    map[string]pair
+	by    map[string]presses
 	drawn map[string][]string
-}{by: map[string]pair{}, drawn: map[string][]string{}}
+}{by: map[string]presses{}, drawn: map[string][]string{}}
 
-func handlerOf(id string, hold bool) func() string {
+func handlerOf(id, kind string) func() string {
 	handlers.Lock()
 	defer handlers.Unlock()
 	p := handlers.by[id]
-	if hold {
+	switch kind {
+	case holdKind:
 		return p.hold
+	case doubleKind:
+		return p.double
 	}
 	return p.press
 }
@@ -128,11 +133,11 @@ func handlerOf(id string, hold bool) func() string {
 // own turns keys drawn for owner (a tile, or a page opened for its arguments) into the deck's, and keeps their presses.
 func own(owner string, keys []Key, ids []string) []wire.Key {
 	out := make([]wire.Key, len(keys))
-	made := make(map[string]pair, len(keys))
+	made := make(map[string]presses, len(keys))
 	for i, k := range keys {
 		action := owner + "\x00" + ids[i]
 		out[i] = toWire(k, ids[i], action)
-		made[action] = pair{press: k.OnPress, hold: k.OnHold}
+		made[action] = presses{press: k.OnPress, hold: k.OnHold, double: k.OnDoubleTap}
 	}
 	handlers.Lock()
 	defer handlers.Unlock()
@@ -176,6 +181,9 @@ func toWire(k Key, id, action string) wire.Key {
 		w.Tap = wire.Copy(k.Copy, k.Title)
 	case k.OnPress != nil:
 		w.Tap = wire.Run(pressKind, action, "", k.Title)
+	}
+	if k.OnDoubleTap != nil {
+		w.DoubleTap = wire.Run(doubleKind, action, "", k.Title)
 	}
 	if k.OnHold != nil {
 		w.Hold = wire.Run(holdKind, action, "", k.Title)

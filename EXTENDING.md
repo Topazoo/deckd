@@ -191,6 +191,7 @@ A `deck.Key`:
 | `Link`, `Copy` | a tap opens an https address (with an arrow in the corner), or puts text on the clipboard |
 | `OnPress` | a tap runs it; it returns a word the key shows for a moment, such as ADDED, or "" for none. A press that changed the key itself shows the change instead |
 | `OnHold` | a completed hold runs it: for anything that changes something. With no `Subtitle`, the key says HOLD 1 SECOND |
+| `OnDoubleTap` | two taps in a row run it, in place of `OnPress` twice; it may return a word. deckd waits a moment after a tap on a key with one, so its `OnPress` runs that much later |
 | `HoldFor` | how long the hold takes: one second when 0, five at most |
 | `ID` | what the key is about, unique on its page; deckd makes one from the title when empty |
 

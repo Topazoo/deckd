@@ -77,6 +77,9 @@ type Key struct {
 	Tap *Action `json:"tap,omitempty"`
 	// Hold is what a press held for HoldFor does: it may change something (an action of effect Do).
 	Hold *Action `json:"hold,omitempty"`
+	// DoubleTap is what two taps in a row do, in place of Tap twice: a tap, so it never changes anything outside the
+	// deck. A key with one waits DoubleWait after a tap to see whether a second comes; others fire at once.
+	DoubleTap *Action `json:"doubleTap,omitempty"`
 	// HoldFor is how long a hold takes: 0 is one second, and 5 seconds is the most. In JSON it is holdMs, in
 	// milliseconds.
 	HoldFor time.Duration `json:"-"`
