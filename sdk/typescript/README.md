@@ -117,6 +117,49 @@ keys fill in order. On home: `Chats`, `AllChats`, `NewChat`, `AWS`, `Commands`, 
 as your file loads. Underneath it is JSON, the same as the `layouts` in deckd's settings, and those win: a screen laid
 out there is laid out so, whatever the code says.
 
+## Gauges
+
+A key can be a gauge drawn from any number your code keeps: a meter, a dial, a ring round a button, or vertical bars.
+Give it `progress` from 0 to 1, or `LOADING` while it cannot tell how far along it is, and deckd draws the rest.
+
+```js
+import { Back, LOADING, page, run, SPECTRUM, tile, Title } from "./deckd.mjs";
+
+const build = { done: 42, total: 100 };
+
+const meter = { id: "build", style: "meter", title: "BUILD" }; // the title, the percent set large, a bar, the bottom line
+const disk = { style: "dial", title: "DISK", progress: 0.86, warnAt: 0.8, alertAt: 0.95 }; // amber from 80%, red from 95%
+const upload = { title: "UPLOAD", icon: "cloud", progress: LOADING }; // on a button, a ring round its edge
+const equalizer = { id: "equalizer", style: "levels", segments: true, colors: SPECTRUM, // blocks, green to red
+  levels: [0.35, 0.6, 0.8, 0.55, 0.9, 0.7, 0.45, 0.3, 0.5, 0.65, 0.4, 0.25] };
+
+const gauges = page("gauges", () => ({
+  title: "GAUGES",
+  keys: [{ ...meter, progress: build.done / build.total, subtitle: `${build.done} OF ${build.total}` }, disk, upload,
+    equalizer],
+}), {
+  layout: [                                  // named over nine keys, the equalizer stands across them
+    [Back,   Title, equalizer, equalizer, equalizer],
+    [meter,  disk,  equalizer, equalizer, equalizer],
+    [upload, null,  equalizer, equalizer, equalizer],
+  ],
+});
+
+tile("open", () => ({ title: "GAUGES", icon: "list-checks", opens: gauges }));
+
+run();
+```
+
+![The example's GAUGES page: BUILD at 42%, DISK amber past its warning level, UPLOAD loading, and an equalizer across nine keys](../../docs/media/sdk-gauges.png)
+
+deckd eases a gauge from one value to the next, so one that changes in steps still moves smoothly: call `refresh()`
+when the numbers change, or give the key `refresh: 1`. A meter's `reading` takes the percent's place ("1.2 GB"), and
+`bars: [{ label: "TESTS", progress: 0.7 }, { label: "LINT", progress: 1, status: "done" }]` gives it two rows instead.
+A `levels` key's `levels` are its bars from left to right; with `peaks: true` deckd keeps a cap at each bar's recent
+highest and lets it fall. Name a `levels` key over a rectangle of a layout, on a page or on home, and its bars stand
+across those keys. `colors` gives a gauge colours of its own, from empty to full, which deckd blends; `warnAt` and
+`alertAt` win over them.
+
 ## What a key has
 
 | | |
@@ -126,9 +169,14 @@ out there is laid out so, whatever the code says.
 | `image` | a picture where the icon would go: a path, an https address, or PNG, JPEG or GIF bytes. An animated GIF plays at its own speed |
 | `animation` | `{ frames: [...], fps: 12 }`: pictures shown in turn, which deckd plays, so they are smooth however busy Node is |
 | `answer` | what a press that worked shows where the icon was, in place of deckd's check, with `onPress`'s word under it: a picture, or `{ frames: [...], fps }` deckd plays from its first frame |
-| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box) or `"picture"` (an image or animation across the whole key) |
+| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)) |
 | `status` | the key's colour, which means a state: `"idle"` (the default), `"your-turn"`, `"decide"`, `"busy"`, `"stuck"`, `"done"`, `"alert"`, `"warning"` |
 | `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
+| `progress` | a gauge, from 0 to 1, or `LOADING`: a `"meter"` or `"dial"` fills to it, a `"button"` draws it round its edge |
+| `reading`, `bars` | a meter's words in place of the percent (`"1.2 GB"`); its rows in place of its reading and bar, two at most: `[{ label: "TESTS", progress: 0.7 }]` |
+| `warnAt`, `alertAt` | the gauge turns amber, then red, at or above these (0 to 1) |
+| `colors` | the gauge's own colours, `"#rrggbb"`, empty to full (bottom to top on levels), blended; `SPECTRUM` runs green to red |
+| `levels`, `segments`, `peaks` | a `"levels"` key's bars from 0 to 1, left to right; drawn as blocks, as an LED meter's; with a cap at each bar's recent highest |
 | `opens` | a tap opens one of your pages: what `page(...)` returns |
 | `link`, `copy` | a tap opens an https address, or puts text on the clipboard |
 | `onPress` | a tap runs it; it may return a word for the key, or a promise of one, shown unless the press changed the key itself (then the change is the answer) |

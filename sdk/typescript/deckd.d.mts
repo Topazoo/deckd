@@ -1,7 +1,23 @@
 // Types for deckd.mjs: keys for deckd, the Stream Deck program, declared the way the deck shows them.
 
 /** A key's layout. */
-export type Style = "button" | "number" | "note" | "picture";
+export type Style = "button" | "number" | "note" | "picture" | "meter" | "dial" | "levels";
+
+/** A gauge's progress while it cannot tell how far along it is: a stretch slides along the bar or arc, or travels
+ * round a button's edge. */
+export declare const LOADING: "loading";
+
+/** An equalizer's colours from the bottom up, green to red, for a gauge's colors. */
+export declare const SPECTRUM: string[];
+
+/** One row of a meter: what it measures, how full it is from 0 to 1, the words in place of its percent, and its own
+ * status, which colours it ("done" green, "warning" amber, "alert" red; else the key's colour). */
+export interface Bar {
+  label: string;
+  progress: number;
+  reading?: string;
+  status?: Status;
+}
 
 /** A key's colour, which always means a state. */
 export type Status = "idle" | "your-turn" | "decide" | "busy" | "stuck" | "done" | "alert" | "warning";
@@ -27,8 +43,30 @@ export interface Key {
   /** What a press that worked shows where the icon was, in place of deckd's check, with onPress's word under it:
    * a picture, or an animation deckd plays from its first frame. */
   answer?: Picture | { frames: Picture[]; fps?: number };
-  /** "button" (the default), "number" (the title set large), "note" (no box) or "picture" (across the whole key). */
+  /** "button" (the default), "number" (the title set large), "note" (no box), "picture" (across the whole key),
+   * "meter" (a gauge: the title, the reading set large, a bar), "dial" (a gauge on an arc) or "levels" (vertical bars). */
   style?: Style;
+  /** A gauge, from 0 to 1, or LOADING: a meter or dial fills to it, a button draws it round its edge. deckd eases it
+   * from one value to the next. */
+  progress?: number | typeof LOADING;
+  /** A meter's or dial's words set large in place of the percent, such as "1.2 GB". */
+  reading?: string;
+  /** A meter's rows, in place of its reading and bar: two at most. */
+  bars?: Bar[];
+  /** The gauge turns amber at or above this, from 0 to 1. */
+  warnAt?: number;
+  /** The gauge turns red at or above this, from 0 to 1. */
+  alertAt?: number;
+  /** The gauge's own colours, "#rrggbb", empty to full (bottom to top on levels), blended: one is its colour; SPECTRUM
+   * runs green to red, as an equalizer's. warnAt and alertAt win over them. Eight at most. */
+  colors?: string | string[];
+  /** A levels key's bars, each from 0 to 1, left to right; put the key over a rectangle of a layout to stretch them
+   * across those keys. 64 at most. */
+  levels?: number[];
+  /** Levels: each bar stacked of blocks, lit to its height, as an LED meter's. */
+  segments?: boolean;
+  /** Levels: a cap at each bar's recent highest, which deckd holds and lets fall. */
+  peaks?: boolean;
   /** The key's colour: "idle" (the default), "your-turn", "decide", "busy", "stuck", "done", "alert" or "warning". */
   status?: Status;
   /** Drawn at about half brightness: seen, or not for now. */

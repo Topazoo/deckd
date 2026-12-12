@@ -393,6 +393,64 @@ class ExtensionTest(unittest.TestCase):
         deck.stop()
 
 
+    def test_gauges(self) -> None:
+        ext, box = deckd.Extension(), {"done": 0}
+
+        @ext.tile
+        class Build(deckd.Key):
+            style = "meter"
+            title = "BUILD"
+            warn_at = 0.8
+
+            def progress(self):
+                return box["done"] / 10
+
+        @ext.tile
+        class Index(deckd.Key):
+            style = "dial"
+            title = "INDEX"
+            progress = deckd.LOADING
+
+        @ext.tile
+        class Checks(deckd.Key):
+            style = "meter"
+            title = "CHECKS"
+            bars = [deckd.Bar("TESTS", 0.7, reading="35/50"), deckd.Bar("LINT", 1, status="done")]
+
+        @ext.tile
+        class Eq(deckd.Key):
+            style = "levels"
+            segments, peaks, colors = True, True, deckd.SPECTRUM
+            levels = [0.2, 1.4, float("nan")]
+
+        @ext.tile
+        class Bad(deckd.Key):
+            style = "meter"
+            colors = ["teal"]
+
+        deck = Deck(ext)
+        deck.start()
+        faces = {}
+        for _ in range(5):
+            p = deck.expect("tiles/set")["params"]
+            faces[p["tile"]] = p["keys"][0]["face"]
+        self.assertEqual(faces["build"], {"kind": "meter", "words": "BUILD", "progress": 0.0, "warnAt": 0.8})
+        self.assertEqual(faces["index"], {"kind": "dial", "words": "INDEX", "progress": "loading"})
+        self.assertEqual(faces["checks"]["bars"], [{"label": "TESTS", "progress": 0.7, "reading": "35/50"},
+                                                   {"label": "LINT", "progress": 1.0, "lane": "ok"}])
+        self.assertEqual(faces["eq"], {"kind": "levels", "colors": deckd.SPECTRUM, "levels": [0.2, 1.0, 0.0],
+                                       "segments": True, "peaks": True})
+        self.assertEqual((faces["bad"]["words"], faces["bad"]["lane"]), ("TILE FAILED", "notice"))
+        box["done"] = 4
+        ext.refresh()
+        self.assertEqual(deck.expect("tiles/set")["params"]["keys"][0]["face"]["progress"], 0.4)
+        deck.stop()
+        with self.assertRaises(ValueError):
+            deckd.Bar("ROW", 0.5, status="purple")
+        with self.assertRaises(TypeError):
+            deckd.Bar("ROW", "half")
+
+
 class DeclaringTest(unittest.TestCase):
     def test_a_misspelt_attribute_says_what_a_key_has(self) -> None:
         with self.assertRaises(AttributeError) as e:

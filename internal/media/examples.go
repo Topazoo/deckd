@@ -54,6 +54,8 @@ func Examples() []Example {
 			Heading: "## What a key reads", Ext: "meeting", Place: "meeting:meeting", View: layout.View{Name: "home"}, Apps: call},
 		{Name: "sdk-layout", Alt: "The COUNTER page laid out: BACK, the title and ADD ONE across the top, RESET on a hold in the bottom right",
 			Heading: "## A layout", Ext: "counter", View: layout.View{Name: "counter:counter"}, Apps: st},
+		{Name: "sdk-gauges", Alt: "The example's GAUGES page: BUILD at 42%, DISK amber past its warning level, UPLOAD loading, and an equalizer across nine keys",
+			Heading: "## Gauges", Ext: "gauges", View: layout.View{Name: "gauges:gauges"}, Apps: st},
 	}
 }
 
@@ -183,13 +185,13 @@ func DrawExample(root string, e Example, l Language) (*image.RGBA, error) {
 }
 
 // exampleShown is whether the deck shows the example's own keys, not deckd's word that it is starting, and stopped
-// whether it says the example stopped. A page counts only once the deck shows it: BACK, then its title, then its keys
-// (a page deckd does not know yet shows home).
+// whether it says the example stopped. A page counts only once the deck shows it: BACK, then its title, then any of its
+// keys, which may have no words (an equalizer's bars); a page deckd does not know yet shows home.
 func exampleShown(e Example, faces []face.Key) (shown, stopped bool) {
 	k := faces[layout.Cols+2] // the middle of home, where exampleSettings puts the tile
 	if e.Place == "" {
 		k = faces[1] // the page's title
-		if faces[0].Name != "BACK" || faces[2].Name == "" {
+		if faces[0].Name != "BACK" || !slices.ContainsFunc(faces[2:], func(f face.Key) bool { return f.Kind != face.Blank }) {
 			return false, false
 		}
 	}

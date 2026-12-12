@@ -154,6 +154,72 @@ classes, `deckd.Named("focus:timer")` for any other key in the grid, and `None` 
 cannot be fails as your file loads. Underneath it is JSON, the same as the `layouts` in deckd's settings, and those
 win: a screen laid out there is laid out so, whatever the code says.
 
+## Gauges
+
+A key can be a gauge drawn from any number your code keeps: a meter, a dial, a ring round a button, or vertical bars.
+Give it `progress` from 0 to 1, or `deckd.LOADING` while it cannot tell how far along it is, and deckd draws the rest.
+
+```python
+import deckd
+
+build = {"done": 42, "total": 100}
+
+@deckd.page
+class Gauges(deckd.Page):
+    title = "GAUGES"
+
+    class Build(deckd.Key):
+        style = "meter"                  # the title, the percent set large, a bar and the bottom line
+        title = "BUILD"
+
+        def progress(self):              # worked out each time the deck draws the key: 0 to 1
+            return build["done"] / build["total"]
+
+        def subtitle(self):
+            return f"{build['done']} OF {build['total']}"
+
+    class Disk(deckd.Key):
+        style = "dial"
+        title = "DISK"
+        progress = 0.86
+        warn_at, alert_at = 0.8, 0.95    # amber from 80%, red from 95%
+
+    class Upload(deckd.Key):
+        title = "UPLOAD"
+        icon = "cloud"
+        progress = deckd.LOADING         # on a button, a ring round its edge: how far is not known yet
+
+    class Equalizer(deckd.Key):
+        style = "levels"
+        segments = True                  # each bar stacked of blocks, as an LED meter's
+        colors = deckd.SPECTRUM          # green at the bottom to red at the top
+        levels = [0.35, 0.6, 0.8, 0.55, 0.9, 0.7, 0.45, 0.3, 0.5, 0.65, 0.4, 0.25]
+
+    layout = [                           # named over nine keys, the equalizer stands across them
+        [deckd.Back, deckd.Title, Equalizer, Equalizer, Equalizer],
+        [Build,      Disk,        Equalizer, Equalizer, Equalizer],
+        [Upload,     None,        Equalizer, Equalizer, Equalizer],
+    ]
+
+@deckd.tile
+class Open(deckd.Key):
+    title = "GAUGES"
+    icon = "list-checks"
+    opens = Gauges
+
+deckd.run()
+```
+
+![The example's GAUGES page: BUILD at 42%, DISK amber past its warning level, UPLOAD loading, and an equalizer across nine keys](../../docs/media/sdk-gauges.png)
+
+deckd eases a gauge from one value to the next, so one that changes in steps still moves smoothly: call
+`deckd.refresh()` from your own thread when the numbers change, or give the key `refresh = 1`. A meter's `reading`
+takes the percent's place ("1.2 GB"), and `bars = [deckd.Bar("TESTS", 0.7), deckd.Bar("LINT", 1.0, status="done")]`
+gives it two rows instead. A `levels` key's `levels` are its bars from left to right; with `peaks = True` deckd keeps
+a cap at each bar's recent highest and lets it fall. Name a `levels` key over a rectangle of a layout, on a page or on
+home, and its bars stand across those keys. `colors` gives a gauge colours of its own, from empty to full, which deckd
+blends; `warn_at` and `alert_at` win over them.
+
 ## What a key has
 
 Each is a value, or a method (taking `self`, and `deck` when it reads what deckd sees) that works the value out.
@@ -165,9 +231,14 @@ Each is a value, or a method (taking `self`, and `deck` when it reads what deckd
 | `image` | a picture where the icon would go: a path, an https address, PNG bytes or a Pillow image. An animated GIF plays at its own speed |
 | `animation` | `deckd.Animation(frames, fps=12)`: pictures shown in turn, which deckd plays, so they are smooth however slow Python is |
 | `answer` | what a press that worked shows where the icon was, in place of deckd's check, with `on_press`'s word under it: a picture, or a `deckd.Animation` deckd plays from its first frame |
-| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box) or `"picture"` (an image or animation across the whole key) |
+| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)) |
 | `status` | the key's colour, which means a state: `"idle"` (the default), `"your-turn"`, `"decide"`, `"busy"`, `"stuck"`, `"done"`, `"alert"`, `"warning"` |
 | `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
+| `progress` | a gauge, from 0 to 1, or `deckd.LOADING`: a `"meter"` or `"dial"` fills to it, a `"button"` draws it round its edge |
+| `reading`, `bars` | a meter's words in place of the percent (`"1.2 GB"`); its rows in place of its reading and bar, two at most: `[deckd.Bar("TESTS", 0.7)]` |
+| `warn_at`, `alert_at` | the gauge turns amber, then red, at or above these (0 to 1) |
+| `colors` | the gauge's own colours, `"#rrggbb"`, empty to full (bottom to top on levels), blended; `deckd.SPECTRUM` runs green to red |
+| `levels`, `segments`, `peaks` | a `"levels"` key's bars from 0 to 1, left to right; drawn as blocks, as an LED meter's; with a cap at each bar's recent highest |
 | `opens` | a tap opens one of your pages |
 | `link`, `copy` | a tap opens an https address, or puts text on the clipboard |
 | `on_press` | a tap runs it; it may return a word for the key, shown unless the press changed the key itself (then the change is the answer). It may be `async def`: deckd waits for it |
@@ -238,5 +309,7 @@ PAGE FAILED), and the traceback goes to deckd's log.
 
 - [`examples/counter.py`](examples/counter.py): a count, a page, a tap and a hold.
 - [`examples/focus.py`](examples/focus.py): a focus timer drawn in plain Python, with an animation when the time is up.
+- [`examples/equalizer.py`](examples/equalizer.py): an equalizer across ten keys from a made-up signal, its numbers
+  sent twenty times a second, with a meter of how loud it is and peaks that deckd holds and lets fall.
 
-deckd's tests run both, as deckd runs them. `python3 -m unittest test_deckd` runs this library's own tests.
+deckd's tests run each, as deckd runs them. `python3 -m unittest test_deckd` runs this library's own tests.

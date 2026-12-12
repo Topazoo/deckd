@@ -32,10 +32,25 @@ type Key struct {
 	Icon      string     // one of deckd's icons by name (Icons lists them)
 	Image     string     // a picture where the icon goes: a file (~/ is your home), an https address or ImageOf's address
 	Animation *Animation // pictures shown in turn where the icon goes, played by deckd; it takes Image's place
-	Style     Style      // Button (the default), Number, Note or Picture
+	Style     Style      // Button (the default), Number, Note, Picture, Meter, Dial or Levels
 	Status    Status     // the key's colour, which always means a state: Idle (the default), YourTurn, Busy...
 	Dim       bool       // drawn at about half brightness: seen, or not for now
 	Spin      bool       // its icon turns: something is running
+
+	// A gauge: a Meter's or a Dial's, or a Button's ring round its edge. deckd eases it from one value to the next,
+	// so one that changes in steps still moves smoothly.
+	Progress *float64 // how far along, from 0 to 1 (Share makes one); nil for none
+	Loading  bool     // how far is not known: a stretch slides along the bar or arc, or travels round a button's edge
+	Reading  string   // a Meter's or a Dial's words set large in place of the percent ("1.2 GB")
+	Bars     []Bar    // a Meter's rows, in place of its reading and bar: two at most
+	WarnAt   float64  // the gauge turns amber at or above this, from 0 to 1; 0 for never
+	AlertAt  float64  // and red at or above this
+	// Colors are the gauge's own colours, "#rrggbb", from empty to full (bottom to top on Levels), blended, in place of
+	// its Status's colour: one is its colour; Spectrum runs green to red, as an equalizer's. WarnAt and AlertAt win.
+	Colors   []string
+	Levels   []float64 // a Levels key's bars, each from 0 to 1, left to right across the key or the block it fills
+	Segments bool      // Levels: each bar stacked of blocks, lit to its height, as an LED meter's
+	Peaks    bool      // Levels: a cap at each bar's recent highest, which deckd holds and lets fall
 
 	Opens   Opening       // a tap opens this page (with its chevron in the corner)
 	Link    string        // a tap opens this https address (with an arrow in the corner)
@@ -70,7 +85,27 @@ const (
 	Number  Style = "number"  // the title set large, with what it counts as the bottom line
 	Note    Style = "note"    // words on black with no box: information, not a button
 	Picture Style = "picture" // a picture or an animation across the whole key, and nothing else
+	Meter   Style = "meter"   // a gauge: the title, the reading set large, a bar and the bottom line; or Bars in rows
+	Dial    Style = "dial"    // a gauge on an arc: the reading in its middle, the title under it
+	// Levels is vertical bars on black (Levels): in one key, or across a block of keys when a layout names the key
+	// over a rectangle of places (an equalizer, a tall volume bar).
+	Levels Style = "levels"
 )
+
+// Bar is one row of a Meter: what it measures, how full it is from 0 to 1, the words in place of its percent, and its
+// own colour, which a Status names (Done green, Warning amber, Alert red; Idle the key's).
+type Bar struct {
+	Label    string
+	Progress float64
+	Reading  string
+	Status   Status
+}
+
+// Share is a Key's Progress: how far along, from 0 to 1.
+func Share(v float64) *float64 { return &v }
+
+// Spectrum is an equalizer's colours from the bottom up, green to red, for a gauge's Colors.
+var Spectrum = []string{"#22b83a", "#9ccc1e", "#f2c21c", "#f07a1a", "#e8321e"}
 
 // Status is a key's colour, which always means a state.
 type Status string

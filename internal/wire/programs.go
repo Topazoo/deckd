@@ -65,6 +65,7 @@ func Problems(k Key) []string {
 		out = append(out, "mark: "+strconv.Quote(string(k.Face.Mark))+" is not a mark, and draws as none")
 	}
 	out = append(out, pictureProblems(k.Face)...)
+	out = append(out, gaugeProblems(k.Face)...)
 	if a := k.Answer; a != nil { // checked as a tile's picture is
 		if a.Image == "" && len(a.Frames) == 0 {
 			out = append(out, "answer: no image or frames")
@@ -115,6 +116,60 @@ func pictureProblems(f Face) []string {
 
 // maxFrames is the most frames a face may have.
 const maxFrames = 240
+
+// gaugeProblems says what in a face's gauge deckd leaves out or cannot use: a part its kind does not draw, more rows,
+// bars or colours than it takes, a colour that is not "#rrggbb", a level outside 0 to 1, a lane that is not one.
+func gaugeProblems(f Face) []string {
+	var out []string
+	name := kindNames[f.Kind]
+	gauge := f.Kind == Meter || f.Kind == Dial
+	if f.Progress != nil && !gauge && f.Kind != Tile {
+		out = append(out, fmt.Sprintf("progress: a %s key shows none (a meter, a dial or a tile does)", name))
+	}
+	if f.Reading != "" && !gauge {
+		out = append(out, fmt.Sprintf("reading: a %s key shows none (a meter or a dial does)", name))
+	}
+	switch {
+	case len(f.Bars) > 0 && f.Kind != Meter:
+		out = append(out, fmt.Sprintf("bars: a %s key has no rows (a meter does)", name))
+	case len(f.Bars) > maxBars:
+		out = append(out, fmt.Sprintf("bars: %d, the most is %d", len(f.Bars), maxBars))
+	}
+	for i, b := range f.Bars {
+		if b.Lane != "" && !lanes[b.Lane] {
+			out = append(out, fmt.Sprintf("bars: row %d's lane %s is not a lane, and draws in the key's colour", i+1, strconv.Quote(string(b.Lane))))
+		}
+	}
+	switch {
+	case f.Kind != Levels && (len(f.Levels) > 0 || f.Segments || f.Peaks):
+		out = append(out, fmt.Sprintf("levels: a %s key has no bars (a levels key does)", name))
+	case len(f.Levels) > maxLevels:
+		out = append(out, fmt.Sprintf("levels: %d, the most is %d", len(f.Levels), maxLevels))
+	}
+	for i, v := range f.Levels {
+		if v < 0 || v > 1 {
+			out = append(out, fmt.Sprintf("levels: bar %d is %g, not 0 to 1, and draws as %g", i+1, v, min(max(v, 0), 1)))
+			break
+		}
+	}
+	for _, t := range []struct {
+		what string
+		v    float64
+	}{{"warnAt", f.WarnAt}, {"alertAt", f.AlertAt}} {
+		if t.v < 0 || t.v > 1 {
+			out = append(out, fmt.Sprintf("%s: %g is not 0 to 1", t.what, t.v))
+		}
+	}
+	if len(f.Colors) > maxColors {
+		out = append(out, fmt.Sprintf("colors: %d, the most is %d", len(f.Colors), maxColors))
+	}
+	for _, c := range f.Colors {
+		if !hexColor(c) {
+			out = append(out, "colors: "+strconv.Quote(clip(c))+" is not a colour as #rrggbb, and is left out")
+		}
+	}
+	return out
+}
 
 // pictureAddress reports whether a is an address deckd reads a picture from.
 func pictureAddress(a string) bool {

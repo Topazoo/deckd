@@ -9,7 +9,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as zlib from "node:zlib";
 import { inflateSync } from "node:zlib";
-import { AllChats, AWS, Back, Blank, Browsers, Chats, Commands, Extension, Mic, named, NewChat, png, PRs, Slack, Title, Usage } from "./deckd.mjs";
+import { AllChats, AWS, Back, Blank, Browsers, Chats, Commands, Extension, LOADING, Mic, named, NewChat, png, PRs, Slack, SPECTRUM, Title,
+  Usage } from "./deckd.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -295,6 +296,33 @@ test("a key's own answer: a picture or an animation in place of deckd's check", 
     process.env.HOME = old;
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("gauges: a meter, a dial, rows and an equalizer's bars", async (t) => {
+  const ext = new Extension();
+  const box = { done: 0 };
+  ext.tile("build", () => ({ style: "meter", title: "BUILD", warnAt: 0.8, progress: box.done / 10 }));
+  ext.tile("index", () => ({ style: "dial", title: "INDEX", progress: LOADING }));
+  ext.tile("checks", () => ({ style: "meter", title: "CHECKS",
+    bars: [{ label: "TESTS", progress: 0.7, reading: "35/50" }, { label: "LINT", progress: 1, status: "done" }] }));
+  ext.tile("eq", () => ({ style: "levels", segments: true, peaks: true, colors: SPECTRUM, levels: [0.2, 1.4, NaN] }));
+  ext.tile("bad", () => ({ style: "meter", colors: ["teal"] }));
+  const r = rig(ext, t);
+  await r.start();
+  const faces = {};
+  for (let i = 0; i < 5; i++) {
+    const p = (await r.expect("tiles/set")).params;
+    faces[p.tile] = p.keys[0].face;
+  }
+  assert.deepEqual(faces.build, { kind: "meter", words: "BUILD", progress: 0, warnAt: 0.8 });
+  assert.deepEqual(faces.index, { kind: "dial", words: "INDEX", progress: "loading" });
+  assert.deepEqual(faces.checks.bars, [{ label: "TESTS", progress: 0.7, reading: "35/50" }, { label: "LINT", progress: 1, lane: "ok" }]);
+  assert.deepEqual(faces.eq, { kind: "levels", colors: SPECTRUM, levels: [0.2, 1, 0], segments: true, peaks: true });
+  assert.deepEqual([faces.bad.words, faces.bad.lane], ["TILE FAILED", "notice"]);
+  box.done = 4;
+  ext.refresh();
+  assert.equal((await r.expect("tiles/set")).params.keys[0].face.progress, 0.4);
+  await r.stop();
 });
 
 test("a double tap: onDoubleTap runs on two taps, onPress on one", async (t) => {

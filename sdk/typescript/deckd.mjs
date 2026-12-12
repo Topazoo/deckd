@@ -31,10 +31,58 @@ import { createInterface } from "node:readline";
 import { deflateSync } from "node:zlib";
 
 const PROTOCOL = 1;
-const STYLES = { button: "", number: "count", note: "label", picture: "picture" };
+const STYLES = { button: "", number: "count", note: "label", picture: "picture", meter: "meter", dial: "dial", levels: "levels" };
 const STATUSES = { idle: "", "your-turn": "turn", decide: "decide", busy: "work", stuck: "stall", done: "ok", alert: "notice", warning: "warn" };
 const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "opens", "link",
-  "copy", "onPress", "onHold", "onDoubleTap", "holdFor", "refresh", "id"];
+  "copy", "onPress", "onHold", "onDoubleTap", "holdFor", "refresh", "id", "progress", "reading", "bars", "warnAt", "alertAt",
+  "colors", "levels", "segments", "peaks"];
+const BAR_FIELDS = ["label", "progress", "reading", "status"];
+const COLOR = /^#[0-9a-fA-F]{6}$/;
+
+/** A gauge's progress while it cannot tell how far along it is: a stretch slides along the bar or arc, or travels
+ * round a button's edge. */
+export const LOADING = "loading";
+/** An equalizer's colours from the bottom up, green to red, for a gauge's colors. */
+export const SPECTRUM = ["#22b83a", "#9ccc1e", "#f2c21c", "#f07a1a", "#e8321e"];
+
+/** v as a share from 0 to 1, taking one outside as the nearer end and one that is not a number (NaN) as 0. */
+function share(v, what) {
+  if (typeof v !== "number") throw new Error(`${what} ${JSON.stringify(v)}: a number from 0 to 1`);
+  return Number.isNaN(v) ? 0 : Math.min(Math.max(v, 0), 1);
+}
+
+/** A key's gauge as its face carries it: progress (a 0 that is a gauge's value is kept), reading, bars, the levels it
+ * turns at, its colours and a levels key's bars. */
+function gauge(k, keyId) {
+  const out = {};
+  if (k.progress === LOADING) out.progress = LOADING;
+  else if (k.progress !== undefined && k.progress !== null) out.progress = share(k.progress, `${keyId}: progress`);
+  if (k.reading !== undefined && k.reading !== null) out.reading = str(k.reading);
+  if (k.bars) {
+    if (k.bars.length > 2) throw new Error(`${keyId}: bars: ${k.bars.length}, a meter has two at most`);
+    out.bars = k.bars.map((b, i) => {
+      check(b || {}, BAR_FIELDS, `${keyId}: bar ${i + 1}`);
+      if (b.status !== undefined && !(b.status in STATUSES)) throw new Error(`${keyId}: bar ${i + 1}: status ${JSON.stringify(b.status)} is one of ${Object.keys(STATUSES).join(", ")}`);
+      return { label: str(b.label), progress: share(b.progress, `${keyId}: bar ${i + 1}: progress`),
+        ...drop({ reading: str(b.reading), lane: b.status ? STATUSES[b.status] : "" }) };
+    });
+  }
+  for (const [name, field] of [["warnAt", "warnAt"], ["alertAt", "alertAt"]]) {
+    if (k[name] !== undefined && k[name] !== null) out[field] = share(k[name], `${keyId}: ${name}`);
+  }
+  if (k.colors !== undefined && k.colors !== null) {
+    const colors = typeof k.colors === "string" ? [k.colors] : [...k.colors];
+    const bad = colors.find((c) => typeof c !== "string" || !COLOR.test(c));
+    if (bad !== undefined) throw new Error(`${keyId}: colors: ${JSON.stringify(bad)} is not a colour as #rrggbb`);
+    if (colors.length > 8) throw new Error(`${keyId}: colors: ${colors.length}, eight at most`);
+    out.colors = colors;
+  }
+  if (k.levels) {
+    if (k.levels.length > 64) throw new Error(`${keyId}: levels: ${k.levels.length} bars, 64 at most`);
+    out.levels = [...k.levels].map((v) => share(v, `${keyId}: levels`));
+  }
+  return { ...out, ...drop({ segments: !!k.segments, peaks: !!k.peaks }) };
+}
 const PAGE_FIELDS = ["title", "subtitle", "keys"];
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const INLINE = 48 << 10; // a picture this small goes in the message; a bigger one goes in a file
@@ -322,8 +370,8 @@ export class Extension {
     if (holdFor < 0 || holdFor > 5) throw new Error(`${keyId}: holdFor ${holdFor}: 0 to 5 seconds`);
     const taps = ["opens", "link", "copy", "onPress"].filter((n) => k[n]);
     if (taps.length > 1) throw new Error(`${keyId}: a tap does one thing, but it has ${taps.join(" and ")}`);
-    const face = drop({ kind: STYLES[style], icon: k.icon, words: str(k.title), state: str(k.subtitle), lane: STATUSES[status],
-      dim: !!k.dim, spin: !!k.spin });
+    const face = { ...drop({ kind: STYLES[style], icon: k.icon, words: str(k.title), state: str(k.subtitle), lane: STATUSES[status],
+      dim: !!k.dim, spin: !!k.spin }), ...gauge(k, keyId) };
     if (k.animation) {
       const frames = k.animation.frames || [];
       if (!frames.length) throw new Error(`${keyId}: an animation needs frames`);

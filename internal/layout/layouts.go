@@ -132,6 +132,12 @@ func laidOutPage(in Input, title, state string, items []Key, rows [][]string) [N
 	used := make([]bool, len(items))
 	var free []int
 	back := false
+	cellsOf := map[string][]int{} // each key's name and the places it is named in, for a Levels key across them
+	for r := 0; r < Rows; r++ {
+		for c := 0; c < Cols; c++ {
+			cellsOf[rows[r][c]] = append(cellsOf[rows[r][c]], r*Cols+c)
+		}
+	}
 	for r := 0; r < Rows; r++ {
 		for c := 0; c < Cols; c++ {
 			i := r*Cols + c
@@ -146,6 +152,11 @@ func laidOutPage(in Input, title, state string, items []Key, rows [][]string) [N
 			default:
 				if j := keyNamed(items, used, name); j >= 0 {
 					k[i], used[j] = items[j], true
+					if parts, ok := spread(items[j], cellsOf[name]); ok { // its later places find it used
+						for at, part := range parts {
+							k[at] = part
+						}
+					}
 				}
 			}
 		}

@@ -44,7 +44,7 @@ func TestAKeyAsJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"face":{"words":"SKY"}}`), &tile); err != nil || tile.Face.Kind != Tile || tile.HoldFor != 0 {
 		t.Fatalf("a key with no kind is a tile: %+v %v", tile, err)
 	}
-	for _, bad := range []string{`{"face":{"kind":"meter"}}`, `{"holdMs":-1}`, `{"holdMs":5001}`} {
+	for _, bad := range []string{`{"face":{"kind":"gauge"}}`, `{"holdMs":-1}`, `{"holdMs":5001}`} {
 		if err := json.Unmarshal([]byte(bad), &tile); err == nil {
 			t.Errorf("took %s", bad)
 		}
