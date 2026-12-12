@@ -168,12 +168,18 @@ func toFace(f Face) face.Key {
 // or Loading; the Meter's rows (two at most), and a Levels key's bars (maxLevels at most). Colours that are not
 // "#rrggbb", and lanes that are not lanes, are left out; numbers outside 0 to 1 are taken as the nearer end.
 func gaugeOf(f Face, k *face.Key) {
-	share := func(v float64) float64 { return min(max(v, 0), 1) }
+	share := func(v float64) float64 { // not a number (0/0 from a total of 0) is 0: a NaN eased stays NaN for good
+		if math.IsNaN(v) {
+			return 0
+		}
+		return min(max(v, 0), 1)
+	}
 	pct := func(v float64) int { return int(math.Round(share(v) * 100)) }
 	if p := f.Progress; p != nil {
 		switch {
-		case p.Loading && k.Kind != face.Levels:
+		case p.Loading && (k.Kind == face.Meter || k.Kind == face.Dial || k.Kind == face.Tile):
 			k.Loading = true
+		case p.Loading: // a key with no gauge shows nothing loading, and would be drawn each frame for nothing
 		case k.Kind == face.Meter || k.Kind == face.Dial:
 			v := pct(p.Share)
 			k.Pct = &v

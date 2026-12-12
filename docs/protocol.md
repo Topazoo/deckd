@@ -175,8 +175,9 @@ action, and the log says so: an extension cannot run deckd's own actions, such a
 ### Gauges
 
 A gauge is drawn from numbers alone: send `progress` again when it changes, and deckd eases the gauge from one value
-to the next at the settings' frame rate, so one that changes ten times a second still moves smoothly. A `levels` key's
-bars ease the same way, and with `peaks` deckd keeps each bar's recent highest itself.
+to the next at the settings' frame rate, so one that changes ten times a second still moves smoothly. A meter's rows
+and a `levels` key's bars ease the same way, and with `peaks` deckd keeps each bar's recent highest itself. Easing and
+peaks are kept by the key's `id`: a key with none shows each value as it comes.
 
 A `levels` key can stand across a block of keys: name it over a rectangle of a page's layout, or give the tile it is
 the only key of a rectangle of places in the grid, and its bars are laid out across the block, each key holding its

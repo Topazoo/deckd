@@ -78,3 +78,19 @@ func TestALevelsTileStandsAcrossItsPlacesOnHome(t *testing.T) {
 		}
 	}
 }
+
+// A Levels key with no id still gets an ident of its own on every part of its block, so each part keeps its easing and
+// its peaks (review of PR 62: the top left part kept "", and showed none).
+func TestEveryPartOfABlockHasItsOwnIdent(t *testing.T) {
+	parts, ok := spread(Key{Face: face.Key{Kind: face.Levels, Levels: []float64{1}}}, []int{3, 4, 8, 9})
+	if !ok {
+		t.Fatal("no block")
+	}
+	seen := map[string]bool{}
+	for _, p := range parts {
+		if p.Ident == "" || seen[p.Ident] {
+			t.Fatalf("idents: %+v", parts)
+		}
+		seen[p.Ident] = true
+	}
+}

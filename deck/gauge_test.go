@@ -1,6 +1,7 @@
 package deck
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/topazoo/deckd/internal/wire"
@@ -24,5 +25,17 @@ func TestAGaugeKeyGoesOnTheWire(t *testing.T) {
 	}
 	if b := toWire(Key{Title: "PLAIN"}, "id", "a").Face; b.Progress != nil || b.Reading != "" || len(b.Bars) > 0 {
 		t.Errorf("a key with no gauge: %+v", b)
+	}
+}
+
+// Problems names a row whose status deckd does not have, as the Python and TypeScript libraries refuse it.
+func TestARowsStatusIsChecked(t *testing.T) {
+	ps := Problems(Key{Style: Meter, Title: "CHECKS", Bars: []Bar{{Label: "TESTS", Progress: 0.5, Status: "purple"}}})
+	found := false
+	for _, p := range ps {
+		found = found || strings.Contains(p, `row 1's status "purple"`)
+	}
+	if !found {
+		t.Fatalf("problems: %q", ps)
 	}
 }

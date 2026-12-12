@@ -2,6 +2,7 @@ package wire
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -106,5 +107,34 @@ func TestGaugeProblemsAreNamed(t *testing.T) {
 		Colors: []string{"#22b83a", "#e8321e"}, Bars: nil}
 	if ps := gaugeProblems(good); len(ps) > 0 {
 		t.Errorf("a meter with nothing wrong: %q", ps)
+	}
+}
+
+// Not a number draws as 0 and is named; "loading" on a key with no gauge does nothing; and parts a key draws in place
+// of another are named (review of PR 62).
+func TestGaugeEdgesFromTheReview(t *testing.T) {
+	nan := math.NaN()
+	if f := toFace(Face{Kind: Meter, Progress: &Progress{Share: nan}}); f.Pct == nil || *f.Pct != 0 {
+		t.Errorf("a NaN progress: %v", f.Pct)
+	}
+	if f := toFace(Face{Kind: Label, Progress: &Progress{Loading: true}}); f.Loading {
+		t.Error("a label took loading")
+	}
+	cases := map[string]Face{
+		"progress: not a number":               {Kind: Meter, Progress: &Progress{Share: nan}},
+		"state: a dial shows its words":        {Kind: Dial, Words: "DISK", State: "SSD"},
+		"progress: a meter with rows":          {Kind: Meter, Progress: &Progress{Share: 0.5}, Bars: []Bar{{Label: "A"}}},
+		"reading: a meter with rows":           {Kind: Meter, Reading: "1 GB", Bars: []Bar{{Label: "A"}}},
+		"colors: a label key with no progress": {Kind: Label, Colors: []string{"#ffffff"}},
+		"colors: a tile key with no progress":  {Kind: Tile, WarnAt: 0.8},
+	}
+	for want, f := range cases {
+		found := false
+		for _, p := range gaugeProblems(f) {
+			found = found || strings.Contains(p, want)
+		}
+		if !found {
+			t.Errorf("%q: got %q", want, gaugeProblems(f))
+		}
 	}
 }

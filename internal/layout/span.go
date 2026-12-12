@@ -46,7 +46,7 @@ func spread(k Key, cells []int) (map[int]Key, bool) {
 		part := k
 		part.Face.Wide, part.Face.Tall = wide, tall
 		part.Face.Col, part.Face.Row = i%Cols-c0, i/Cols-r0
-		if part.Face.Col != 0 || part.Face.Row != 0 {
+		if part.Face.Col != 0 || part.Face.Row != 0 || k.Ident == "" { // no id: every part gets one of its own
 			part.Ident = fmt.Sprintf("%s@%d.%d", k.Ident, part.Face.Col, part.Face.Row)
 		}
 		out[i] = part

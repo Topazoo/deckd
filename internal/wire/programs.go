@@ -3,6 +3,7 @@ package wire
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,6 +124,8 @@ const overShare = 1.05
 // shareProblems says what is wrong with a share from 0 to 1: one well over 1 is most likely a percent (42 for 0.42).
 func shareProblems(what string, v float64) []string {
 	switch {
+	case math.IsNaN(v):
+		return []string{fmt.Sprintf("%s: not a number (0 divided by 0?), and draws as 0", what)}
 	case v > overShare:
 		return []string{fmt.Sprintf("%s: %g is not 0 to 1 (%g%% is %g), and draws as 1", what, v, v, v/100)}
 	case v < 0:
@@ -174,6 +177,22 @@ func gaugeProblems(f Face) []string {
 	}
 	out = append(out, shareProblems("warnAt", f.WarnAt)...)
 	out = append(out, shareProblems("alertAt", f.AlertAt)...)
+	// Parts a key draws in place of another, left out without a word before (review of PR 62).
+	if f.Kind == Dial && f.Words != "" && f.State != "" {
+		out = append(out, "state: a dial shows its words under the arc, so its state is not drawn")
+	}
+	if f.Kind == Meter && len(f.Bars) > 0 {
+		if f.Progress != nil {
+			out = append(out, "progress: a meter with rows shows its rows, not progress")
+		}
+		if f.Reading != "" {
+			out = append(out, "reading: a meter with rows shows its rows, not a reading")
+		}
+	}
+	hasGauge := gauge || f.Kind == Levels || (f.Kind == Tile && f.Progress != nil)
+	if !hasGauge && (len(f.Colors) > 0 || f.WarnAt != 0 || f.AlertAt != 0) {
+		out = append(out, fmt.Sprintf("colors: a %s key with no progress has no gauge to colour (nor warnAt or alertAt)", name))
+	}
 	if len(f.Colors) > maxColors {
 		out = append(out, fmt.Sprintf("colors: %d, the most is %d", len(f.Colors), maxColors))
 	}

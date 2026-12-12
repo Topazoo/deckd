@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/topazoo/deckd/internal/face"
 )
@@ -179,4 +180,55 @@ func TestADialFitsItsReading(t *testing.T) {
 	if _, over := Draw(face.Key{Kind: face.Dial, Name: "DOWNLOAD", Reading: "1234567890 MB", Pct: pct(60)}); len(over) != 1 || over[0].Where != "reading" {
 		t.Errorf("a reading too long: %+v", over)
 	}
+}
+
+// A dial draws in about the time a meter does: stroking its arc took some 200 ms a draw, which held up a deck whose dial
+// moved (review of PR 62).
+func TestADialDrawsQuickly(t *testing.T) {
+	start := time.Now()
+	for i := 0; i < 5; i++ {
+		Draw(face.Key{Kind: face.Dial, Name: "CPU", Pct: pct(63)})
+		Draw(face.Key{Kind: face.Dial, Name: "INDEX", Loading: true, SlidePhase: float64(i) / 5})
+	}
+	if per := time.Since(start) / 10; per > 20*time.Millisecond {
+		t.Fatalf("a dial takes %v to draw", per)
+	}
+}
+
+// A bar's peak at its own height lights no block above it, and bars that do not split evenly across a block keep one
+// width in every key.
+func TestLevelsPeaksAndWidths(t *testing.T) {
+	plain := drawn(t, face.Key{Kind: face.Levels, Levels: []float64{0.4}, Segments: true})
+	peaked := drawn(t, face.Key{Kind: face.Levels, Levels: []float64{0.4}, Peaks: []float64{0.4}, Segments: true})
+	if meanDiff(rgba(plain), rgba(peaked)) != 0 {
+		t.Error("a peak at the bar's own height lit a block above it")
+	}
+	ten := []float64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}
+	widths := map[int]bool{}
+	for col := 0; col < 3; col++ {
+		img := drawn(t, face.Key{Kind: face.Levels, Levels: ten, Wide: 3, Col: col})
+		run, best := 0, 0
+		for x := 0; x < 144; x++ { // the widest run of lit pixels across the middle row: one bar's width
+			if lit(img, image.Rect(x, 72, x+1, 73)) > 0 {
+				run++
+				best = max(best, run)
+			} else {
+				run = 0
+			}
+		}
+		widths[best] = true
+	}
+	if len(widths) != 1 {
+		t.Errorf("10 bars over 3 keys: widths %v", widths)
+	}
+}
+
+func rgba(img image.Image) *image.RGBA {
+	out := image.NewRGBA(img.Bounds())
+	for y := 0; y < 144; y++ {
+		for x := 0; x < 144; x++ {
+			out.Set(x, y, img.At(x, y))
+		}
+	}
+	return out
 }

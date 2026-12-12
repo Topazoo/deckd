@@ -865,7 +865,7 @@ def _gauge(look: dict, key_id: str) -> dict:
     colors = look["colors"]
     if colors is not None:
         colors = [colors] if isinstance(colors, str) else list(colors)
-        bad = [c for c in colors if not (isinstance(c, str) and _COLOR.match(c))]
+        bad = [c for c in colors if not (isinstance(c, str) and _COLOR.fullmatch(c))]
         if bad:
             raise ValueError(f"{key_id}: colors: {bad[0]!r} is not a colour as #rrggbb")
         if len(colors) > 8:

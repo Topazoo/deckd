@@ -79,8 +79,9 @@ func TestALoadingGaugeSlidesAndGoneGaugesAreForgotten(t *testing.T) {
 	a := g.face(0)
 	g.wait(slideTurn / 4)
 	b := g.face(0)
-	if a.Anim != face.AnimSlide || b.Anim != face.AnimSlide || a.Phase == b.Phase {
-		t.Fatalf("a loading meter: %q %v, then %q %v", a.Anim, a.Phase, b.Anim, b.Phase)
+	if a.Anim != face.AnimSlide || b.Anim != face.AnimSlide || a.SlidePhase == b.SlidePhase || a.Phase != 0 || b.Phase != 0 {
+		t.Fatalf("a loading meter: %q %v (phase %v), then %q %v (phase %v)", a.Anim, a.SlidePhase, a.Phase, b.Anim,
+			b.SlidePhase, b.Phase)
 	}
 	g.r.mu.Lock()
 	_, kept := g.r.gauges["cpu"]
@@ -95,5 +96,54 @@ func TestALoadingGaugeSlidesAndGoneGaugesAreForgotten(t *testing.T) {
 	g.r.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("%d gauges kept after their keys went", n)
+	}
+}
+
+// A meter's rows ease as its own bar does, and a value that is not a number eases from 0, never sticking as NaN.
+func TestRowsEaseAndNaNDoesNotStick(t *testing.T) {
+	g := newRig(t)
+	k := layout.Key{Face: face.Key{Kind: face.Meter, Name: "CHECKS", Bars: []face.Bar{{Label: "TESTS", Pct: 20}}}, Ident: "checks"}
+	g.set(0, k)
+	g.wait(Frame)
+	k.Face.Bars = []face.Bar{{Label: "TESTS", Pct: 80}}
+	g.set(0, k)
+	g.wait(Frame)
+	if f := g.face(0); len(f.Bars) != 1 || f.Bars[0].Pct <= 20 || f.Bars[0].Pct >= 80 || f.Anim != face.AnimGlide {
+		t.Fatalf("a row a frame after the change: %+v %q", f.Bars, f.Anim)
+	}
+	g.wait(time.Second)
+	if f := g.face(0); f.Bars[0].Pct != 80 || f.Anim != "" {
+		t.Fatalf("a second later: %+v %q", f.Bars, f.Anim)
+	}
+	nan := math.NaN()
+	ring := layout.Key{Face: face.Key{Kind: face.Tile, Name: "UPLOAD", Progress: &nan}, Ident: "upload"}
+	g.set(1, ring)
+	g.wait(Frame)
+	ring.Face.Progress = ptr(0.5)
+	g.set(1, ring)
+	g.wait(time.Second)
+	if f := g.face(1); f.Progress == nil || *f.Progress != 0.5 {
+		t.Fatalf("after a NaN, then 0.5: %v", f.Progress)
+	}
+}
+
+// A tile whose picture holds still still eases its ring: the picture's stillness no longer stops the key moving.
+func TestARingOnAStillPictureEases(t *testing.T) {
+	g := newRig(t)
+	g.mu.Lock()
+	g.clock = func(k face.Key, t float64) (float64, bool) { return 0, false } // every picture still
+	g.mu.Unlock()
+	k := layout.Key{Face: face.Key{Kind: face.Tile, Name: "UPLOAD", Image: "/tmp/still.png", Progress: ptr(0.1)}, Ident: "upload"}
+	g.set(0, k)
+	g.wait(Frame)
+	k.Face.Progress = ptr(0.9)
+	g.set(0, k)
+	g.wait(Frame)
+	f := g.face(0)
+	if f.Progress == nil || *f.Progress <= 0.1 || *f.Progress >= 0.9 || f.Anim != face.AnimGlide {
+		t.Fatalf("a frame after the change: %v %q", f.Progress, f.Anim)
+	}
+	if g.r.Moving() == 0 {
+		t.Fatal("the deck's motion clock stopped while the ring eased")
 	}
 }

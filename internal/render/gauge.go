@@ -237,29 +237,60 @@ func (d *drawer) dial(k face.Key) {
 	v, has := gaugeValue(k)
 	ink := gaugeInk(k, t, accent, v, has)
 	const cx, cy, r, w = 72.0, 68.0, 46.0, 10.0
-	arc := func(from, to float64) [][2]float64 {
-		const start, sweep = 135.0, 270.0 // degrees on screen (0 is right, 90 down): from the lower left, over the top
-		n := int(math.Ceil((to-from)*sweep/2)) + 1
-		pts := make([][2]float64, n)
-		for i := range pts {
-			a := (start + (from+(to-from)*float64(i)/float64(n-1))*sweep) * math.Pi / 180
-			pts[i] = [2]float64{cx + r*math.Cos(a), cy + r*math.Sin(a)}
-		}
-		return pts
-	}
-	d.c.strokeLines([][][2]float64{arc(0, 1)}, w, tTrack)
+	d.arcBand(cx, cy, r, w, 0, 1, tTrack)
 	from, length := 0.0, v
 	if k.Loading {
-		from, length = slideStretch(k.Phase)
+		from, length = slideStretch(k.SlidePhase)
 	}
 	if length > 0 {
-		d.c.strokeLines([][][2]float64{arc(from, from+length)}, w, ink)
+		d.arcBand(cx, cy, r, w, from, from+length, ink)
 	}
 	if rd := gaugeReading(k); rd != "" {
 		d.fitCenter(rd, cy+12, []float64{34, 30, 26, 22}, ink, fontNumber, 2*(r-w)-4, "reading")
 	}
 	d.bottomLine(firstNonEmptyStr(k.Name, k.State), wordCol) // the gap under the arc
 	d.mark(k.Mark, wordCol)
+}
+
+// arcBand fills a dial's arc of radius r and width w round (cx, cy), from share from to share to of its sweep (three
+// quarters of a circle from the lower left, over the top), with round ends, as one path. Stroking it measured every
+// pixel's distance to every segment: a dial took about 200 ms to draw where a meter takes half a millisecond, and a
+// moving dial held up the deck (review of PR 62, 2026-12-12).
+func (d *drawer) arcBand(cx, cy, r, w, from, to float64, col color.NRGBA) {
+	const start, sweep = 135.0, 270.0 // degrees on screen (0 is right, 90 down)
+	n := max(int(math.Ceil((to-from)*sweep/2))+1, 2)
+	at := func(i int) float64 { return (start + (from+(to-from)*float64(i)/float64(n-1))*sweep) * math.Pi / 180 }
+	half := w / 2
+	// endCap adds a half circle round the arc's centre line at angle a, from its outside (turn 0) to its inside (turn
+	// pi), going forward (the end) or, from pi to 2 pi, back (the start).
+	endCap := func(p *path, a, t0, t1 float64) {
+		ux, uy := math.Cos(a), math.Sin(a) // outward
+		tx, ty := -uy, ux                  // forward along the arc
+		ccx, ccy := cx+r*ux, cy+r*uy
+		const steps = 12
+		for i := 1; i <= steps; i++ {
+			t := t0 + (t1-t0)*float64(i)/steps
+			p.lineTo(ccx+half*(math.Cos(t)*ux+math.Sin(t)*tx), ccy+half*(math.Cos(t)*uy+math.Sin(t)*ty))
+		}
+	}
+	var p path
+	for i := 0; i < n; i++ { // the outside, start to end
+		a := at(i)
+		x, y := cx+(r+half)*math.Cos(a), cy+(r+half)*math.Sin(a)
+		if i == 0 {
+			p.moveTo(x, y)
+		} else {
+			p.lineTo(x, y)
+		}
+	}
+	endCap(&p, at(n-1), 0, math.Pi)
+	for i := n - 1; i >= 0; i-- { // the inside, end to start
+		a := at(i)
+		p.lineTo(cx+(r-half)*math.Cos(a), cy+(r-half)*math.Sin(a))
+	}
+	endCap(&p, at(0), math.Pi, 2*math.Pi)
+	p.close()
+	d.c.fill(&p, col)
 }
 
 // toneInks are the colours a tone gives a gauge drawn on black (Levels), where no fill says the state: its accent and
@@ -297,7 +328,7 @@ func (d *drawer) progressRing(k face.Key) {
 		d.frameShape(colLine)
 	}
 	if k.Loading {
-		d.frameBand(k.Phase, 0.25, ink)
+		d.frameBand(k.SlidePhase, 0.25, ink)
 		return
 	}
 	d.frameBand(0, v, ink)
@@ -341,13 +372,16 @@ func (d *drawer) levels(k face.Key) {
 	if wide > 1 {
 		margin = 10
 	}
-	m := float64(last - first)
+	// One width and gap for every key of the block, from the most bars a key holds, so bars that do not split evenly
+	// keep one width (10 bars over 3 keys were 38, 28 and 38 px: review of PR 62); each key centres its own.
+	most := math.Ceil(n / float64(wide))
 	gap := 0.0
-	if m > 1 {
-		gap = math.Min(5, (keySize-2*margin)/m*0.25)
+	if most > 1 {
+		gap = math.Min(5, (keySize-2*margin)/most*0.25)
 	}
-	w := math.Min(64, (keySize-2*margin-gap*(m-1))/math.Max(m, 1)) // one or two bars stay bars, not a key-wide fill
-	margin = (keySize - m*w - gap*math.Max(m-1, 0)) / 2            // the key's bars centred in it
+	w := math.Min(64, (keySize-2*margin-gap*(most-1))/math.Max(most, 1)) // one or two bars stay bars, not a key-wide fill
+	m := float64(last - first)
+	margin = (keySize - m*w - gap*math.Max(m-1, 0)) / 2 // the key's bars centred in it
 	// Each key row's room for the bars: below the title on the top row, above the line on the bottom row.
 	room := func(r int) (top, bottom float64) {
 		top, bottom = 12, keySize-12
@@ -375,7 +409,7 @@ func (d *drawer) levels(k face.Key) {
 			lit := int(vals[b]*float64(total) + 0.5)
 			peak := -1
 			if b < len(k.Peaks) && k.Peaks[b] > 0 {
-				peak = min(total-1, int(k.Peaks[b]*float64(total)))
+				peak = min(total-1, int(k.Peaks[b]*float64(total)+0.5)-1) // the top block a bar at the peak lights
 			}
 			for i := 0; i < count(k.Row); i++ {
 				j := below + i // the block's place up the whole bar, from the bottom

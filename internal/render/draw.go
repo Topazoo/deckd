@@ -890,6 +890,9 @@ func sanitize(k face.Key) face.Key {
 	if math.IsNaN(k.Phase) || math.IsInf(k.Phase, 0) {
 		k.Phase = 0
 	}
+	if math.IsNaN(k.SlidePhase) || math.IsInf(k.SlidePhase, 0) {
+		k.SlidePhase = 0
+	}
 	for _, p := range []*float64{&k.WarnAt, &k.AlertAt} {
 		if math.IsNaN(*p) {
 			*p = 0

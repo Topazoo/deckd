@@ -37,7 +37,12 @@ func Problems(k Key) []string {
 		out = append(out, "a tap does one thing: Opens, Link, Copy or OnPress")
 	}
 	if _, ok := kinds[k.Style]; !ok {
-		out = append(out, fmt.Sprintf("style %q is not Button, Number, Note or Picture", k.Style))
+		out = append(out, fmt.Sprintf("style %q is not Button, Number, Note, Picture, Meter, Dial or Levels", k.Style))
+	}
+	for i, b := range k.Bars {
+		if _, ok := lanes[b.Status]; !ok {
+			out = append(out, fmt.Sprintf("row %d's status %q is not one deckd has", i+1, b.Status))
+		}
 	}
 	if _, ok := lanes[k.Status]; !ok {
 		out = append(out, fmt.Sprintf("status %q is not one deckd has", k.Status))

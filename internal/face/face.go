@@ -117,9 +117,12 @@ type Key struct {
 	BackIn  string
 
 	// Gauges: Meter, Dial, Levels, and a Tile's Progress. Pct (above) is how full a Meter or a Dial is.
-	Reading  string   // Meter, Dial: the words set large in place of Pct's percent ("1.2 GB", "3/8")
-	Loading  bool     // Meter, Dial, Tile: how far is not known: a stretch of the bar, arc or frame moves (AnimSlide)
-	Progress *float64 // Tile: how far along, 0 to 1, drawn round the key's frame from the top centre, clockwise
+	Reading string // Meter, Dial: the words set large in place of Pct's percent ("1.2 GB", "3/8")
+	Loading bool   // Meter, Dial, Tile: how far is not known: a stretch of the bar, arc or frame moves (AnimSlide)
+	// SlidePhase is where a Loading gauge's stretch is, 0 to 1 a turn, which the deck sets as it draws each frame: a phase
+	// of its own, so a picture on the same key keeps its Phase.
+	SlidePhase float64
+	Progress   *float64 // Tile: how far along, 0 to 1, drawn round the key's frame from the top centre, clockwise
 	// WarnAt and AlertAt are levels from 0 to 1 a gauge turns amber, then red, at or above; 0 is none. A Meter's,
 	// Dial's or ring's whole gauge turns; a Levels bar turns only above them, as a VU meter's does.
 	WarnAt, AlertAt float64

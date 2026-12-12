@@ -460,6 +460,13 @@ class ExtensionTest(unittest.TestCase):
         self.assertIn("42% is 0.42", str(e.exception))
         self.assertEqual(deckd.Bar("ROW", 1.03).progress, 1.0)  # a little over 1 is 1
 
+        class Trailing(deckd.Key):
+            style = "meter"
+            colors = ["#00ff00\n"]  # a colour with a line after it is not a colour
+
+        with self.assertRaises(ValueError):
+            deckd.Extension()._key_json(Trailing(), "trailing", ("tile", "trailing"))
+
 
 class DeclaringTest(unittest.TestCase):
     def test_a_misspelt_attribute_says_what_a_key_has(self) -> None:

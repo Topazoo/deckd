@@ -24,6 +24,7 @@ const (
 type gaugeShown struct {
 	at     time.Time
 	share  float64     // a Meter's or a Dial's Pct, or a Tile's Progress, from 0 to 1
+	rows   []float64   // a Meter's rows, from 0 to 1
 	levels []float64   // a Levels key's bars
 	peaks  []float64   // and their peaks, when it holds them
 	held   []time.Time // when each peak was last pushed up
@@ -34,13 +35,17 @@ type gaugeShown struct {
 // Called with mu held.
 func (r *Runtime) glide(ident string, f face.Key, now time.Time) face.Key {
 	share, has := gaugeTarget(f)
-	if ident == "" || f.Away || (!has && f.Kind != face.Levels) {
+	rows := f.Kind == face.Meter && len(f.Bars) > 0 && !f.Loading
+	if ident == "" || f.Away || (!has && f.Kind != face.Levels && !rows) {
 		delete(r.gauges, ident)
 		return f
 	}
 	g, seen := r.gauges[ident]
 	if !seen { // a gauge first seen shows its value at once: a page that opens does not fill up from nothing
 		g = &gaugeShown{at: now, share: share, levels: append([]float64(nil), f.Levels...)}
+		for _, b := range f.Bars {
+			g.rows = append(g.rows, float64(b.Pct)/100)
+		}
 		r.gauges[ident] = g
 	}
 	dt := max(now.Sub(g.at).Seconds(), 0)
@@ -60,6 +65,17 @@ func (r *Runtime) glide(ident string, f face.Key, now time.Time) face.Key {
 		if f.HoldPeaks {
 			f.Peaks = append([]float64(nil), g.peaks...)
 		}
+	case rows: // each row eases as the meter's own bar does (review of PR 62: rows jumped)
+		for len(g.rows) < len(f.Bars) {
+			g.rows = append(g.rows, float64(f.Bars[len(g.rows)].Pct)/100)
+		}
+		g.rows = g.rows[:len(f.Bars)]
+		bars := append([]face.Bar(nil), f.Bars...)
+		for i := range bars {
+			g.rows[i] = ease(g.rows[i], float64(bars[i].Pct)/100, glideGauge)
+			bars[i].Pct = int(math.Round(g.rows[i] * 100))
+		}
+		f.Bars = bars
 	case f.Kind == face.Tile:
 		g.share = ease(g.share, share, glideGauge)
 		v := g.share
@@ -87,7 +103,7 @@ func (r *Runtime) glideLevels(g *gaugeShown, f face.Key, now time.Time, dt float
 	}
 	g.peaks, g.held = g.peaks[:len(g.levels)], g.held[:len(g.levels)]
 	for i, target := range f.Levels {
-		g.levels[i] = ease(g.levels[i], target, glideLevels)
+		g.levels[i] = ease(g.levels[i], finite(target), glideLevels)
 		if !f.HoldPeaks {
 			continue
 		}
@@ -113,9 +129,18 @@ func gaugeTarget(f face.Key) (float64, bool) {
 	case (f.Kind == face.Meter || f.Kind == face.Dial) && f.Pct != nil && len(f.Bars) == 0:
 		return float64(*f.Pct) / 100, true
 	case f.Kind == face.Tile && f.Progress != nil:
-		return *f.Progress, true
+		return finite(*f.Progress), true
 	}
 	return 0, false
+}
+
+// finite is v, or 0 when it is not a number: a NaN eased stays NaN, and a face holding one cannot be told from the
+// next, so its key would never be sent again (review of PR 62).
+func finite(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
 }
 
 // dropGauges forgets the gauges of keys no longer on the deck. Called with mu held.

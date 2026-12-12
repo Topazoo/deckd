@@ -1022,21 +1022,42 @@ func (r *Runtime) move(f face.Key, now time.Time) face.Key {
 		f.Phase = math.Floor(f.Phase/step.Seconds()) * step.Seconds()
 		return f
 	}
+	gliding := f.Anim == face.AnimGlide // glide's mark: a gauge still easing to its value
+	if gliding {
+		f.Anim = ""
+	}
+	f = r.moveOwn(f, now)
+	if f.Away {
+		return f
+	}
+	// A gauge moves whatever the rest of the key does, after the key's own motion and its picture have had their say:
+	// a stretch that slides while it cannot tell how far along it is, at a phase of its own so a picture keeps its
+	// Phase, and a value still easing in (review of PR 62: a still picture left the key still and the ring jumped).
+	if f.Loading {
+		step := time.Second / time.Duration(r.cfg.Cfg.Frames())
+		n := int64(now.Sub(r.started) / step) // whole frames so far
+		f.SlidePhase = math.Mod(float64(n)*step.Seconds()/slideTurn.Seconds(), 1)
+		if f.Anim == "" {
+			f.Anim = face.AnimSlide
+		}
+	}
+	if gliding && f.Anim == "" {
+		f.Anim = face.AnimGlide
+	}
+	return f
+}
+
+// moveOwn is the key's own motion: a running action's circle spins, a picture or animation steps at the key's frame
+// rate, counted from the runtime's start.
+func (r *Runtime) moveOwn(f face.Key, now time.Time) face.Key {
 	if f.FlashBusy && f.Anim == "" {
 		f.Anim = face.AnimSpin
 	}
-	if f.Loading && f.Anim == "" { // how far is not known: the gauge's stretch slides (its picture, if any, holds still)
-		f.Anim = face.AnimSlide
-	}
-	if f.Image != "" && r.cfg.PictureClock != nil && f.Anim != face.AnimSpin && f.Anim != face.AnimSlide {
+	if f.Image != "" && r.cfg.PictureClock != nil && f.Anim != face.AnimSpin {
 		return r.picture(f, now)
 	}
 	if f.Anim == "" || f.Away {
 		f.Anim, f.Phase = "", 0
-		return f
-	}
-	if f.Anim == face.AnimGlide { // the values move (glide), not a phase: a frame with nothing new draws nothing new
-		f.Phase = 0
 		return f
 	}
 	step := time.Second / time.Duration(r.rateOf(f))
@@ -1045,11 +1066,7 @@ func (r *Runtime) move(f face.Key, now time.Time) face.Key {
 		f.Phase = float64(n) * step.Seconds() // seconds into the picture's animation, in whole frames
 		return f
 	}
-	turn := spinTurn
-	if f.Anim == face.AnimSlide {
-		turn = slideTurn
-	}
-	f.Phase = math.Mod(float64(n)*step.Seconds()/turn.Seconds(), 1)
+	f.Phase = math.Mod(float64(n)*step.Seconds()/spinTurn.Seconds(), 1)
 	return f
 }
 

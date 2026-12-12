@@ -644,7 +644,7 @@ func (d *drawer) meter(k face.Key) {
 		}
 		barY = (top+bottom)/2 - 4
 	}
-	d.gaugeBar(14, barY, 116, 8, k.Pct, k.Loading, k.Phase, ink)
+	d.gaugeBar(14, barY, 116, 8, k.Pct, k.Loading, k.SlidePhase, ink)
 	d.bottomLine(k.State, wordCol)
 	d.mark(k.Mark, wordCol)
 }
