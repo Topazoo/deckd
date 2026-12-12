@@ -589,3 +589,19 @@ func TestPartIsTheKeysShare(t *testing.T) {
 		t.Fatalf("a key outside the square: ok %v why %q", ok, why)
 	}
 }
+
+// A frame's start in float seconds finds that frame, whole frame after whole frame: cutting the nanoseconds found the
+// frame before 34 times in 1,200 frames of a 24 fps animation, which showed it twice and skipped the next.
+func TestFrameAtFindsEachWholeFrame(t *testing.T) {
+	step := time.Second / 24
+	p := &picture{frames: make([]*image.RGBA, 120)}
+	for i := range p.frames {
+		p.ends = append(p.ends, time.Duration(i+1)*step)
+	}
+	p.total = p.ends[len(p.ends)-1]
+	for n := 0; n < 1200; n++ {
+		if got := p.frameAt(float64(n) * step.Seconds()); got != n%120 {
+			t.Fatalf("frame %d: found %d", n, got)
+		}
+	}
+}

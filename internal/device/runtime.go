@@ -259,6 +259,8 @@ type Runtime struct {
 	quiet     bool // as last told to cfg.Quiet: the screen is locked or no deckd key shows (tellQuiet)
 	idleAt    time.Time
 	started   time.Time
+	animAt    time.Time            // when the motion clock last started (clockStarts); its ticks are animAt plus whole animEvery
+	animEvery time.Duration        // the motion clock's period; 0 while it is stopped
 	startSaid bool                 // the line 30 s after start, when no device was named, is written
 	devices   map[string]*device   // connected, by the app's id
 	shownOn   map[string]bool      // devices that showed one of the deck's keys this run
@@ -351,6 +353,7 @@ func (r *Runtime) Run(ctx context.Context) {
 			r.AnimFrame()
 		}
 		if rate := r.Moving(); rate != animRate {
+			r.clockStarts(r.cfg.Now(), rate)
 			if rate > 0 {
 				anim.Reset(time.Second / time.Duration(rate))
 			} else {
@@ -1084,6 +1087,27 @@ func (r *Runtime) move(f face.Key, now time.Time) face.Key {
 	return f
 }
 
+// clockStarts notes that the motion clock starts now at rate ticks a second, or stops (rate 0).
+func (r *Runtime) clockStarts(now time.Time, rate int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.animAt, r.animEvery = now, 0
+	if rate > 0 {
+		r.animEvery = time.Second / time.Duration(rate)
+	}
+}
+
+// onTick is the motion clock's tick nearest now, where it would fall without the few milliseconds a tick comes early
+// or late. A frame taken from the moment itself showed twice and skipped the next when the ticks fell near the frames'
+// starts (a 24 fps video, 2026-12-12). Called with mu held.
+func (r *Runtime) onTick(now time.Time) time.Time {
+	if r.animEvery <= 0 || now.Before(r.animAt) {
+		return now
+	}
+	k := (now.Sub(r.animAt) + r.animEvery/2) / r.animEvery
+	return r.animAt.Add(k * r.animEvery)
+}
+
 // moveOwn is the key's own motion: a running action's circle spins, a picture or animation steps at the key's frame
 // rate, counted from the runtime's start.
 func (r *Runtime) moveOwn(f face.Key, now time.Time) face.Key {
@@ -1098,7 +1122,7 @@ func (r *Runtime) moveOwn(f face.Key, now time.Time) face.Key {
 		return f
 	}
 	step := time.Second / time.Duration(r.rateOf(f))
-	n := int64(now.Sub(r.started) / step) // whole frames so far
+	n := int64(r.onTick(now).Sub(r.started) / step) // whole frames so far
 	if f.Anim == face.AnimPlay {
 		f.Phase = float64(n) * step.Seconds() // seconds into the picture's animation, in whole frames
 		return f
@@ -1116,7 +1140,7 @@ func (r *Runtime) picture(f face.Key, now time.Time) face.Key {
 	if !f.Away {
 		f.Anim = face.AnimPlay
 		step := time.Second / time.Duration(r.rateOf(f))
-		t = float64(int64(now.Sub(r.started)/step)) * step.Seconds()
+		t = float64(int64(r.onTick(now).Sub(r.started)/step)) * step.Seconds()
 		if f.AnswerPicture { // an answer plays from its first frame, in whole frames
 			t = math.Floor(f.Phase/step.Seconds()) * step.Seconds()
 		}

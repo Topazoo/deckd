@@ -1092,3 +1092,31 @@ func TestAPictureMovesOnlyWithItsFrames(t *testing.T) {
 		t.Fatalf("an away picture moves: %+v, clock %d", f, g.r.Moving())
 	}
 }
+
+// A picture's frames step one a tick of the motion clock, though the ticks come a few milliseconds early or late: a
+// frame taken from the moment itself showed twice and skipped the next when the ticks fell near the frames' starts,
+// about seven times in ten seconds of a 24 fps video across the deck (2026-12-12).
+func TestAnAnimationStepsOneFrameATick(t *testing.T) {
+	g := newRig(t)
+	g.mu.Lock()
+	g.clock = func(k face.Key, at float64) (float64, bool) { return math.Floor(at*24) / 24, true } // a frame's start
+	start := g.now                                                                                 // the clock starts with the runtime: its ticks fall on the frames' starts
+	g.mu.Unlock()
+	g.set(3, layout.Key{Face: face.Key{Kind: face.Picture, Image: "x", Span: 1, Anim: face.AnimPlay, Fps: 24}, Ident: "pic"})
+	g.r.Frame()
+	g.r.clockStarts(start, 24)
+	every := time.Second / 24
+	jitter := []time.Duration{-9, 4, -2, 11, -12, 7, 0, -5, 3, -11} // milliseconds, late and early
+	prev := -1.0
+	for k := 1; k <= 240; k++ {
+		g.mu.Lock()
+		g.now = start.Add(time.Duration(k)*every + jitter[k%len(jitter)]*time.Millisecond)
+		g.mu.Unlock()
+		g.r.AnimFrame()
+		p := g.face(3).Phase
+		if prev >= 0 && math.Abs(p-prev-1.0/24) > 1e-6 && !(p < prev && p < 1e-6) {
+			t.Fatalf("tick %d: phase %.4f after %.4f, want one frame on", k, p, prev)
+		}
+		prev = p
+	}
+}
