@@ -341,6 +341,13 @@ func (d *drawer) progressRing(k face.Key) {
 // picture does; Segments stacks it of blocks that each key holds whole, lit up to the bar's height and dim above it.
 // A peak is a short cap (a lit block). The block's top left key carries its title, its bottom row's middle key the line
 // under the bars, and its top right key the mark.
+// dev is v on the nearest whole device pixel, and devDown on the one at or below it: keys are drawn at twice a Stream
+// Deck MK.2's pixels (DevicePixels), so an edge on an odd pixel fell half way across one of the device's and was
+// blurred when the picture was halved. A levels key's bars, blocks and peaks stand on whole device pixels, which also
+// lets the canvas fill them without its rasterizer (solidRect).
+func dev(v float64) float64     { return math.Round(v/2) * 2 }
+func devDown(v float64) float64 { return math.Floor(v/2) * 2 }
+
 func (d *drawer) levels(k face.Key) {
 	d.c.fillRect(0, 0, keySize, keySize, colBlack)
 	wide, tall := max(k.Wide, 1), max(k.Tall, 1)
@@ -377,11 +384,11 @@ func (d *drawer) levels(k face.Key) {
 	most := math.Ceil(n / float64(wide))
 	gap := 0.0
 	if most > 1 {
-		gap = math.Min(5, (keySize-2*margin)/most*0.25)
+		gap = math.Max(2, devDown(math.Min(5, (keySize-2*margin)/most*0.25)))
 	}
-	w := math.Min(64, (keySize-2*margin-gap*(most-1))/math.Max(most, 1)) // one or two bars stay bars, not a key-wide fill
+	w := math.Max(2, devDown(math.Min(64, (keySize-2*margin-gap*(most-1))/math.Max(most, 1)))) // one or two bars stay bars, not a key-wide fill
 	m := float64(last - first)
-	margin = (keySize - m*w - gap*math.Max(m-1, 0)) / 2 // the key's bars centred in it
+	margin = dev((keySize - m*w - gap*math.Max(m-1, 0)) / 2) // the key's bars centred in it
 	// Each key row's room for the bars: below the title on the top row, above the line on the bottom row.
 	room := func(r int) (top, bottom float64) {
 		top, bottom = 12, keySize-12
@@ -417,7 +424,9 @@ func (d *drawer) levels(k face.Key) {
 				if j >= lit && j != peak {
 					col = dimmed(col, 0.16)
 				}
-				d.c.fillRect(x, bottom-float64(i)*pitch-seg, w, seg, col)
+				y1 := bottom - float64(i)*pitch
+				y0 := dev(y1 - seg) // a block's top on a whole device pixel: 12 px high, its gap 6
+				d.c.fillRect(x, y0, w, y1-y0, col)
 			}
 		}
 	} else if last > first {
@@ -436,12 +445,11 @@ func (d *drawer) levels(k face.Key) {
 		}
 		for b := first; b < last; b++ {
 			x, v := margin+float64(b-first)*(w+gap), vals[b]
-			for y := 0.0; y < v*span; y += 2 { // coloured by height in 2 px strips
-				h := math.Min(2, v*span-y)
-				strip(x, floor-y-h, h, inkAt((y+h/2)/span))
+			for y, top := 0.0, dev(v*span); y < top; y += 2 { // coloured by height in strips one device pixel high
+				strip(x, floor-y-2, 2, inkAt((y+1)/span))
 			}
 			if b < len(k.Peaks) && k.Peaks[b] > 0 {
-				strip(x, floor-k.Peaks[b]*span-3, 3, inkAt(k.Peaks[b]))
+				strip(x, floor-dev(k.Peaks[b]*span)-4, 4, inkAt(k.Peaks[b]))
 			}
 		}
 	}

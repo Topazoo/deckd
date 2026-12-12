@@ -57,6 +57,9 @@ type Config struct {
 	Send    func(msg any) error
 	Backlog func() int // how many messages still wait to go to the app; nil: never behind
 	Draw    func(face.Key) ([]byte, error)
+	// DrawSmall draws a key at a Stream Deck MK.2's own size (render.DevicePixels), used while every Stream Deck
+	// connected is one deckd's profile is made for (device.fits); nil: Draw always.
+	DrawSmall func(face.Key) ([]byte, error)
 	// PictureClock is where a key's picture is at t seconds into the deck's motion, and whether it moves at all
 	// (pictures.Store.Clock); nil: a key with a picture plays as AnimPlay says.
 	PictureClock func(k face.Key, t float64) (phase float64, moves bool)
@@ -936,17 +939,35 @@ func (r *Runtime) dropEndedFlashes(now time.Time) {
 	}
 }
 
-// drawing is a key to draw and the places to send it to.
+// drawing is a key to draw and the places to send it to; small, to draw it at the device's own size (DrawSmall).
 type drawing struct {
-	i    int
-	f    face.Key
-	ctxs []string
+	i     int
+	f     face.Key
+	ctxs  []string
+	small bool
+}
+
+// small says whether to draw at the device's own size: every connected Stream Deck is one deckd's profile is made
+// for. Called with mu held.
+func (r *Runtime) small() bool {
+	if r.cfg.DrawSmall == nil || len(r.devices) == 0 {
+		return false
+	}
+	for _, d := range r.devices {
+		if !d.fits {
+			return false
+		}
+	}
+	return true
 }
 
 // changed is key i to send, when face f differs from what its places show; the places count as showing it from now.
 // Called with mu held.
 func (r *Runtime) changed(i int, f face.Key) (drawing, bool) {
-	h := hash(f)
+	h, small := hash(f), r.small()
+	if small {
+		h += "@small" // a key drawn at the other size is drawn again
+	}
 	var to []string
 	for _, c := range r.atCtx[i] {
 		if r.sent[c] != h {
@@ -954,7 +975,7 @@ func (r *Runtime) changed(i int, f face.Key) (drawing, bool) {
 			to = append(to, c)
 		}
 	}
-	return drawing{i, f, to}, len(to) > 0
+	return drawing{i, f, to, small}, len(to) > 0
 }
 
 // send draws each key and sends it to its places. A place whose send failed is drawn again next time.
@@ -962,7 +983,11 @@ func (r *Runtime) send(out []drawing) {
 	for _, o := range out {
 		var png []byte
 		err := errDraw
-		safe.Do("draw", func() { png, err = r.cfg.Draw(o.f) })
+		draw := r.cfg.Draw
+		if o.small {
+			draw = r.cfg.DrawSmall
+		}
+		safe.Do("draw", func() { png, err = draw(o.f) })
 		if err != nil {
 			r.cfg.Log("draw key %d: %v", o.i, err)
 			continue

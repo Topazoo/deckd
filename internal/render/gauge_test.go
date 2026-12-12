@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"math"
@@ -237,4 +238,64 @@ func rgba(img image.Image) *image.RGBA {
 		}
 	}
 	return out
+}
+
+// A levels key's blocks, bars and peaks stand on whole device pixels: every 2 x 2 square of the drawing is one colour,
+// so the picture sent at the device's size (DrawAt) has no edge blurred across a device pixel.
+func TestLevelsStandOnWholeDevicePixels(t *testing.T) {
+	vals := []float64{0.13, 0.57, 0.91, 0.33, 0.72, 0.05, 0.48, 0.66, 0.21, 0.84}
+	peaks := []float64{0.3, 0.61, 0.95, 0.4, 0.8, 0.12, 0.5, 0.7, 0.33, 0.9}
+	for _, seg := range []bool{true, false} {
+		for _, wide := range []int{1, 3, 5} {
+			for row := 0; row < 2; row++ {
+				for col := 0; col < wide; col++ {
+					k := face.Key{Kind: face.Levels, Levels: vals, Peaks: peaks, Segments: seg, Wide: wide, Tall: 2, Col: col, Row: row}
+					img := drawn(t, k)
+					for y := 0; y < keySize; y += 2 {
+						for x := 0; x < keySize; x += 2 {
+							c := img.At(x, y)
+							if img.At(x+1, y) != c || img.At(x, y+1) != c || img.At(x+1, y+1) != c {
+								t.Fatalf("segments %v, %d wide, key %d,%d: the device pixel at %d,%d is split", seg, wide, col, row, x/2, y/2)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// A picture sent at the device's size is the drawing halved, each pixel the mean of the four it covers.
+func TestHalveTakesTheMeanOfFour(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 4, 2))
+	for i, v := range []uint8{0, 10, 20, 30, 40, 50, 60, 70} {
+		src.Pix[i*4], src.Pix[i*4+1], src.Pix[i*4+2], src.Pix[i*4+3] = v, 255-v, 7, 255
+	}
+	got := halve(src)
+	if got.Rect.Dx() != 2 || got.Rect.Dy() != 1 {
+		t.Fatalf("size %v, want 2 x 1", got.Rect)
+	}
+	// left: (0+10+40+50)/4 = 25; right: (20+30+60+70)/4 = 45
+	if got.Pix[0] != 25 || got.Pix[4] != 45 || got.Pix[1] != 230 || got.Pix[2] != 7 || got.Pix[3] != 255 {
+		t.Errorf("halved pixels %v", got.Pix)
+	}
+	png, _ := DrawAt(face.Key{Kind: face.Tile, Name: "TEST"}, DevicePixels)
+	if img := decodePNG(t, png); img.Bounds().Dx() != DevicePixels || img.Bounds().Dy() != DevicePixels {
+		t.Errorf("DrawAt made %v, want %d px square", img.Bounds(), DevicePixels)
+	}
+}
+
+// The plain fill of a rectangle on whole pixels paints exactly what the rasterizer did, edges and clipping included.
+func TestSolidRectPaintsWhatTheRasterizerDoes(t *testing.T) {
+	col := color.NRGBA{0x8c, 0xc8, 0x3c, 0xff}
+	for _, r := range [][4]float64{{10, 20, 24, 14}, {0, 0, 144, 144}, {-6, 130, 20, 30}, {100, 3, 1, 1}, {50, 50, 0, 9}} {
+		a, b := newCanvas(), newCanvas()
+		var p path
+		p.rect(r[0], r[1], r[2], r[3])
+		a.fill(&p, col)
+		b.fillRect(r[0], r[1], r[2], r[3], col)
+		if !bytes.Equal(a.img.Pix, b.img.Pix) {
+			t.Errorf("rectangle %v: the plain fill differs from the rasterizer", r)
+		}
+	}
 }
