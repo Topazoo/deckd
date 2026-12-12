@@ -188,7 +188,7 @@ A `deck.Key`:
 | `Dim`, `Spin` | drawn at about half brightness, for seen or not for now; its icon turning, for something running |
 | `Opens` | a tap opens one of your pages, with a chevron in the corner |
 | `Link`, `Copy` | a tap opens an https address (with an arrow in the corner), or puts text on the clipboard |
-| `OnPress` | a tap runs it; it returns a word the key shows for a moment, such as ADDED, or "" for none |
+| `OnPress` | a tap runs it; it returns a word the key shows for a moment, such as ADDED, or "" for none. A press that changed the key itself shows the change instead |
 | `OnHold` | a completed hold runs it: for anything that changes something. With no `Subtitle`, the key says HOLD 1 SECOND |
 | `HoldFor` | how long the hold takes: one second when 0, five at most |
 | `ID` | what the key is about, unique on its page; deckd makes one from the title when empty |

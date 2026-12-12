@@ -300,8 +300,10 @@ per key, and a receipt written to `~/.deckd/receipts.jsonl` first.
 
 - `kind`, `id`, `text` and `label` are the ones on the key's action; those the action did not have are left out.
 - `dryRun` is true in `deckd preview` (unless it was started with `-live`): say what you would do, and do nothing.
-- `word` replaces the key's words for 3 seconds: a word or two in capitals, at most 24 characters. `lines`, up to 4
-  of up to 40 characters, show on the key for a moment instead.
+- `word` shows on the key for 3 seconds: a word or two in capitals, at most 24 characters. `lines`, up to 4 of up
+  to 40 characters, show on the key for a moment instead. A success's word waits a moment first, and shows only while
+  the key still says what it said when pressed: a press that changed the key (a count going up) has that change for
+  its answer, and no word covers it. With no word, a key that did not change says DONE for a second.
 - Answer within 30 seconds, or the key says NO ANSWER.
 
 ### shutdown

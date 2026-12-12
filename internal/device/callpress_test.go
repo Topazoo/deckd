@@ -48,14 +48,15 @@ func TestACallTapShowsItselfAndTakesOne(t *testing.T) {
 		t.Fatalf("a second tap before the call reported sent %q", got)
 	case <-time.After(150 * time.Millisecond):
 	}
-	// The call reports: the key turns over to MUTED, and the press's word shows on it.
+	// The call reports: the key turns over to MUTED, and that is the press's answer: no word covers it.
 	g.set(10, layout.Key{Face: face.Key{Kind: face.Tile, Name: "MUTED", State: "TAP TO UNMUTE"},
 		Tap: &layout.Action{Kind: "call", Text: "mic", Want: "on"}, Ident: "call:mic"})
 	release <- Outcome{OK: true, Word: "DONE"}
 	time.Sleep(5 * time.Millisecond)
 	g.r.Drain()
 	g.wait(Frame)
-	if f := g.face(10); f.Name != "MUTED" || f.Flash != "DONE" || !f.FlashOK || f.FlashBusy {
+	g.wait(WordWait)
+	if f := g.face(10); f.Name != "MUTED" || f.Flash != "" || f.FlashBusy {
 		t.Fatalf("after the report: %q with %q ok=%v busy=%v", f.Name, f.Flash, f.FlashOK, f.FlashBusy)
 	}
 	// And the next tap, on the new face, runs (it unmutes).
