@@ -207,7 +207,7 @@ type PullRequest struct {
 type Command struct {
 	ID    string `json:"id"`            // stays the same while the chat offers it
 	Chat  string `json:"chat"`          // the chat's id
-	Kind  string `json:"kind"`          // merge, apply, approve, deploy, release, sso, script or command
+	Kind  string `json:"kind"`          // merge, apply, approve, deploy, release, sso, script, command, deployment or batch (docs/protocol.md)
 	Verb  string `json:"verb"`          // what the deck's key says it does: MERGE, APPLY, RUN...
 	Text  string `json:"text"`          // the command, without the "! "
 	Ready bool   `json:"ready"`         // the deck's checks pass: a hold on its key would run it now
@@ -241,7 +241,7 @@ type Call struct {
 	Sharing  string    `json:"sharing"`           // zoom: on or off; "" when the deck cannot tell
 	CanLeave bool      `json:"canLeave"`          // the call shows a way to leave
 	Since    time.Time `json:"since,omitzero"`    // when the deck first saw it
-	Problem  string    `json:"problem,omitempty"` // what keeps the deck from reading it: ASKING, ACCESSIBILITY or ALLOW
+	Problem  string    `json:"problem,omitempty"` // what keeps the deck from reading it: ASKING, ACCESSIBILITY, ALLOW, NO MENU or FAILED
 }
 
 // Granola is the Granola meeting notes app.

@@ -98,7 +98,7 @@ export interface Command {
   id: string;
   /** The chat's id. */
   chat: string;
-  /** merge, apply, approve, deploy, release, sso, script or command */
+  /** merge, apply, approve, deploy, release, sso, script, command, deployment or batch (docs/protocol.md) */
   kind: string;
   /** What deckd's key says it does: MERGE, APPLY, RUN... */
   verb: string;
@@ -144,7 +144,7 @@ export interface Call {
   sharing: string;
   canLeave: boolean;
   since: Date | null;
-  /** What keeps deckd from reading it: ASKING, ACCESSIBILITY or ALLOW. */
+  /** What keeps deckd from reading it: ASKING, ACCESSIBILITY, ALLOW, NO MENU or FAILED. */
   problem: string;
 }
 
