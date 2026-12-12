@@ -921,16 +921,18 @@ func Draw(k face.Key) (pngData []byte, overflow []face.Overflow) {
 	if k.Dim && k.Kind != face.Count { // a zero count greys its own words
 		level *= dimLevel
 	}
-	if level < 1 { // the press overlays below stay at full brightness: they answer a press
+	if level < 1 && !inlineAnswer(k) { // the press overlays below stay at full brightness: they answer a press, and
+		// so does a key answering in place (a seen chat that was dim)
 		d.c.scale(level)
 	}
 	if k.HoldFill > 0 && !isTileKind(k.Kind) { // the new styles draw their own hold (tile's rise)
 		d.holdFill(k.HoldFill)
 	}
 	switch {
-	case k.Flash != "" && isTileKind(k.Kind):
+	case k.Flash == "" || inlineAnswer(k): // a key answering in place drew its answer itself
+	case isTileKind(k.Kind):
 		d.tileFlash(k)
-	case k.Flash != "":
+	default:
 		d.flash(k)
 	}
 	seen := map[rune]bool{}

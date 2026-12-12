@@ -120,6 +120,9 @@ type flash struct {
 	// and DONE over it hid the answer (2026-12-11). A key that stays as it was still says what happened.
 	from time.Time
 	look string
+	// start is when the word began to show: a success's check draws itself in its key from then, over
+	// face.AnswerDraw (face.AnimAnswer).
+	start time.Time
 }
 
 // lookOf is what a key says, for telling whether a press changed it: its words, icon, picture, colour and marks,
@@ -974,6 +977,11 @@ type animCount struct {
 // move sets where a key is in its motion at now: a running action's circle spins, and each motion steps at its key's
 // frame rate (Fps, else the settings' frameRate), counted from the runtime's start. A key on an away deck stays still.
 func (r *Runtime) move(f face.Key, now time.Time) face.Key {
+	if f.Anim == face.AnimAnswer { // a success's check: its phase counts from its answer, in whole frames
+		step := time.Second / time.Duration(r.rateOf(f))
+		f.Phase = math.Floor(f.Phase/step.Seconds()) * step.Seconds()
+		return f
+	}
 	if f.FlashBusy && f.Anim == "" {
 		f.Anim = face.AnimSpin
 	}
@@ -1086,6 +1094,7 @@ func (r *Runtime) rateOf(f face.Key) int {
 	switch {
 	case f.Anim == "":
 		return 0
+	case f.Anim == face.AnimAnswer: // the deck's own motion, at the settings' rate whatever the key's picture runs at
 	case f.Fps > 0:
 		return f.Fps
 	}
@@ -1141,6 +1150,9 @@ func (r *Runtime) faceStill(i int, now time.Time) face.Key {
 			f.Flash, f.FlashOK, f.FlashBusy = fl.word, fl.ok, fl.busy
 			if fl.why != "" {
 				f.Subject = fl.why
+			}
+			if el := now.Sub(fl.start); fl.ok && !fl.busy && el >= 0 && el < face.AnswerDraw {
+				f.Anim, f.Phase = face.AnimAnswer, el.Seconds() // the check draws itself (render's answerCheck)
 			}
 		}
 	}
@@ -1350,10 +1362,11 @@ func (r *Runtime) finish(i int, key layout.Key, a layout.Action, out Outcome, on
 	if word == "" { // a success with no word of its own (out.OK: a failure says FAILED above)
 		word, until = quietWord(a.Kind), now.Add(QuietFor)
 	}
-	fl := flash{word: word, why: why, ok: out.OK, until: until}
+	fl := flash{word: word, why: why, ok: out.OK, until: until, start: now}
 	if out.OK && !isGate(&a) { // a success's word waits, and goes once the press changed its key; a failure, and
 		// a merge's or an apply's result (MERGED, then back to the list), show at once
 		fl.from, fl.until, fl.look = now.Add(WordWait), until.Add(WordWait), lookOf(key.Face)
+		fl.start = fl.from
 	}
 	r.flashes[key.Ident] = fl
 }
