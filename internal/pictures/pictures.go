@@ -509,7 +509,10 @@ func (p *picture) frameAt(t float64) int {
 	if len(p.frames) <= 1 || p.total <= 0 {
 		return 0
 	}
-	at := time.Duration(math.Mod(math.Max(t, 0), p.total.Seconds()) * float64(time.Second))
+	// Rounded to whole nanoseconds, then wrapped: a frame's start in float seconds came back a nanosecond short at
+	// times, which is the frame before (34 of 1,200 frames of a 24 fps animation showed twice, and the next was
+	// skipped), and the end of a loop did not wrap, so its last frame showed twice and its first was skipped.
+	at := time.Duration(math.Round(math.Max(t, 0)*float64(time.Second))) % p.total
 	return min(sort.Search(len(p.ends), func(i int) bool { return p.ends[i] > at }), len(p.frames)-1)
 }
 

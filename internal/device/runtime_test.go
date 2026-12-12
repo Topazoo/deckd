@@ -1092,3 +1092,74 @@ func TestAPictureMovesOnlyWithItsFrames(t *testing.T) {
 		t.Fatalf("an away picture moves: %+v, clock %d", f, g.r.Moving())
 	}
 }
+
+// A picture's frames step one a tick of the motion clock, though the ticks come a few milliseconds early or late: a
+// frame taken from the moment itself showed twice and skipped the next when the ticks fell near the frames' starts,
+// about seven times in ten seconds of a 24 fps video across the deck (2026-12-12).
+func TestAnAnimationStepsOneFrameATick(t *testing.T) {
+	g := newRig(t)
+	g.mu.Lock()
+	g.clock = func(k face.Key, at float64) (float64, bool) { return math.Floor(at*24) / 24, true } // a frame's start
+	start := g.now                                                                                 // the clock starts with the runtime: its ticks fall on the frames' starts
+	g.mu.Unlock()
+	g.set(3, layout.Key{Face: face.Key{Kind: face.Picture, Image: "x", Span: 1, Anim: face.AnimPlay, Fps: 24}, Ident: "pic"})
+	g.r.Frame()
+	g.r.clockStarts(start, 24)
+	every := time.Second / 24
+	jitter := []time.Duration{-9, 4, -2, 11, -12, 7, 0, -5, 3, -11} // milliseconds, late and early
+	prev := -1.0
+	for k := 1; k <= 240; k++ {
+		g.mu.Lock()
+		g.now = start.Add(time.Duration(k)*every + jitter[k%len(jitter)]*time.Millisecond)
+		g.mu.Unlock()
+		g.r.AnimFrame()
+		p := g.face(3).Phase
+		if prev >= 0 && math.Abs(p-prev-1.0/24) > 1e-6 && !(p < prev && p < 1e-6) {
+			t.Fatalf("tick %d: phase %.4f after %.4f, want one frame on", k, p, prev)
+		}
+		prev = p
+		// A whole frame drawn late between this tick and the next, for a change or the layout's second, shows this
+		// tick's frame: it showed the next one early and then held it.
+		g.mu.Lock()
+		g.now = start.Add(time.Duration(k)*every + every*7/10)
+		g.mu.Unlock()
+		g.r.Frame()
+		if p2 := g.face(3).Phase; math.Abs(p2-p) > 1e-9 {
+			t.Fatalf("tick %d: a frame between ticks moved the picture from %.4f to %.4f", k, p, p2)
+		}
+	}
+	g.r.mu.Lock()
+	missed, twice := g.r.frames.missed, g.r.frames.twice
+	g.r.mu.Unlock()
+	if missed != 0 || twice != 0 {
+		t.Errorf("ticks up to 12 ms off: %d missed, %d twice, want none", missed, twice)
+	}
+}
+
+// The frames line says how the motion clock kept time: ticks missed while the loop was busy over half a tick, and ticks
+// that came twice.
+func TestTheFramesLineCountsMissedTicks(t *testing.T) {
+	g := newRig(t)
+	g.mu.Lock()
+	start := g.now
+	g.mu.Unlock()
+	g.set(3, layout.Key{Face: face.Key{Kind: face.Picture, Image: "x", Span: 1, Anim: face.AnimPlay, Fps: 24}, Ident: "pic"})
+	g.r.Frame()
+	g.r.clockStarts(start, 24)
+	every := time.Second / 24
+	for _, at := range []time.Duration{every, 2 * every, 4 * every, 7 * every, 7*every + every/3, 8 * every, 300 * every} {
+		g.mu.Lock()
+		g.now = start.Add(at)
+		g.mu.Unlock()
+		g.r.AnimFrame()
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	found := false
+	for _, l := range g.logs {
+		found = found || strings.HasPrefix(l, "frames: ") && strings.Contains(l, "; 294 ticks missed, 1 came twice")
+	}
+	if !found {
+		t.Errorf("no frames line with the missed and doubled ticks: %q", g.logs)
+	}
+}
