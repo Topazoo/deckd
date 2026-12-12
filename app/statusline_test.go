@@ -68,3 +68,36 @@ func TestStatuslineDropsAResetTimeOfAnOddShape(t *testing.T) {
 		t.Errorf("file: %s", b)
 	}
 }
+
+// Behind a Claude apps gateway that sets a spend limit, Claude Code adds rate_limits.spend_limit: the share, its reset,
+// and (from a separate request every few minutes) the dollars spent, the limit and its period. The deck keeps them
+// all, alone or beside the other windows.
+func TestStatuslineKeepsASpendLimit(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{
+			`{"rate_limits":{"seven_day":{"used_percentage":27,"resets_at":1797289200},
+			  "spend_limit":{"used_percentage":62.8,"resets_at":1798787200,"used_usd":314.12,"limit_usd":500,"period":"monthly","x":1}}}`,
+			`{"rate_limits":{"seven_day":{"used_percentage":27,"resets_at":1797289200},"spend_limit":{"used_percentage":62.8,"resets_at":1798787200,"used_usd":314.12,"limit_usd":500,"period":"monthly"}}}`,
+		},
+		{ // the dollars have not come yet
+			`{"rate_limits":{"spend_limit":{"used_percentage":12,"resets_at":1798787200}}}`,
+			`{"rate_limits":{"spend_limit":{"used_percentage":12,"resets_at":1798787200}}}`,
+		},
+		{ // past the limit: the share runs over 100
+			`{"rate_limits":{"spend_limit":{"used_percentage":104,"used_usd":520,"limit_usd":500,"period":"weekly"}}}`,
+			`{"rate_limits":{"spend_limit":{"used_percentage":104,"used_usd":520,"limit_usd":500,"period":"weekly"}}}`,
+		},
+		{ // amounts and periods the deck cannot use are dropped, the share kept
+			`{"rate_limits":{"spend_limit":{"used_percentage":40,"used_usd":-3,"limit_usd":0,"period":"hourly"}}}`,
+			`{"rate_limits":{"spend_limit":{"used_percentage":40}}}`,
+		},
+	} {
+		dir := t.TempDir()
+		if !keepUsage(strings.NewReader(c.in), dir) {
+			t.Fatalf("nothing written for %s", c.in)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, "statusline.json")); string(b) != c.want {
+			t.Errorf("file:\n got  %s\n want %s", b, c.want)
+		}
+	}
+}
