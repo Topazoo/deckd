@@ -228,7 +228,7 @@ subscribed to it. Times are RFC 3339, and one that is not known is left out.
 | --- | --- |
 | `id` | the same while the chat offers it |
 | `chat` | the chat's `id` |
-| `kind` | `merge`, `apply`, `approve`, `deploy`, `release`, `sso`, `script` or `command` |
+| `kind` | what the chat offered: `merge` (`gh pr merge`), `apply` (an Atlantis apply), `approve` (`gh pr review --approve`), `deploy` (`gh workflow run`), `release` (`gh release create`), `sso` (`aws sso login`), `script`, `command` (anything else), `deployment` (a GitHub run waiting for your approval) or `batch` (several merges or applies in one line) |
 | `verb` | what deckd's key says it does: MERGE, APPLY, RUN... |
 | `text` | the command, without the `! ` |
 | `ready` | deckd's checks pass: a hold on its key on COMMANDS would run it now |
@@ -255,7 +255,7 @@ subscribed to it. Times are RFC 3339, and one that is not known is left out.
 | `sharing` | Zoom: `on` or `off`; `""` when deckd cannot tell |
 | `canLeave` | the call shows a way to leave |
 | `since` | when deckd first saw it |
-| `problem` | what keeps deckd from reading it: `ASKING`, `ACCESSIBILITY` or `ALLOW` |
+| `problem` | what keeps deckd from reading it: `ASKING` (macOS is asking whether it may), `ACCESSIBILITY` or `ALLOW` (a permission is off), `NO MENU` (Zoom shows no meeting menu) or `FAILED` |
 
 | `granola` | the Granola meeting notes app |
 | --- | --- |

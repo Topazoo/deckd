@@ -154,7 +154,7 @@ type PullRequest struct {
 type Command struct {
 	ID    string // the same while the chat offers it
 	Chat  string // the chat's ID
-	Kind  string // merge, apply, approve, deploy, release, sso, script or command
+	Kind  string // merge, apply, approve, deploy, release, sso, script, command, deployment or batch (docs/protocol.md)
 	Verb  string // what deckd's key says it does: MERGE, APPLY, RUN...
 	Text  string // the command, without the "! "
 	Ready bool   // deckd's checks pass: a hold on its key would run it now
@@ -188,7 +188,7 @@ type Call struct {
 	Sharing  string    // zoom: on or off; "" when deckd cannot tell
 	CanLeave bool      // the call shows a way to leave
 	Since    time.Time // when deckd first saw it
-	Problem  string    // what keeps deckd from reading it: ASKING, ACCESSIBILITY or ALLOW
+	Problem  string    // what keeps deckd from reading it: ASKING, ACCESSIBILITY, ALLOW, NO MENU or FAILED
 }
 
 // GranolaApp is the Granola meeting notes app.

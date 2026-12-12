@@ -224,7 +224,7 @@ class Command:
     def __init__(self, d: dict) -> None:
         self.id: str = d.get("id", "")  # the same while the chat offers it
         self.chat: str = d.get("chat", "")  # the chat's id
-        self.kind: str = d.get("kind", "")  # merge, apply, approve, deploy, release, sso, script or command
+        self.kind: str = d.get("kind", "")  # merge, apply, approve, deploy, release, sso, script, command, deployment or batch (docs/protocol.md)
         self.verb: str = d.get("verb", "")  # what deckd's key says it does: MERGE, APPLY, RUN...
         self.text: str = d.get("text", "")  # the command, without the "! "
         self.ready: bool = d.get("ready", False)  # deckd's checks pass: a hold on its key would run it now
@@ -267,7 +267,7 @@ class Call:
         self.sharing: str = d.get("sharing", "")  # zoom: on or off; "" when deckd cannot tell
         self.can_leave: bool = d.get("canLeave", False)
         self.since: Optional[datetime.datetime] = _time(d.get("since"))
-        self.problem: str = d.get("problem", "")  # what keeps deckd from reading it: ASKING, ACCESSIBILITY or ALLOW
+        self.problem: str = d.get("problem", "")  # what keeps deckd from reading it: ASKING, ACCESSIBILITY, ALLOW, NO MENU or FAILED
 
 
 class GranolaApp:
