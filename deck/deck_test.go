@@ -120,7 +120,7 @@ func TestAnExtensionInGo(t *testing.T) {
 		t.Fatalf("a dry run: %+v, ran %v", o, ran)
 	}
 	// a press on a key no longer drawn
-	if o := pressed(false)(t.Context(), wire.Env{}, wire.Action{ID: "page:gone\x00x"}); o.OK || o.Word != "GONE" {
+	if o := pressed(pressKind)(t.Context(), wire.Env{}, wire.Action{ID: "page:gone\x00x"}); o.OK || o.Word != "GONE" {
 		t.Fatalf("a key gone: %+v", o)
 	}
 }
@@ -129,7 +129,7 @@ func TestAnExtensionInGo(t *testing.T) {
 func TestAPageDrawnAgainLetsGoOfOldPresses(t *testing.T) {
 	own("page:x", []Key{{Title: "A", OnPress: func() string { return "A" }}}, []string{"x/a"})
 	own("page:x", []Key{{Title: "B", OnPress: func() string { return "B" }}}, []string{"x/b"})
-	if handlerOf("page:x\x00x/a", false) != nil || handlerOf("page:x\x00x/b", false)() != "B" {
+	if handlerOf("page:x\x00x/a", pressKind) != nil || handlerOf("page:x\x00x/b", pressKind)() != "B" {
 		t.Fatal("old presses kept, or new ones lost")
 	}
 }
@@ -197,5 +197,24 @@ func TestWhatAKeyReads(t *testing.T) {
 	}
 	if !slices.Contains(Icons(), "cloud") || Program("sh") != "/bin/sh" {
 		t.Fatal("icons and programs")
+	}
+}
+
+// A key's OnDoubleTap goes to deckd as its double tap, of a tap's kind, and two taps run it, not OnPress.
+func TestADoubleTapInGo(t *testing.T) {
+	keys := own("tile:twice", []Key{{Title: "COUNT", OnPress: func() string { return "ONCE" }, OnDoubleTap: func() string { return "TWICE" }}},
+		[]string{"twice"})
+	w := keys[0]
+	if w.DoubleTap == nil || w.DoubleTap.Kind != doubleKind || w.Tap == nil || w.Tap.Kind != pressKind {
+		t.Fatalf("tap %+v, double tap %+v", w.Tap, w.DoubleTap)
+	}
+	if o := pressed(doubleKind)(t.Context(), wire.Env{}, *w.DoubleTap); !o.OK || o.Word != "TWICE" {
+		t.Fatalf("two taps: %+v", o)
+	}
+	if o := pressed(pressKind)(t.Context(), wire.Env{}, *w.Tap); !o.OK || o.Word != "ONCE" {
+		t.Fatalf("one tap: %+v", o)
+	}
+	if w := own("tile:once", []Key{{Title: "ONCE", OnPress: func() string { return "" }}}, []string{"once"})[0]; w.DoubleTap != nil {
+		t.Fatalf("a key with no double tap: %+v", w.DoubleTap)
 	}
 }

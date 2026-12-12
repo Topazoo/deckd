@@ -46,7 +46,7 @@ PROTOCOL = 1
 # What a key may say about itself: how it looks, and what a press does.
 LOOKS = ("title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "hold_for", "refresh",
          "id")
-DOES = ("opens", "link", "copy", "on_press", "on_hold")
+DOES = ("opens", "link", "copy", "on_press", "on_hold", "on_double_tap")
 STYLES = {"button": "", "number": "count", "note": "label", "picture": "picture"}
 STATUSES = {"idle": "", "your-turn": "turn", "decide": "decide", "busy": "work", "stuck": "stall", "done": "ok",
             "alert": "notice", "warning": "warn"}
@@ -66,7 +66,7 @@ def _settle(got: Any) -> Any:
     return got
 
 
-_ASYNC_OK = ("on_press", "on_hold")
+_ASYNC_OK = ("on_press", "on_hold", "on_double_tap")
 
 
 def _check_not_async(owner: str, name: str, value: Any) -> None:
@@ -542,7 +542,8 @@ class Extension:
             self._cache = os.path.join(os.path.expanduser("~"), ".deckd", "extensions", self.name or "extension")
             self._reply(mid, _drop({"protocol": PROTOCOL, "version": self._version, "tiles": list(self.tiles),
                                     "pages": list(self.pages),
-                                    "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"}],
+                                    "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"},
+                                                {"kind": "doubletap", "effect": "go"}],
                                     "subscribe": _SUBSCRIBE, "layouts": self._layouts()}))
         elif method == "initialized":
             with self._lock:
@@ -578,7 +579,8 @@ class Extension:
             return
         with self._lock:
             pair = self._handlers.get(key_id)
-        fn = pair[0 if kind == "press" else 1] if pair else None
+        which = {"press": 0, "hold": 1, "doubletap": 2}.get(kind)
+        fn = pair[which] if pair and which is not None else None
         if fn is None:
             self._reply(mid, {"ok": False, "word": "GONE"})  # the key changed under the press
             return
@@ -669,7 +671,7 @@ class Extension:
         hold_for = look["hold_for"] or 0
         if not 0 <= hold_for <= 5:
             raise ValueError(f"{key_id}: hold_for {hold_for}: 0 to 5 seconds")
-        on_press, on_hold = _handler(k, "on_press"), _handler(k, "on_hold")
+        on_press, on_hold, on_double = _handler(k, "on_press"), _handler(k, "on_hold"), _handler(k, "on_double_tap")
         face = _drop({"kind": STYLES[style], "icon": look["icon"] or "", "words": _str(look["title"]),
                       "state": _str(look["subtitle"]), "lane": STATUSES[status], "dim": bool(look["dim"]),
                       "spin": bool(look["spin"])})
@@ -703,6 +705,8 @@ class Extension:
             key["tap"] = {"kind": "copy", "text": str(acts["copy"])}
         elif on_press is not None:
             key["tap"] = {"kind": "press", "id": key_id}
+        if on_double is not None:  # two taps in a row: deckd waits a moment after a tap for a second
+            key["doubleTap"] = {"kind": "doubletap", "id": key_id}
         if on_hold is not None:
             key["hold"] = {"kind": "hold", "id": key_id}
             if hold_for:
@@ -710,7 +714,7 @@ class Extension:
             if not face.get("state"):
                 secs = hold_for or 1
                 face["state"] = f"HOLD {secs:g} SECOND" + ("" if secs == 1 else "S")
-        self._handlers[key_id] = (on_press, on_hold)
+        self._handlers[key_id] = (on_press, on_hold, on_double)
         if look["refresh"]:
             self._due[where] = min(self._due.get(where, float("inf")), time.monotonic() + float(look["refresh"]))
         return key

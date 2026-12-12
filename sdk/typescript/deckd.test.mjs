@@ -59,6 +59,10 @@ function rig(ext, t) {
       const id = r.send("action/run", { kind: hold ? "hold" : "press", id: keyId, dryRun }, true);
       return (await r.expect(id)).result;
     },
+    async run(kind, keyId) {
+      const id = r.send("action/run", { kind, id: keyId }, true);
+      return (await r.expect(id)).result;
+    },
     async stop() {
       const id = r.send("shutdown", undefined, true);
       await r.expect(id);
@@ -85,7 +89,7 @@ test("a counter declared as keys and a page", async (t) => {
   ext.onStart(() => started.push({ ...ext.settings }));
   const r = rig(ext, t);
   assert.deepEqual(await r.start({ start: 5 }), { protocol: 1, version: "1.0", tiles: ["count"], pages: ["counter"],
-    actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }],
+    actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }, { kind: "doubletap", effect: "go" }],
     subscribe: ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "tabs", "meetings", "mac"] });
   assert.deepEqual((await r.expect("tiles/set")).params, { tile: "count", keys: [{
     face: { kind: "count", words: "5", state: "COUNTED", mark: "page" }, id: "count", tap: { kind: "page", page: "counter" } }] });
@@ -291,6 +295,27 @@ test("a key's own answer: a picture or an animation in place of deckd's check", 
     process.env.HOME = old;
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("a double tap: onDoubleTap runs on two taps, onPress on one", async (t) => {
+  const ext = new Extension();
+  const box = { taps: 0, doubles: 0 };
+  ext.tile("count", () => ({ title: "COUNT", onPress: () => { box.taps++; return "ONCE"; }, onDoubleTap: () => { box.doubles++; return "TWICE"; } }));
+  ext.tile("plain", () => ({ title: "PLAIN", onPress: () => {} }));
+  const r = rig(ext, t);
+  await r.start();
+  const got = {};
+  for (let i = 0; i < 2; i++) {
+    const p = (await r.expect("tiles/set")).params;
+    got[p.tile] = p.keys[0];
+  }
+  assert.deepEqual(got.count.doubleTap, { kind: "doubletap", id: "count" });
+  assert.deepEqual(got.count.tap, { kind: "press", id: "count" });
+  assert.equal(got.plain.doubleTap, undefined);
+  assert.deepEqual(await r.run("doubletap", "count"), { ok: true, word: "TWICE" });
+  assert.deepEqual(await r.run("press", "count"), { ok: true, word: "ONCE" });
+  assert.deepEqual(box, { taps: 1, doubles: 1 });
+  await r.stop();
 });
 
 test("png holds the pixels", () => {

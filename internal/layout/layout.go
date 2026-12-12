@@ -89,6 +89,9 @@ type Key struct {
 	// hold does nothing now. Held past a tap, the key shows it and does nothing, where a key with no hold would fire
 	// its tap: six holds on a merge that needed an approval each copied the command and went to its chat.
 	NoHold *Refusal `json:"noHold,omitempty"`
+	// DoubleTap is what two taps in a row do, in place of Tap twice (a tap's reach: never a Do). The deck waits a moment
+	// after a tap on a key with one, to see whether a second comes (device.DoubleWait).
+	DoubleTap *Action `json:"doubleTap,omitempty"`
 	// Answer is the name of a picture (package pictures) a press that worked shows where the key's icon was, in place
 	// of the deck's check: an extension's own answer (wire.Key.Answer).
 	Answer string `json:"answer,omitempty"`

@@ -130,6 +130,7 @@ A key:
 | `face` | what it shows (below) |
 | `tap` | what a short press does: an action (below) |
 | `hold` | what a completed hold does |
+| `doubleTap` | what two taps in a row do, in place of `tap` twice: an action of effect go, as a tap's is. deckd waits 250 ms after a tap on a key with one, to see whether a second comes; a key with none fires at once. Its action kind is one the manifest lists (`doubletap` in the libraries) |
 | `holdMs` | how long the hold takes, in milliseconds: 1000 when left out or 0, and 5000 at most. Say it in the bottom line (HOLD 1 SECOND) |
 | `noHold` | on a key with no hold where a hold is what you would try: `{"word": "CAN'T CLEAR", "why": "OFFLINE"}`. A press held past a tap shows it and does nothing |
 | `answer` | what a press that worked shows where the key's icon was for 2 seconds, in place of deckd's check, with the press's `word` under it: `{"image": ...}` or `{"frames": [...], "fps": 12}`, each an address as a face's `image` takes, played from the first frame |

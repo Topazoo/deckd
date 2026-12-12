@@ -42,8 +42,11 @@ type Key struct {
 	Copy    string        // a tap puts this text on the clipboard
 	OnPress func() string // a tap runs this; it may return a word the key shows for a moment, such as "ADDED"
 	OnHold  func() string // a completed hold runs this: for anything that changes something. The key says HOLD 1 SECOND when Subtitle is empty
-	HoldFor time.Duration // how long the hold takes: one second when 0, five at most
-	Answer  *Animation    // what a press that worked shows where the icon was, in place of deckd's check, with OnPress's word under it: one frame is a picture
+	// OnDoubleTap runs on two taps in a row, in place of OnPress twice; it may return a word, as OnPress does. A key
+	// with one waits a moment after a tap to see whether a second comes, so its OnPress runs that much later.
+	OnDoubleTap func() string
+	HoldFor     time.Duration // how long the hold takes: one second when 0, five at most
+	Answer      *Animation    // what a press that worked shows where the icon was, in place of deckd's check, with OnPress's word under it: one frame is a picture
 
 	// ID names what the key is about, unique on its page; when empty deckd makes one from the title. When the key in a
 	// place gets another ID, deckd ignores presses on it for a moment, so a press meant for the old key never acts on

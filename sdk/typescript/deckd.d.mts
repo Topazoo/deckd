@@ -45,6 +45,9 @@ export interface Key {
   onPress?: Handler;
   /** A completed hold runs this: for anything that changes something. The key says HOLD 1 SECOND when it has no subtitle. */
   onHold?: Handler;
+  /** Two taps in a row run this, in place of onPress twice; it may return a word. A key with one waits a moment after
+   * a tap to see whether a second comes, so its onPress runs that much later. */
+  onDoubleTap?: Handler;
   /** How long the hold takes, in seconds: one when not given, five at most. */
   holdFor?: number;
   /** Draw the key again every so many seconds, for a key that shows time passing. */

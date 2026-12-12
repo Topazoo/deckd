@@ -76,7 +76,7 @@ func Problems(k Key) []string {
 	for _, p := range []struct {
 		what string
 		a    *Action
-	}{{"tap", k.Tap}, {"hold", k.Hold}} {
+	}{{"tap", k.Tap}, {"hold", k.Hold}, {"doubleTap", k.DoubleTap}} {
 		if p.a != nil && p.a.Kind == kindOpen && !config.WebURL(p.a.Link) {
 			out = append(out, p.what+": "+strconv.Quote(p.a.Link)+" is not an https link")
 		}

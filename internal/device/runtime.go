@@ -38,11 +38,14 @@ const (
 	SentMax   = 2 * time.Minute  // an apply waits this long for Atlantis to report, then says CHECK PR
 	ApplyMax  = 10 * time.Minute // ...or this long while Atlantis says the apply is in progress
 	SayFor    = 5 * time.Second
-	CancelFor = time.Second             // CANCELLED, after a hold let go before it fired
-	QuietFor  = time.Second             // the word of an action that succeeded without one (quietWord)
-	WordWait  = 150 * time.Millisecond  // a success's word waits this long: a key that changes in it shows none
-	AnswerFor = 2 * time.Second         // a key's own answer to a press that worked (layout.Key.Answer)
-	AsideFor  = 1500 * time.Millisecond // SET ASIDE, where the chat was, after the finger lifts
+	CancelFor = time.Second            // CANCELLED, after a hold let go before it fired
+	QuietFor  = time.Second            // the word of an action that succeeded without one (quietWord)
+	WordWait  = 150 * time.Millisecond // a success's word waits this long: a key that changes in it shows none
+	AnswerFor = 2 * time.Second        // a key's own answer to a press that worked (layout.Key.Answer)
+	// DoubleWait is how long a key with a double tap waits after a tap for a second (layout.Key.DoubleTap). Other
+	// keys fire at once.
+	DoubleWait = 250 * time.Millisecond
+	AsideFor   = 1500 * time.Millisecond // SET ASIDE, where the chat was, after the finger lifts
 )
 
 // Outcome is what an action did (layout.Outcome, kept here under its old name).
@@ -236,7 +239,8 @@ type Runtime struct {
 	timedHome time.Time // when a page last went home on its own (ViewTimeout), not by a press
 	press     [layout.N]*press
 	view      layout.View
-	flashes   map[string]flash // by ident
+	flashes   map[string]flash   // by ident
+	taps      map[int]pendingTap // a tap on a key with a double tap, waiting DoubleWait for a second, by place
 	says      map[int]sayFace
 	inflight  map[string]bool // one shot: idents with an action running or waiting for its read-back
 	pend      map[string]pending
@@ -292,7 +296,7 @@ func New(cfg Config) *Runtime {
 		cfg.Layout = layout.Layout
 	}
 	r := &Runtime{cfg: cfg, ctxAt: map[string]int{}, ctxDev: map[string]string{}, sent: map[string]string{},
-		flashes: map[string]flash{}, says: map[int]sayFace{}, inflight: map[string]bool{},
+		flashes: map[string]flash{}, taps: map[int]pendingTap{}, says: map[int]sayFace{}, inflight: map[string]bool{},
 		pend: map[string]pending{}, dirty: make(chan struct{}, 1), actions: make(chan func(), 64),
 		devices: map[string]*device{}, shownOn: map[string]bool{}, askedOn: map[string]bool{},
 		gone: map[string]bool{}, backAt: map[string]time.Time{}}
@@ -639,6 +643,7 @@ func (r *Runtime) keyUp(ctx string) {
 	now := r.cfg.Now()
 	r.lastPress = now
 	var tap *layout.Action
+	tapped := false // released as a tap: on a key with a double tap, the first waits for a second, the second runs it
 	switch {
 	case p != nil && p.fired && doneAtOnce(p.key.Hold) != "":
 		// the key it was on has left (a chat set aside leaves home): its word stays a moment where it was
@@ -657,7 +662,19 @@ func (r *Runtime) keyUp(ctx string) {
 		// a hold on a key that cannot hold now: why stays a moment, and the tap does not fire
 		r.says[i] = sayFace{f: noHoldFace(p.key), until: now.Add(SayFor), ident: p.key.Ident, on: r.view.Entered}
 	default:
-		tap = p.key.Tap
+		tap, tapped = p.key.Tap, true
+		if p.key.DoubleTap != nil {
+			if pt, ok := r.taps[i]; ok && pt.key.Ident == p.key.Ident && now.Before(pt.until) {
+				delete(r.taps, i)
+				tap = p.key.DoubleTap // the second tap: the key's double tap, not its tap twice
+			} else {
+				r.taps[i] = pendingTap{key: p.key, until: now.Add(DoubleWait)}
+				tap = nil // the first: frame runs it once DoubleWait passes with no second
+			}
+		}
+	}
+	if !tapped {
+		delete(r.taps, i) // a second press that was held, or came to nothing, takes the waiting tap with it
 	}
 	key := layout.Key{}
 	if p != nil {
@@ -879,7 +896,21 @@ func (r *Runtime) frame() {
 		}
 	}
 	r.moving = moving
+	var taps []int // waiting taps whose second never came: they run now, if their key is still in its place
+	var tapKeys []layout.Key
+	for i, pt := range r.taps {
+		if r.press[i] != nil || now.Before(pt.until) {
+			continue // a second press is under way, or the wait is not over
+		}
+		delete(r.taps, i)
+		if r.keys[i].Ident == pt.key.Ident && pt.key.Tap != nil {
+			taps, tapKeys = append(taps, i), append(tapKeys, pt.key)
+		}
+	}
 	r.mu.Unlock()
+	for j, i := range taps {
+		r.act(i, tapKeys[j], tapKeys[j].Tap)
+	}
 	for _, i := range fire {
 		r.mu.Lock()
 		p := r.press[i]
@@ -1462,4 +1493,10 @@ func (r *Runtime) View() layout.View {
 
 func setImage(ctx string, png []byte) map[string]any {
 	return map[string]any{"event": "setImage", "context": ctx, "payload": map[string]any{"image": "data:image/png;base64," + b64(png), "target": 0}}
+}
+
+// pendingTap is a tap on a key with a double tap, waiting until for a second tap: the key as it was pressed.
+type pendingTap struct {
+	key   layout.Key
+	until time.Time
 }

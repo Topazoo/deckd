@@ -138,7 +138,8 @@ class ExtensionTest(unittest.TestCase):
         deck = Deck(ext)
         m = deck.start(settings={"start": 5})
         self.assertEqual(m, {"protocol": 1, "version": "1.0", "tiles": ["count"], "pages": ["counter"],
-                             "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"}],
+                             "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"},
+                                         {"kind": "doubletap", "effect": "go"}],
                              "subscribe": ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola",
                                            "slack", "tabs", "meetings", "mac"]})
         tile = deck.expect("tiles/set")["params"]
@@ -313,6 +314,44 @@ class ExtensionTest(unittest.TestCase):
         self.assertEqual(deck.expect("tiles/set", timeout=2)["params"]["keys"][0]["face"]["words"], "2", "refresh")
         deck.stop()
 
+
+    def test_a_double_tap(self) -> None:
+        ext = deckd.Extension()
+        box = {"taps": 0, "doubles": 0}
+
+        @ext.tile
+        class Count(deckd.Key):
+            title = "COUNT"
+
+            def on_press(self):
+                box["taps"] += 1
+                return "ONCE"
+
+            def on_double_tap(self):
+                box["doubles"] += 1
+                return "TWICE"
+
+        @ext.tile
+        class Plain(deckd.Key):
+            title = "PLAIN"
+
+            def on_press(self):
+                return None
+
+        deck = Deck(ext)
+        deck.start()
+        got = {}
+        for _ in range(2):
+            p = deck.expect("tiles/set")["params"]
+            got[p["tile"]] = p["keys"][0]
+        self.assertEqual(got["count"]["doubleTap"], {"kind": "doubletap", "id": "count"})
+        self.assertEqual(got["count"]["tap"], {"kind": "press", "id": "count"})
+        self.assertNotIn("doubleTap", got["plain"])
+        i = deck.send("action/run", {"kind": "doubletap", "id": "count"}, request=True)
+        self.assertEqual(deck.expect(str(i))["result"], {"ok": True, "word": "TWICE"})
+        self.assertEqual(deck.press("count"), {"ok": True, "word": "ONCE"})
+        self.assertEqual(box, {"taps": 1, "doubles": 1})
+        deck.stop()
 
     def test_a_keys_own_answer(self) -> None:
         ext = deckd.Extension()
