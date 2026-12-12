@@ -40,8 +40,10 @@ func chatKeys(cmd string) string {
 }
 
 // typeIntoTab types its second argument into the Terminal tab whose tty is its first, and says whether it found the
-// tab. Both come in as arguments, never inside the script's text.
+// tab. Both come in as arguments, never inside the script's text. With Terminal not running it says so and starts
+// nothing: telling an app that is not running starts it.
 const typeIntoTab = `on run argv
+  if application "Terminal" is not running then return "notrunning"
   set want to item 1 of argv
   tell application "Terminal"
     repeat with w in windows
@@ -225,7 +227,11 @@ func typeIntoChat(ctx context.Context, e *Env, s live.SessionSnap, line string) 
 	if err != nil {
 		return Result{Word: "NO TERMINAL", Cmd: cmd, Out: string(out) + " " + err.Error()}
 	}
-	if strings.TrimSpace(string(out)) != "ok" {
+	switch strings.TrimSpace(string(out)) {
+	case "ok":
+	case "notrunning":
+		return Result{Word: "NO TERMINAL", Cmd: cmd}
+	default:
 		return Result{Word: "NO TAB", Cmd: cmd}
 	}
 	return Result{OK: true, Word: "RUNNING", Cmd: cmd, Lines: []string{"RUNNING IT", "IN THE CHAT"}}

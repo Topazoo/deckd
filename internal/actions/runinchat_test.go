@@ -103,6 +103,7 @@ func TestRunInChatRefuses(t *testing.T) {
 		{name: "another tty", psOut: "S+   ttys005", want: "NOT AT PROMPT"},
 		{name: "gone", psOut: "", want: "NOT AT PROMPT"},
 		{name: "tab not found", osaOut: "none", want: "NO TAB", typed: true},
+		{name: "terminal not running", osaOut: "notrunning", want: "NO TERMINAL", typed: true},
 	}
 	for _, c := range cases {
 		s := waitingChat()
@@ -406,5 +407,14 @@ func TestAMergeTheDeckRanSaysMerged(t *testing.T) {
 	env2.Exec = env.Exec
 	if out := env2.Perform(context.Background(), act, true); out.OK || out.Word != "ALREADY MERGED" || ran != 1 {
 		t.Fatalf("merged before the hold: %+v, ran %d", out, ran)
+	}
+}
+
+// The script that types into a chat asks whether Terminal runs before it tells Terminal anything: telling an app that
+// is not running starts it.
+func TestTypingAsksWhetherTerminalRunsFirst(t *testing.T) {
+	check, tell := strings.Index(typeIntoTab, `if application "Terminal" is not running`), strings.Index(typeIntoTab, `tell application "Terminal"`)
+	if check < 0 || tell < 0 || check > tell {
+		t.Fatalf("typeIntoTab tells Terminal before asking whether it runs:\n%s", typeIntoTab)
 	}
 }

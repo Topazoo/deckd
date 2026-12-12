@@ -172,6 +172,28 @@ func TestRaiseChecksTheTtyAndAppsAreAllowListed(t *testing.T) {
 	}
 }
 
+// A chat key's tap asks whether Terminal runs before it tells Terminal anything: telling an app that is not running
+// starts it. With Terminal closed (the chat runs in another terminal) the key says NO TERMINAL and nothing starts.
+func TestRaiseLeavesTerminalClosed(t *testing.T) {
+	env, calls := testEnv(t)
+	env.Run.Output = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		*calls = append(*calls, call{name: name, args: args})
+		return []byte("NOTRUNNING\n"), nil
+	}
+	out := env.Perform(context.Background(), layout.Action{Kind: "raise", Tty: "ttys001"}, false)
+	if out.OK || out.Word != "NO TERMINAL" {
+		t.Fatalf("%+v", out)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("%+v", *calls)
+	}
+	script := (*calls)[0].args[len((*calls)[0].args)-1]
+	check, tell := strings.Index(script, `if application "Terminal" is not running`), strings.Index(script, `tell application "Terminal"`)
+	if check < 0 || tell < 0 || check > tell {
+		t.Fatalf("the script tells Terminal before asking whether it runs:\n%s", script)
+	}
+}
+
 func TestDryRunRunsNothing(t *testing.T) {
 	env, calls := testEnv(t)
 	env.DryRun = true

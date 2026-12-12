@@ -101,12 +101,15 @@ func runScriptHold(ctx context.Context, e *Env, a layout.Action) Result {
 	return Result{OK: true, Word: "DONE", Cmd: cmd, Out: string(out)}
 }
 
-// raise brings the Terminal window forward and selects the tab on this tty.
+// raise brings the Terminal window forward and selects the tab on this tty. It asks first whether Terminal runs:
+// telling an app that is not running starts it, so a chat in another terminal (iTerm2, Ghostty) started Terminal,
+// hidden, and the key said NO TAB (Mac integrations review, 2026-12-11).
 func raise(ctx context.Context, e *Env, a layout.Action) Result {
 	if !ttyRx.MatchString(a.Tty) {
 		return Result{Word: "NO TAB"}
 	}
-	script := `tell application "Terminal"
+	script := `if application "Terminal" is not running then return "NOTRUNNING"
+tell application "Terminal"
   repeat with w in windows
     repeat with t in tabs of w
       if tty of t is "/dev/` + a.Tty + `" then
@@ -127,10 +130,13 @@ end tell`
 	if err != nil {
 		return Result{Word: "NO TERMINAL", Cmd: cmd, Out: string(out) + " " + err.Error()}
 	}
-	if strings.TrimSpace(string(out)) != "ok" {
-		return Result{Word: "NO TAB", Cmd: cmd}
+	switch strings.TrimSpace(string(out)) {
+	case "ok":
+		return Result{OK: true, Cmd: cmd}
+	case "NOTRUNNING":
+		return Result{Word: "NO TERMINAL", Cmd: cmd}
 	}
-	return Result{OK: true, Cmd: cmd}
+	return Result{Word: "NO TAB", Cmd: cmd}
 }
 
 // app brings an allowed app forward (the 1Password prompt).

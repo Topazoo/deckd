@@ -7,7 +7,8 @@ and makes the usual next step one press:
 
 - **Coding-agent chats** (Claude Code today): which chat is asking you something, waiting on a permission, stopped
   on a usage limit or error, finished, or still working; a press brings its Terminal tab forward, and a hold runs a
-  command the chat left you in that chat.
+  command the chat left you in that chat. Both work with chats in macOS's Terminal app; a chat in another terminal
+  (iTerm2, Ghostty) shows its state, and a press on it says NO TERMINAL.
 - **Pull requests, Terraform plans and deployments**: checks, reviews, review-bot verdicts, Atlantis plans, and GitHub
   Actions runs waiting for your approval; merge, apply or approve with a hold when they are ready.
 - **AWS**: sign-in state and a key per role, each opening the console in that role.
