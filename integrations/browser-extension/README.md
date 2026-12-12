@@ -57,8 +57,8 @@ deckd writes, not this one.
 
 `deckd bundle -extension-zip deckd-calls.zip` writes the zip the Chrome Web Store takes: these files and the icons,
 with the manifest's `key` left out, since the store gives the extension an id of its own. The store's listing links
-to [the privacy policy](../../docs/privacy.md). A copy installed from the store has the store's id, which deckd does
-not accept yet; until it does, load the extension unpacked as above.
+to [the privacy policy](../../docs/privacy.md). A copy installed from the store has the store's id, which deckd
+accepts as well. Until the store publishes the extension, load it unpacked as above.
 
 ## Checks
 

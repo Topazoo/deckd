@@ -1,8 +1,9 @@
 # Security
 
 deckd runs on your Mac, reads what your Claude Code sessions are doing, and can run a few things for you when
-you hold a key: a `gh pr merge`, an Atlantis apply, an approval of a deployment that waits for you, an AWS SSO
-sign-in, a new Claude Code session from a copied link.
+you hold a key: a `gh pr merge`, an Atlantis apply, an approval of a deployment that waits for you, a command typed
+into the chat that left it, leaving a call. A tap opens things, works your own call's controls, and can start an AWS
+SSO sign-in or a new Claude Code session from a copied link.
 This page says what it reads, what it can change, what it trusts, and how each of those is checked.
 
 ## Reporting a problem
@@ -22,10 +23,16 @@ Only the latest release is supported.
 | Your pull requests | `gh` (your own sign-in; the deck never sees the token) | PR status and gates |
 | GitHub Actions runs a chat links to | `gh api` (your own sign-in): the run, its environments waiting for review, and its review history; for an environment that waits on a review GitHub will not take from you, your permission on the repository and whether the environment lets admins past its rules | whether a run waits for your approval, or for you to start it on GitHub as an admin, and whether yours went in |
 | Your browser tabs: title and address | AppleScript, only in the browsers your settings name (`browser`, `browsers`); incognito windows of Chrome and the browsers built on it are left out | the tabs page, and a link opening in the tab that already shows it |
+| A call in Zoom: its Meeting menu | AppleScript through System Events, which needs Accessibility | the call keys |
+| A Meet or Teams call in Safari: the call's button labels | Accessibility, only in the call's tab on show in its window, found among the tabs read above | the call keys |
+| A Meet or Teams call in Chrome and other Chromium browsers | the deckd calls extension, paired on the deck ([the network](#the-network)) | the call keys |
+| Slack's unread badge, and which app is in front | `lsappinfo` | the Slack key, and whether a chat's tab is in front |
+| The Mac's input volume | AppleScript's Standard Additions | the MIC key |
+| Which apps take audio input | macOS's audio system (macOS 14.2 and later) | whether Granola is recording |
 | When your AWS sign-in runs out | `expiresAt` in `~/.aws/sso/cache`; the token itself is never kept or logged | the sign-in key |
 | Idle time and screen lock | `ioreg` | the away face, and nothing runs while the screen is locked; while it is locked or no deckd key shows, the deck reads less: no browser, mic or call scripts, and Terminal's front tab at most once a minute |
 | The time zone | where `/etc/localtime` points, after the Mac wakes | to restart deckd when you travelled, so times show in the new zone |
-| The clipboard | only when you tap START, at most 2 KB, kept in memory | to see whether it holds a link a launcher takes |
+| The clipboard | only when you tap a launcher's key on NEW CHAT, at most 2 KB, kept in memory | to see whether it holds a link the launcher takes |
 | Your calendar's meetings | its iCalendar feed, whose address is in the Keychain item "deckd calendar" | the MEETINGS page and the JOIN key |
 | Your gallery's pictures | the https addresses and files your settings' `gallery` lists; an https one is fetched by `curl` (https only, redirects too, at most 8 MB and 30 s) the first time it shows, and kept in `~/.deckd/gallery` | the gallery page |
 | Your settings | `~/.config/deckd/config.json` | everything that belongs to you |
@@ -35,10 +42,12 @@ Only the latest release is supported.
 Every action has one of three reaches, enforced in `internal/actions`:
 
 - **Look** stays inside the deck: views, flashes, refreshes.
-- **Go** brings something forward or puts text on your clipboard: a Terminal tab, a web page, a file, an app. Its
+- **Go** brings something forward or puts text on your clipboard: a Terminal tab, a web page, a file, an app. It
+  also works your own call's controls (mute, camera, hand, Zoom's share picker, the Mac's mic) and starts an AWS SSO
+  sign-in in your browser, where the approval stays yours, or a Claude Code session in a new Terminal window. Its
   receipt is written when it can be; a Go still runs when it cannot (a full disk), unlike a Do.
-- **Do** changes something outside: a merge, an apply, a sign-in, a new session, a script's own command, a command
-  typed into a chat.
+- **Do** changes something outside: a merge, an apply, an approval, a script's own command, a command typed into a
+  chat, leaving a call, a Granola recording, keeping the Mac awake, pairing a browser, auto-approve.
 
 A tap can only Look or Go. A **Do** runs only from a completed hold, and these checks all apply:
 
@@ -46,30 +55,40 @@ A tap can only Look or Go. A **Do** runs only from a completed hold, and these c
    hold is cancelled. You cannot be tricked into confirming something that just appeared. Words an action leaves on a
    key (APPROVED IN THE CHAT) cover its place for a moment; a key that moves in under them, as a list closes up,
    takes no press until the words have gone and it has shown for those 1.5 seconds.
-2. A hold fires once. The key says SENT until the result is read back.
+2. A hold fires once. While it runs, the key shows a turning ring and what it is doing (MERGING, APPLYING, RUNNING)
+   until the result is read back.
 3. Nothing runs while the screen is locked (as macOS reports it through `ioreg`), and the first press after you
    have been away only wakes the deck.
 4. A receipt is written to `~/.deckd/receipts.jsonl` before the action runs. If it cannot be written, the
    action does not run.
 
-On top of that, each kind of Do is off until your settings turn it on:
+On top of that, most kinds of Do are off until your settings turn them on; leaving a call, keeping the Mac awake,
+starting a Granola recording and pairing a browser are on from the start, each still behind its hold:
 
 | Do | Off until | Extra checks |
 |---|---|---|
 | merge | `"gates": ["merge"]` | the gate check below; the head commit must still be the one the key showed (`--match-head-commit`); `--admin` and `--auto` are never run from a key |
 | apply | `"gates": ["apply"]` | the gate check below; project, folder and workspace names are checked before they go into the comment |
 | approve a deployment | `"gates": ["deploy"]` | read again when the hold completes: the run is still at the commit the key showed, the environment still waits for review, and GitHub says you may approve it (`current_user_can_approve`); a key drawn from a read of GitHub more than 3 minutes old does not approve; the deck must know your GitHub login. It goes in as the API call the deck built (`gh api` to the run's `pending_deployments`, with that one environment's id), typed into the chat that linked the run only under the run-in-chat checks, never a line from the chat; APPROVED only once the run's review history shows your approval. A run you may only start on GitHub's page as an admin (you started it, and the environment prevents self-review) is never approved from the deck: its key opens the run |
-| sign-in | an SSO session in your settings or `~/.aws/config` | the approval in the browser stays yours |
-| new session | a launcher in your settings | the link must match your launcher's pattern and hold only letters, digits and `./_?=&%:+~#-` |
+| leave a call | on from the start | only the call's own leave button (Leave call, Leave), never one that ends the call for everyone |
+| keep the Mac awake | on from the start | `caffeinate` for the hours the key says; a tap on KEEP AWAKE stops it |
+| start a Granola recording | on from the start | Granola's own `granola://` link |
+| pair a browser | on from the start | the six digits on the extension's page must match the deck's key ([the network](#the-network)) |
+| auto-approve | `autoApprove` in your settings (the colleagues and organisations), then a hold on the deck | approves only a colleague's open, ready pull request in a named organisation that nobody has approved, at a commit you have not approved, whose review bot's latest verdict says approve and came after that commit; pinned to the checked commit and read back; it turns itself off after the hours set, and after 10 approvals in one turn-on |
 | script hold | a `hold` command in your settings | the command comes from your settings only, never from what the script prints |
-| run in chat | `"gates": ["run"]` | read again before typing: the chat still offers that exact command; Claude Code reports it idle, and it is 2.1.333 or later; one line of at most 1,500 bytes with no control characters, line separators or broken UTF-8; no `~/.claude/keybindings.json`; the chat's process is in the foreground of its tab and not stopped. A merge or an apply a chat asked for, or a chain of them joined with `&&`, goes in only after the gate check below passes for every step, and as the commands the deck built and checked (each pinned to its head with `--match-head-commit`, every word quoted for the shell), never the chat's own line |
+| run in chat | `"gates": ["run"]` | read again before typing: the chat still offers that exact command; Claude Code reports it idle, or reports shell with no turn open and none of the chat's `!` commands still running (only background tasks), and it is 2.1.333 or later; one line of at most 1,500 bytes with no control characters, line separators or broken UTF-8; no `~/.claude/keybindings.json`; the chat's process is in the foreground of its tab and not stopped. A merge or an apply a chat asked for, or a chain of them joined with `&&`, goes in only after the gate check below passes for every step, and as the commands the deck built and checked (each pinned to its head with `--match-head-commit`, every word quoted for the shell), never the chat's own line |
 
 The gate check runs again on a fresh read of the PR when the hold completes, and refuses with the first thing to
 fix: merged or closed, not your PR (or an author you list in `trustedAuthors`), a newer push than the key showed, a
 draft, a conflict, checks failing, missing or still running, no approving review, the review bot's verdict when you
 name one, behind its base, blocked, or PR data older than 30 seconds.
 
-Commands run without a shell, by absolute path, with checked arguments. The one exception is START, which types a
+Two taps start something outside the deck, each with its own check: an AWS sign-in needs an SSO session in your
+settings or `~/.aws/config`, and only opens your browser, where the approval stays yours; a launcher's key on NEW CHAT
+starts a Claude Code session from the link on your clipboard, which must match the launcher's pattern and hold only
+letters, digits and `./_?=&%:+~#-`.
+
+Commands run without a shell, by absolute path, with checked arguments. The one exception is starting a chat, which types a
 line into a new Terminal window: its folder and prompt are single-quoted, and the tests prove the line reaches
 `claude` unchanged in sh, zsh and bash, and through AppleScript, with folder names and prompts full of quotes,
 `$(...)`, backticks and semicolons.
@@ -174,7 +193,9 @@ All in `~/.deckd` (folder mode 0700, files 0600): `spots.json` (which key each s
   `/usr/local/bin` or your `PATH`.
 - **What you run yourself.** A merge you hold is still your merge, and a page you open is still a web page.
 - **What an extension's own code does.** deckd decides when its actions run, not what they do once they run: an
-  extension, like a script key, can do whatever you can.
+  extension, like a script key, can do whatever you can. macOS also treats the programs deckd starts as the Stream
+  Deck app's, so an extension or a script key has the permissions you gave that app (Accessibility, and Automation
+  for each app you allowed). Run only extensions you trust.
 
 ## How this is checked
 

@@ -88,7 +88,7 @@ In a call in Zoom, or in Google Meet or Microsoft Teams in the browser, MIC and 
 call's page has sharing the screen (in Zoom), the hand, leaving (a hold) and the call's window. In Chrome, Dia and
 other Chromium browsers the calls extension reads the call; in Safari, which runs extensions only from an app built
 with Xcode, the deck reads the call's own buttons through Accessibility instead, while its tab is the one on show in
-its window.
+its window. For that, name Safari in `browser` or `browsers`: the deck finds the call's tab among the tabs it reads.
 
 With [Granola](https://www.granola.ai) on the Mac, the call's key also says RECORDING or NOT RECORDING, and the call's
 page has RECORD IN GRANOLA: a one-second hold starts a Granola note that records. The same key is on MORE, and
@@ -105,12 +105,14 @@ settings turn them on.
 
 ## Tap and hold
 
-- A **tap** only shows something, opens something, or brings a window forward.
+- A **tap** shows something, opens something or brings a window forward. It also works your own call (mute,
+  camera, hand, Zoom's share picker, the Mac's mic) and starts an AWS sign-in in your browser or a new chat.
 - Anything that changes something outside your Mac (merge, apply, approve, leave a call) needs a **hold**; letting go
   early cancels. Every action is written to a log you can open from the deck.
 - A key whose content just changed ignores presses for a moment, so a press meant for the old content never acts on
   the new one.
-- The deck never sends messages or posts anything on its own.
+- The deck never sends messages or posts anything on its own, with one exception you turn on with a hold:
+  auto-approve approves a colleague's pull requests in your name for the hours you set ([SECURITY.md](SECURITY.md)).
 
 Merging a pull request: PRS TO MERGE, the pull request, then a hold on its merge key. The bar fills while you hold, the
 merge goes into the chat that asked for it, and the page goes back to the list once GitHub says it merged.
@@ -181,9 +183,9 @@ deckd runs inside the Stream Deck app, so macOS asks on the app's behalf:
 | For | Permission | Why |
 | --- | --- | --- |
 | Terminal and browser tabs | Automation (Stream Deck controls Terminal and each browser it shows tabs from; macOS asks once for each) | to list tabs and bring one forward |
-| Zoom | Accessibility | Zoom has no scripting; its Meeting menu is read and pressed instead |
+| Zoom | Accessibility, and Automation for System Events (macOS asks once) | Zoom has no scripting; its Meeting menu is read and pressed through System Events instead |
 | Google Meet, Teams in Chrome, Dia and other Chromium browsers | none from macOS; you load the browser extension | see below |
-| Google Meet, Teams in Safari | Accessibility, the same as for Zoom | the call's own buttons are read and pressed in the tab on show |
+| Google Meet, Teams in Safari | Accessibility, the same as for Zoom; and Safari named in `browser` or `browsers`, with Automation for Safari | the call's tab is found among the tabs deckd reads, then its own buttons are read and pressed while it is on show |
 | Slack | none | the unread badge comes from the Dock; channels open through `slack://` links |
 | Granola | none | macOS's audio system says which apps take audio input (macOS 14.2 and later); a recording starts with Granola's own `granola://` link |
 
@@ -212,6 +214,9 @@ them. [docs/settings.md](docs/settings.md) explains each one. The pictures on th
   "gates": ["merge", "apply", "run", "deploy"]
 }
 ```
+
+The AWS page shows a key for each role only with `awsPortal` set too: your AWS access portal's address
+(`https://<yours>.awsapps.com/start`), which each role's key opens the console through.
 
 ### The home grid
 

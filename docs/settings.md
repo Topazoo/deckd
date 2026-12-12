@@ -37,8 +37,9 @@ opens the browser's own tabs, the one you were on last first. A tap brings the t
 Keys for tools not every developer uses stay off until the settings turn them on: Atlantis, AWS, Slack, a browser's
 tabs, and docs and team-site links. A tool is on when `tools` names it (`"tools": ["atlantis", "aws"]`) or when its
 own settings are there (`atlantisUser` for Atlantis; `ssoSession`, `aws` or `awsPortal` for AWS; `slack`; `browser` or
-`browsers`; `docs`; `sites`). A tool that is off has no keys, on home or on MORE, and the deck does not check AWS,
-Slack or the browser for it. Atlantis's statuses on a pull request are still read, so the deck still refuses to merge
+`browsers`; `docs`; `sites`). A tool that is off has no keys of its own, on home or on MORE, and the deck does not check AWS,
+Slack or the browser for it; where your own `grid` places its key anyway, that key says AWS IS OFF (or SLACK, BROWSER)
+and TURN ON IN SETTINGS, and a tap opens this file. Atlantis's statuses on a pull request are still read, so the deck still refuses to merge
 one whose plan was not applied. With none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED, MIC,
 CAMERA and MORE. Docs and team-site links, when on, are on the BROWSERS page and on MORE. An `atlantis apply` a chat
 leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`; otherwise COMMANDS TO RUN lists it to
@@ -65,7 +66,7 @@ status and copy commands, and run nothing.
 | `browsers` | The browsers whose tabs the deck lists, such as `["Safari", "Google Chrome"]` | the one `browser` names |
 | `browserSkip` | Link patterns that open with the system default even when `browser` is set | none |
 | `ssoSession` | The AWS SSO session `aws sso login --sso-session` starts | the only one in `~/.aws/config` |
-| `awsPortal` | The AWS access portal the AWS key opens while you are signed in | the key only signs in |
+| `awsPortal` | Your AWS access portal (`https://<yours>.awsapps.com/start`): the AWS key opens it while you are signed in, and each role's key on the AWS page opens the console through it | no role keys on the AWS page; the AWS key only signs in |
 | `aws` | The AWS page: `roles` (profile names, most used first), `accounts` (names for account ids), `roleDrop` (words left out of role names) and `links` (pages before the roles) | every profile on the SSO session |
 | `slack` | The SLACK page: `team` (the workspace id, `T...`) and `channels` (`name` and `id`, `C...`) | the page only opens Slack |
 | `calendarEmail` | Your address in the calendar feed, so meetings you declined stay off the deck (the feed's address lives in the Keychain, never here) | declined meetings show |
@@ -77,7 +78,7 @@ status and copy commands, and run nothing.
 | `scripts` | Keys made by your own programs: `script:<name>` in the grid ([EXTENDING.md](../EXTENDING.md#a-key-without-go-script-keys)) | none |
 | `extensions` | Programs in any language that add keys, pages and actions, by name: `command` (run without a shell; `~` is your home) and `settings` (a JSON object it gets as it starts). Its tiles are `<name>:<tile>` in the grid ([protocol.md](protocol.md)) | none |
 | `folders` | Where NEW CHAT starts a chat (`name`, `dir`), most used first | the folders your recent chats ran in |
-| `launchers` | What START can begin from a copied link: `name`, `match` (a pattern the whole link must match), `dir` and `prompt` (`{link}` becomes the link) | none |
+| `launchers` | What a launcher's key on NEW CHAT can begin from a copied link: `name`, `match` (a pattern the whole link must match), `dir` and `prompt` (`{link}` becomes the link) | none |
 | `apps` | Apps an action may bring forward by name, such as a password manager's signing prompt | 1Password |
 | `awakeHours` | How long KEEP AWAKE keeps the Mac awake, 1 to 24 | 8 |
 | `frameRate` | The most frames a second a moving key is drawn at (a running action's turning circle, a GIF), 10 to 60. A key goes to the device only when its picture changes, so a still picture costs nothing and a GIF plays at its own pace up to this. While the Stream Deck app is behind, a moving key's frame is dropped, not queued. A lower rate saves power on battery; 10 keeps to Elgato's guideline for keys a plugin draws through its app | 60: on an MK.2, a gallery's nine keys and a circle at 60 looked smooth through the app |
