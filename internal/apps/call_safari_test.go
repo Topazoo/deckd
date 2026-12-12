@@ -45,6 +45,56 @@ func TestTheButtonAPressTakes(t *testing.T) {
 	}
 }
 
+// On a Teams page, Safari's Accessibility shows every button's label, and the organizer's and the participants' buttons
+// begin with the same words as yours. The deck reads and presses only whole labels there (a shortcut in brackets
+// may follow), never a button for everyone, and presses nothing when two different labels name the same control.
+func TestTeamsInSafariTakesOnlyYourOwnButtons(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		labels []string
+		ctl    Control
+		want   string
+	}{
+		{"mute all comes first", []string{"Mute all", "Unmute"}, Mic, "Unmute"},
+		{"a person's mute comes first", []string{"Mute Jordan Avery", "Mute (Ctrl+Shift+M)"}, Mic, "Mute (Ctrl+Shift+M)"},
+		{"only the organizer's", []string{"Mute all", "Mute Jordan Avery"}, Mic, ""},
+		{"lower all hands comes first", []string{"Lower all hands", "Raise your hand"}, Hand, "Raise your hand"},
+		{"two of yours, differently worded", []string{"Mute", "Unmute mic"}, Mic, ""},
+		{"the same label twice", []string{"Mute", "Mute"}, Mic, "Mute"},
+		{"leave, not end for everyone", []string{"End meeting for everyone", "Leave (Ctrl+Shift+H)"}, Leave, "Leave (Ctrl+Shift+H)"},
+		{"leave and end", []string{"Leave and end meeting"}, Leave, ""},
+		{"camera", []string{"Turn camera on (Ctrl+Shift+O)"}, Cam, "Turn camera on (Ctrl+Shift+O)"},
+	} {
+		if got := labelFor("teams", c.labels, c.ctl); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	// Reading: the first whole label of yours, skipping the others'.
+	got := callFromLabels("teams", []string{"Mute all", "Lower all hands", "Mute Jordan Avery", "Unmute", "Raise hand", "Leave"})
+	if got.Mic != "off" || got.Hand != "down" || !got.Joined {
+		t.Errorf("read past the organizer's buttons: %+v", got)
+	}
+	if got := callFromLabels("teams", []string{"Mute all", "Leave and end meeting"}); got.Mic != "" || got.Leave {
+		t.Errorf("only buttons for everyone: %+v", got)
+	}
+	// Meet's labels, seen in Safari, go on after their words (a shortcut) and keep doing so; a button for everyone is
+	// skipped there too.
+	if got := labelFor("meet", []string{"Mute everyone", "Turn on microphone (⌘ + d)"}, Mic); got != "Turn on microphone (⌘ + d)" {
+		t.Errorf("meet: %q", got)
+	}
+	// Meet's labels go by their first words, so a host's control that begins with yours is skipped by what it names.
+	host := []string{"Turn off microphone for everyone", "Lower hand for all", "Turn on microphone", "Raise hand", "Leave call"}
+	if got := labelFor("meet", host, Mic); got != "Turn on microphone" {
+		t.Errorf("meet host controls, mic: %q", got)
+	}
+	if got := labelFor("meet", host, Hand); got != "Raise hand" {
+		t.Errorf("meet host controls, hand: %q", got)
+	}
+	if got := callFromLabels("meet", host); got.Mic != "off" || got.Hand != "down" {
+		t.Errorf("meet host controls read: %+v", got)
+	}
+}
+
 // The call tab is a Safari tab on show in its window at a Meet meeting or on Teams: not another browser's, not one
 // behind another tab (Safari does not show those to Accessibility), not Meet's landing page.
 func TestTheSafariCallTab(t *testing.T) {
