@@ -34,7 +34,9 @@ key in the grid:
 }
 ```
 
-With those settings, the deck draws the HELLO key in the middle of home:
+With those settings, the deck draws the HELLO key in the middle of home. The picture's other keys show a day with
+the AWS, Slack and browser tools on; with them off, as in the settings above, those keys say AWS IS OFF, SLACK IS OFF
+and BROWSER IS OFF, and a tap on one opens your settings ([settings.md](../../docs/settings.md)):
 
 ![Home with the example's HELLO key in the middle, saying how many chats wait on you](../../docs/media/sdk-key.png)
 

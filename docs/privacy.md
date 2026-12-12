@@ -20,7 +20,9 @@ picture.
 
 Only to deckd on the same Mac, over a connection to 127.0.0.1, which is the Mac itself: it never leaves the machine.
 The extension sends nothing to any server, its developers' included, and has no analytics, advertising or tracking.
-deckd uses what it hears to draw the deck's call keys and sends none of it anywhere.
+deckd uses what it hears to draw the deck's call keys. It also gives the call's state and address to the deckd
+extensions you install that ask for calls: programs on your Mac that you chose to run, which may do with it what
+their own code does. deckd itself sends none of it off your Mac.
 
 ## What is kept
 

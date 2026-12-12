@@ -15,7 +15,7 @@ feed is in the Keychain.
 | Slack | unread badge | `lsappinfo` |
 | Zoom | mic, camera, hand, leave, sharing the screen | the Meeting menu, through System Events |
 | Google Meet, Microsoft Teams (web) | mic, camera, hand, leave | the deckd calls browser extension, over a WebSocket on 127.0.0.1 |
-| Google Meet, Microsoft Teams in Safari | mic, camera, hand, leave, while the call's tab is on show in its window | the page's own buttons, through Accessibility |
+| Google Meet, Microsoft Teams in Safari | mic, camera, hand, leave, while the call's tab is on show in its window | the page's own buttons, through Accessibility; Safari named in `browser` or `browsers` |
 | Calendar | the next day's meetings and their Meet, Zoom or Teams links | the calendar's iCalendar feed, its address kept in the Keychain |
 
 ## Claude usage
@@ -39,7 +39,8 @@ including calls the deck cannot read, such as a Slack huddle; CAMERA says NO CAL
 microphone is muted while the call's mic is on, the call hears nothing, so MIC says MAC MIC MUTED and a tap unmutes the
 Mac.
 
-A Meet or Teams call in Safari needs no extension: Safari runs extensions only from an app built with Xcode, so the
+A Meet or Teams call in Safari needs no extension, only Safari named in `browser` or `browsers`, since the deck
+finds the call's tab among the tabs it reads. Safari runs extensions only from an app built with Xcode, so the
 deck reads the call's own buttons (Turn off microphone, Leave call) through Accessibility, the permission the Stream
 Deck app has for Zoom, and presses them the same way. Safari shows Accessibility only the tab on show in each window,
 so the call's keys come while its tab is the one showing; behind another tab, the deck shows GO TO MEET. Meet's mic,
