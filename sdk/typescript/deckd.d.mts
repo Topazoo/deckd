@@ -38,7 +38,7 @@ export interface Key {
   icon?: string;
   /** A picture where the icon would go (across the key for style "picture"). An animated GIF plays at its own speed. */
   image?: Picture;
-  /** Pictures shown in turn, fps a second (1 to 60; 10 when not given), looping: deckd plays them. */
+  /** Pictures shown in turn, fps a second (1 to 120; 10 when not given), looping: deckd plays them. */
   animation?: { frames: Picture[]; fps?: number };
   /** What a press that worked shows where the icon was, in place of deckd's check, with onPress's word under it:
    * a picture, or an animation deckd plays from its first frame. */

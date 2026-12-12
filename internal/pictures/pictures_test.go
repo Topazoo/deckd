@@ -534,9 +534,9 @@ func TestPicturesSentAsDataAndMadeOfFrames(t *testing.T) {
 	if ph, moves := g.Clock(k, 0.25); !moves || ph < 0.2-1e-9 || ph > 0.2+1e-9 {
 		t.Fatalf("4 frames at 10 a second, at 0.25 s: %v %v", ph, moves)
 	}
-	if Frames(srcs, 500) != Frames(srcs, 60) || Frames(srcs, 61) != Frames(srcs, 60) || Frames(srcs, 0) != Frames(srcs, 1) ||
-		Frames(srcs, 59) == Frames(srcs, 60) {
-		t.Fatal("a frame rate is 1 to 60: over 60 is 60, under 1 is 1")
+	if Frames(srcs, 500) != Frames(srcs, 120) || Frames(srcs, 121) != Frames(srcs, 120) || Frames(srcs, 0) != Frames(srcs, 1) ||
+		Frames(srcs, 119) == Frames(srcs, 120) || Frames(srcs, 60) == Frames(srcs, 120) {
+		t.Fatal("a frame rate is 1 to 120: over 120 is 120, under 1 is 1")
 	}
 	big := filepath.Join(dir, "big.png")
 	if err := os.WriteFile(big, pngOf(t, 7, 6), 0o600); err != nil {

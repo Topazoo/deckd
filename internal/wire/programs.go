@@ -108,8 +108,8 @@ func pictureProblems(f Face) []string {
 			break
 		}
 	}
-	if f.Fps < 0 || f.Fps > 60 {
-		out = append(out, fmt.Sprintf("fps: %d is not 1 to 60, and plays as %d", f.Fps, min(max(framesFps(f.Fps), 1), 60)))
+	if f.Fps < 0 || f.Fps > 120 {
+		out = append(out, fmt.Sprintf("fps: %d is not 1 to 120, and plays as %d", f.Fps, min(max(framesFps(f.Fps), 1), 120)))
 	}
 	return out
 }

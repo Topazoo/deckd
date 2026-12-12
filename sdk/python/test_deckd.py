@@ -469,6 +469,12 @@ class DeclaringTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             deckd.Key(title="X", link="https://example.com", copy="text")
 
+    def test_an_animation_plays_at_1_to_120(self) -> None:
+        self.assertEqual(deckd.Animation([b"x"], fps=120).fps, 120)
+        for bad in (0, 121):
+            with self.assertRaises(ValueError):
+                deckd.Animation([b"x"], fps=bad)
+
     def test_names(self) -> None:
         ext = deckd.Extension()
 

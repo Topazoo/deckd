@@ -74,7 +74,7 @@ func TestPictureProblems(t *testing.T) {
 		{Face{Kind: Picture}, "image: a picture key with no image or frames"},
 		{Face{Frames: []string{"/tmp/a.png", "relative.png"}}, "frames: frame 2"},
 		{Face{Frames: make([]string, 241)}, "frames: 241, the most is 240"},
-		{Face{Frames: []string{"/tmp/a.png"}, Fps: 90}, "fps: 90 is not 1 to 60, and plays as 60"},
+		{Face{Frames: []string{"/tmp/a.png"}, Fps: 150}, "fps: 150 is not 1 to 120, and plays as 120"},
 	} {
 		p := strings.Join(pictureProblems(c.f), "; ")
 		if !strings.Contains(p, c.want) {
@@ -156,7 +156,7 @@ func TestAKeysAnswer(t *testing.T) {
 		{Answer{Image: "sun.gif"}, `answer: "sun.gif" is not a file`},
 		{Answer{Frames: []string{"/tmp/a.png", "relative.png"}}, "answer: frame 2"},
 		{Answer{Frames: make([]string, 241)}, "answer: 241, the most is 240"},
-		{Answer{Frames: []string{"/tmp/a.png"}, Fps: 90}, "answer: fps: 90 is not 1 to 60"},
+		{Answer{Frames: []string{"/tmp/a.png"}, Fps: 150}, "answer: fps: 150 is not 1 to 120"},
 	} {
 		a := c.a
 		p := strings.Join(Problems(Key{Face: Face{Words: "ADD ONE"}, Answer: &a}), "; ")

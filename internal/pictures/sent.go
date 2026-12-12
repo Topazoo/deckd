@@ -77,9 +77,9 @@ func Name(src string) string {
 }
 
 // Frames is the address of a picture made of frames, each a picture's address (a data: one too), played fps a second
-// (1 to 60) and looping. A GIF among them gives its first frame.
+// (1 to 120) and looping. A GIF among them gives its first frame.
 func Frames(srcs []string, fps int) string {
-	fps = min(max(fps, 1), 60)
+	fps = min(max(fps, 1), 120)
 	addrs := make([]string, len(srcs))
 	for i, s := range srcs {
 		addrs[i] = Name(s)

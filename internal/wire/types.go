@@ -62,7 +62,7 @@ type Face struct {
 	// address with the picture in it (data:image/png;base64,...), best kept small. PNG, JPEG or GIF: an animated GIF
 	// plays at its own speed. A Tile shows it where its icon would go, a Picture key across the whole key.
 	Image string `json:"image,omitempty"`
-	// Frames are pictures shown in turn, Fps a second (1 to 60; 10 when 0), looping: an animation made in code. Each
+	// Frames are pictures shown in turn, Fps a second (1 to 120; 10 when 0), looping: an animation made in code. Each
 	// is an address as Image takes; files suit more than a few. They take Image's place.
 	Frames []string `json:"frames,omitempty"`
 	Fps    int      `json:"fps,omitempty"`
@@ -134,7 +134,7 @@ type Key struct {
 	Answer *Answer `json:"answer,omitempty"`
 }
 
-// Answer is a key's own answer to a press that worked: a picture (Image) or an animation (Frames at Fps, 1 to 60, 10
+// Answer is a key's own answer to a press that worked: a picture (Image) or an animation (Frames at Fps, 1 to 120, 10
 // when 0), each an address as Face.Image takes.
 type Answer struct {
 	Image  string   `json:"image,omitempty"`

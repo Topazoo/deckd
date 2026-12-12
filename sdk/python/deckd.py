@@ -85,15 +85,15 @@ def _check_not_async(owner: str, name: str, value: Any) -> None:
 
 
 class Animation:
-    """Pictures shown in turn, fps a second (1 to 60), looping: deckd plays them, so they move smoothly however slow
+    """Pictures shown in turn, fps a second (1 to 120), looping: deckd plays them, so they move smoothly however slow
     the code that made them. Each picture is what a key's image may be."""
 
     def __init__(self, frames: Any, fps: int = 10) -> None:
         self.frames = list(frames)
         if not self.frames:
             raise ValueError("an animation needs frames")
-        if not 1 <= fps <= 60:
-            raise ValueError(f"fps {fps}: 1 to 60")
+        if not 1 <= fps <= 120:
+            raise ValueError(f"fps {fps}: 1 to 120")
         self.fps = fps
 
 

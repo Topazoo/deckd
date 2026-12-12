@@ -146,7 +146,7 @@ A face:
 | `icon` | an icon's name: the files in [`internal/render/icons`](../internal/render/icons), without `.svg` |
 | `image` | a picture: a file (`~` is your home), an https address (fetched once and kept), or a `data:image/...;base64,...` address with the picture in it, best kept small. PNG, JPEG or GIF; an animated GIF plays at its own speed. A tile shows it where its icon would go, a `picture` key across the whole key |
 | `frames` | pictures shown in turn, `fps` a second, looping: an animation made in code. Each is an address as `image` takes; files suit more than a few, as a message is 1 MiB at most. They take `image`'s place; 240 at most, all one size |
-| `fps` | how many of `frames` a second: 1 to 60, 10 when left out |
+| `fps` | how many of `frames` a second: 1 to 120, 10 when left out |
 | `lane` | the key's colour, which always means a state: `quiet` (the default), `turn`, `decide`, `work`, `stall`, `ok`, `notice`, `warn`; [EXTENDING.md](../EXTENDING.md#2-a-home-key) shows what each looks like and means |
 | `mark` | `page` (a chevron: it opens a page of keys) or `out` (an arrow: it opens something on the Mac) |
 | `dim` | seen, or not for now: drawn at about half brightness |

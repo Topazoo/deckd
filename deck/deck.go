@@ -69,7 +69,7 @@ type Key struct {
 	ID string
 }
 
-// Animation is pictures shown in turn, Fps a second (1 to 60; 10 when 0), looping. deckd plays it, so it moves
+// Animation is pictures shown in turn, Fps a second (1 to 120; 10 when 0), looping. deckd plays it, so it moves
 // smoothly however slowly the code that made it runs. Each frame is an address as Key.Image takes.
 type Animation struct {
 	Frames []string
