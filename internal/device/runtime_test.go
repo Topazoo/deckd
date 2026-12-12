@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1157,9 +1158,45 @@ func TestTheFramesLineCountsMissedTicks(t *testing.T) {
 	defer g.mu.Unlock()
 	found := false
 	for _, l := range g.logs {
-		found = found || strings.HasPrefix(l, "frames: ") && strings.Contains(l, "; 294 ticks missed, 1 came twice")
+		found = found || strings.HasPrefix(l, "frames: ") && strings.Contains(l, "; ticks missed 294, twice 1")
 	}
 	if !found {
 		t.Errorf("no frames line with the missed and doubled ticks: %q", g.logs)
+	}
+}
+
+// The five-second idle read runs beside the loop, not in it, and one at a time: it runs ioreg twice, about 50 ms, which
+// held up the motion clock and made a video stutter every five seconds.
+func TestTheIdleReadDoesNotHoldUpTheLoop(t *testing.T) {
+	g := newRig(t)
+	release := make(chan struct{})
+	var reads atomic.Int32
+	g.r.cfg.Idle = func() (time.Duration, bool) { reads.Add(1); <-release; return 0, false }
+	done := make(chan struct{})
+	go func() {
+		g.r.checkIdleSoon()
+		g.r.checkIdleSoon() // the first is still reading: no second read
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("checkIdleSoon waited for the idle read")
+	}
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for g.r.idling.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if n := reads.Load(); n != 1 {
+		t.Fatalf("%d idle reads at once, want 1", n)
+	}
+	g.r.checkIdleSoon() // once the last read is done, the next one runs
+	for g.r.idling.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if n := reads.Load(); n != 2 {
+		t.Fatalf("%d idle reads after the first ended, want 2", n)
 	}
 }

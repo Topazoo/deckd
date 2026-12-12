@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/topazoo/deckd/internal/apps"
@@ -256,7 +257,8 @@ type Runtime struct {
 	lastPress time.Time
 	away      bool
 	locked    bool
-	quiet     bool // as last told to cfg.Quiet: the screen is locked or no deckd key shows (tellQuiet)
+	quiet     bool        // as last told to cfg.Quiet: the screen is locked or no deckd key shows (tellQuiet)
+	idling    atomic.Bool // an idle read is running (checkIdleSoon)
 	idleAt    time.Time
 	started   time.Time
 	animAt    time.Time            // when the motion clock last started (clockStarts); its ticks are animAt plus whole animEvery
@@ -342,7 +344,7 @@ func (r *Runtime) Run(ctx context.Context) {
 		case f := <-r.actions:
 			f()
 		case <-idleT.C:
-			r.checkIdle()
+			r.checkIdleSoon()
 		case <-r.dirty:
 			r.frame()
 			last = r.cfg.Now()
@@ -393,6 +395,19 @@ func noHoldWhy(k layout.Key) string {
 		return ""
 	}
 	return k.NoHold.Why
+}
+
+// checkIdleSoon reads the idle time on a goroutine of its own, and not while the last read runs. The read runs ioreg
+// twice, about 50 ms, which held up the loop and the motion clock with it: a video missed 2 to 7 frames in ten seconds,
+// a stutter every five (2026-12-12).
+func (r *Runtime) checkIdleSoon() {
+	if !r.idling.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer r.idling.Store(false)
+		r.checkIdle()
+	}()
 }
 
 func (r *Runtime) checkIdle() {
@@ -1242,7 +1257,7 @@ func (r *Runtime) logFrames(now time.Time) {
 		return
 	}
 	if r.frames.sent+r.frames.dropped > 0 {
-		r.cfg.Log("frames: %d moving-key pictures sent in %s, %d dropped while the app was behind; %d ticks missed, %d came twice, the worst %s off its time",
+		r.cfg.Log("frames: %d moving-key pictures sent in %s, %d dropped while the app was behind; ticks missed %d, twice %d, the worst %s off its time",
 			r.frames.sent, now.Sub(r.frames.since).Round(time.Second), r.frames.dropped, r.frames.missed, r.frames.twice,
 			r.frames.off.Round(time.Millisecond))
 	}
