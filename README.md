@@ -38,7 +38,9 @@ chat in a folder you pick.
 The middle row counts what waits: AWS (signed in, and a page of your roles), COMMANDS TO RUN (what chats left you to
 run), PLANS TO APPLY (Terraform plans that [Atlantis](https://www.runatlantis.io) made on your pull requests, with
 Atlantis on), PRS TO MERGE (one of your two open pull requests is ready) and CLAUDE USED (how much of Claude's
-five-hour and weekly usage limits you have used). A count of zero is dim; its › says whether it still opens a page.
+five-hour and weekly usage limits you have used; EXTRA USAGE ON once one is used up while extra usage is on, and the
+dollars left when a Claude apps gateway sets you a spend limit). A count of zero is dim; its › says whether it still
+opens a page.
 
 The bottom row is your desk: SLACK (three messages for you), CHROME (four tabs), the Mac's microphone, the camera, and
 MORE for everything else.

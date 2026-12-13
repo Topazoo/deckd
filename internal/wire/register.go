@@ -331,7 +331,7 @@ func usageOf(in layout.Input) *Usage {
 		five := *u.Five
 		out.FiveHour = &five
 	}
-	if !passed(u.ResetsAt) {
+	if !u.NoWeek && !passed(u.ResetsAt) {
 		week := u.Pct
 		out.Week = &week
 	}
