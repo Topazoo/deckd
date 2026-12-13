@@ -181,7 +181,7 @@ A `deck.Key`:
 | `Title` | its words, at most two lines; deckd picks the size and never cuts a word, so shorten text you do not control (a volume or branch name) |
 | `Subtitle` | the bottom line |
 | `Icon` | an icon's name; `deck.Icons()` lists the 58 there are, so check before you plan a key around one |
-| `Image` | a picture where the icon would go: a file, an https address, or `deck.ImageOf(img)` for one your code drew. An animated GIF plays at its own speed |
+| `Image` | a picture where the icon would go: a file, an https address, or `deck.ImageOf(img)` for one your code drew. An animated GIF plays at its own speed. Draw it at `deck.IconPixels` (58), `deck.KeyPixels` (144) for a whole key, or `deck.BlockPixels(wide, tall)` across keys |
 | `Animation` | `&deck.Animation{Frames: ..., Fps: 12}`: pictures shown in turn, which deckd plays, and sends to the device only when the frame changes |
 | `Answer` | what a press that worked shows where the icon was, in place of deckd's check, with `OnPress`'s word under it: a `*deck.Animation`, of one frame for a picture, played from its first frame |
 | `Style` | `deck.Button` (the default: an icon or a picture, the title and the bottom line, in a box), `deck.Number` (the title set large, with what it counts as the bottom line), `deck.Note` (words on black, no box: information, not a button), `deck.Picture` (a picture or an animation across the whole key), or a gauge: `deck.Meter` (the title, the reading set large, a bar), `deck.Dial` (the same on an arc) or `deck.Levels` (vertical bars); `deck.Logo` (the picture or icon large, about 96 px, the title as one line under it) |

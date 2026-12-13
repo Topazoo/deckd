@@ -3,14 +3,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as zlib from "node:zlib";
 import { inflateSync } from "node:zlib";
-import { AllChats, AWS, Back, Blank, Browsers, Chats, Commands, Extension, LOADING, Mic, named, NewChat, png, PRs, Slack, SPECTRUM, Title,
-  Usage } from "./deckd.mjs";
+import { AllChats, AWS, Back, Blank, Browsers, Chats, Commands, Extension, LOADING, Mic, named, NewChat, png, PRs, Slack, SPECTRUM, Title, Usage, KEY, block } from "./deckd.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -81,9 +80,9 @@ test("old picture files are tidied, and a closed page is forgotten", async (t) =
   try {
     const folder = join(home, ".deckd", "extensions", "sky");
     mkdirSync(folder, { recursive: true });
-    const week = 7 * 24 * 3600;
-    const files = { "aaaaaaaaaaaaaaaaaaaaaaaa.png": week + 60, "bbbbbbbbbbbbbbbbbbbbbbbb.gif": 60,
-      "cccccccccccccccccccccccc.png.123.part": 7200, "notes.txt": week + 60 };
+    const day = 24 * 3600;
+    const files = { "aaaaaaaaaaaaaaaaaaaaaaaa.png": day + 60, "bbbbbbbbbbbbbbbbbbbbbbbb.gif": 60,
+      "dddddddddddddddddddddddd.svg": day - 3600, "cccccccccccccccccccccccc.png.123.part": 7200, "notes.txt": day + 60 };
     for (const [name, age] of Object.entries(files)) {
       const path = join(folder, name);
       writeFileSync(path, "x");
@@ -97,7 +96,7 @@ test("old picture files are tidied, and a closed page is forgotten", async (t) =
     const r = rig(ext, t);
     await r.start();
     await r.expect("tiles/set");
-    assert.deepEqual(readdirSync(folder).sort(), ["bbbbbbbbbbbbbbbbbbbbbbbb.gif", "notes.txt"]);
+    assert.deepEqual(readdirSync(folder).sort(), ["bbbbbbbbbbbbbbbbbbbbbbbb.gif", "dddddddddddddddddddddddd.svg", "notes.txt"]);
     r.send("page/open", { page: "counter" });
     await r.expect("page/set");
     assert.ok(ext._handlers.has("plus") && ext._handlers.has("counter/reset"));
@@ -421,4 +420,24 @@ test("a logo key", async (t) => {
   await r.start();
   const face = (await r.expect("tiles/set")).params.keys[0].face;
   assert.deepEqual([face.kind, face.words, face.image], ["logo", "LEDGERLY", "~/art/logo.png"]);
+});
+
+test("picture paths, SVG markup and sizes", async (t) => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#f5b94a"/></svg>';
+  const looks = { near: "logo.png", url: new URL("file:///opt/art/logo.png"), home: "~/art/logo.png", web: "https://example.com/logo.png", svg };
+  const ext = new Extension();
+  for (const [name, image] of Object.entries(looks)) ext.tile(name, () => ({ title: name.toUpperCase(), image }));
+  const r = rig(ext, t);
+  await r.start();
+  const got = {};
+  for (let i = 0; i < Object.keys(looks).length; i++) {
+    const p = (await r.expect("tiles/set")).params;
+    got[p.tile] = p.keys[0].face.image;
+  }
+  assert.equal(got.near, join(dirname(resolve(process.argv[1])), "logo.png"), "a relative path is next to the script");
+  assert.equal(got.url, "/opt/art/logo.png");
+  assert.equal(got.home, "~/art/logo.png");
+  assert.equal(got.web, "https://example.com/logo.png");
+  assert.equal(got.svg, `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`);
+  assert.deepEqual([KEY, block(3, 3), block(5, 2)], [144, { width: 468, height: 468 }, { width: 792, height: 306 }]);
 });

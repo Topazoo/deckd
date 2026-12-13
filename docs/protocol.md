@@ -206,6 +206,13 @@ A picture deckd cannot read (no such file, not a picture, too big) shows a red c
 or CAN'T SHOW IT and why on a picture key, and the log says why. Once 30 seconds have passed, it is tried again the
 next time the key is drawn.
 
+Sizes, in deckd's pixels: a whole key is 144 x 144; a button's picture place is 58 x 58, or 46 x 46 with a bottom
+line; keys stand 18 apart, so a picture across `wide` x `tall` keys is `wide*144 + (wide-1)*18` by
+`tall*144 + (tall-1)*18` (468 x 468 for 3 x 3). A Stream Deck MK.2 shows a key at 72 x 72, half those sizes, so a line
+thinner than 2 px is lost. A file is a full path or starts with `~/`; the Python and TypeScript libraries also take a
+path next to your script and send it in full. The libraries export these sizes (`KEY`, `ICON`, `ICON_WITH_LINE`, `GAP`,
+`block`).
+
 ### page/open and page/close
 
 When one of its pages comes on show, deckd sends `page/open`; answer with `page/set` for that page and id. Until then

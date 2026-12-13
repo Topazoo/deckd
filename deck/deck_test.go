@@ -218,3 +218,13 @@ func TestADoubleTapInGo(t *testing.T) {
 		t.Fatalf("a key with no double tap: %+v", w.DoubleTap)
 	}
 }
+
+// The sizes the libraries give for pictures match deckd's own: a 3 x 3 block is 468 square.
+func TestBlockPixels(t *testing.T) {
+	if w, h := BlockPixels(3, 3); w != 468 || h != 468 || KeyPixels != 144 {
+		t.Fatalf("3 x 3: %d x %d", w, h)
+	}
+	if w, h := BlockPixels(5, 2); w != 792 || h != 306 {
+		t.Fatalf("5 x 2: %d x %d", w, h)
+	}
+}
