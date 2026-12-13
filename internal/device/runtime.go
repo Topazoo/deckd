@@ -89,6 +89,10 @@ type Config struct {
 
 	// Relaunch ends this run so the Stream Deck app starts deckd again, with why for the log; nil: never. See HandBack.
 	Relaunch func(why string)
+
+	// LeaveAlone is the devices the last run handed over as showing another profile when it started deckd again
+	// (OnOtherProfiles): this run does not ask for deckd's profile on them.
+	LeaveAlone []string
 }
 
 // ProfileWait is how long after a device connects the deck waits for one of its keys before it asks for its profile.
@@ -314,7 +318,35 @@ func New(cfg Config) *Runtime {
 	r.quiet = true // no key shows until the app says one does
 	r.started = cfg.Now()
 	r.lastPress = cfg.Now()
+	for _, id := range cfg.LeaveAlone {
+		r.askedOn[id] = true
+	}
+	if len(cfg.LeaveAlone) > 0 {
+		cfg.Log("keys: the last run left %d Stream Deck(s) on another profile; deckd does not ask for its own on them", len(cfg.LeaveAlone))
+	}
 	return r
+}
+
+// OnOtherProfiles is the connected devices that show none of deckd's keys: on a profile the person or a Smart Profile
+// chose. When deckd starts itself again (a settings change, a new time zone, a deck the app did not hand back), it
+// hands these to the next run (Config.LeaveAlone), which would otherwise ask for deckd's profile over theirs 30 s in
+// (review of 2026-12-12). A device that showed deckd's keys is not handed over: if they do not come back, the next
+// run still asks, as after a relaunch that left the deck blank for hours (2026-12-08).
+func (r *Runtime) OnOtherProfiles() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	shows := map[string]bool{}
+	for _, id := range r.ctxDev {
+		shows[id] = true
+	}
+	var out []string
+	for id := range r.devices {
+		if !shows[id] {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Kick asks for a new frame soon (a snapshot changed).
@@ -1425,6 +1457,25 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 		r.mu.Lock()
 		r.back(now)
 		r.mu.Unlock()
+		return
+	case "profileBack": // the deck the press came from goes back to the profile it showed before deckd's
+		r.mu.Lock()
+		dev := ""
+		if p := r.press[i]; p != nil {
+			dev = r.ctxDev[p.ctx]
+		}
+		r.mu.Unlock()
+		if dev == "" {
+			r.cfg.Log("keys: PREVIOUS PROFILE: no deck for the press")
+			return
+		}
+		// switchToProfile with no profile named shows the profile that was on before (the SDK's own words).
+		msg := map[string]any{"event": "switchToProfile", "context": r.cfg.Plugin, "device": dev, "payload": map[string]any{}}
+		if err := r.cfg.Send(msg); err != nil {
+			r.cfg.Log("keys: PREVIOUS PROFILE: %v", err)
+			return
+		}
+		r.cfg.Log("keys: asked the Stream Deck app for the profile before deckd's on %s", dev)
 		return
 	case "home":
 		r.mu.Lock()

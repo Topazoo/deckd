@@ -42,6 +42,7 @@ const (
 	Meter
 	Dial   // a gauge on an arc of three quarters of a circle: the reading in its middle, the title (Words) under it
 	Levels // vertical bars on black (Levels), in one key or across the block of keys its id fills in a layout
+	Logo   // a picture (Image) or an icon set large, about 96 px, with the words (Words) as one line under it
 )
 
 // Mark is what a key's corner says a tap opens.

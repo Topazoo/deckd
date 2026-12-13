@@ -19,6 +19,7 @@ type DeviceProfile struct {
 	Profile string // the profile's name; its id when its folder is missing
 	Found   bool   // the profile's folder was found
 	Keys    int    // the plugin's keys on the page the profile shows
+	Missing []int  // the places (1 to 15, left to right, top to bottom) with no key of the plugin, when it has some
 	Err     string // why this device's profile could not be read; the other devices are still read
 }
 
@@ -71,7 +72,14 @@ func DeviceProfiles(devices []byte, profilesDir, plugin string) ([]DeviceProfile
 			if name != "" {
 				p.Profile = name
 			}
-			p.Keys = keys
+			p.Keys = len(keys)
+			if len(keys) > 0 {
+				for place := 1; place <= 15; place++ {
+					if !keys[place] {
+						p.Missing = append(p.Missing, place)
+					}
+				}
+			}
 			if err != nil {
 				p.Err = err.Error()
 			}
@@ -124,7 +132,7 @@ func DefaultProfiles(profilesDir, plugin string) ([]DefaultProfile, error) {
 			m.Name = strings.TrimSuffix(e.Name(), ".sdProfile")
 		}
 		_, keys, _ := profileKeys(root, e.Name(), plugin) // a page that does not read holds none of deckd's keys
-		out = append(out, DefaultProfile{Name: m.Name, Keys: keys})
+		out = append(out, DefaultProfile{Name: m.Name, Keys: len(keys)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -151,9 +159,9 @@ func findDir(root *os.Root, parent, name string) (string, error) {
 	return "", nil
 }
 
-// profileKeys reads a profile's name and counts the plugin's keys on the page it shows (Pages.Current). dir is
-// relative to root.
-func profileKeys(root *os.Root, dir, plugin string) (string, int, error) {
+// profileKeys reads a profile's name and the plugin's keys on the page it shows (Pages.Current), by place: 1 to 15 for
+// a key at "column,row" on a 5 x 3 page, else a place past 15, so each key still counts. dir is relative to root.
+func profileKeys(root *os.Root, dir, plugin string) (string, map[int]bool, error) {
 	var m struct {
 		Name  string
 		Pages struct {
@@ -165,17 +173,17 @@ func profileKeys(root *os.Root, dir, plugin string) (string, int, error) {
 		err = json.Unmarshal(b, &m)
 	}
 	if err != nil {
-		return "", 0, fmt.Errorf("profile %s: %w", filepath.Base(dir), err)
+		return "", nil, fmt.Errorf("profile %s: %w", filepath.Base(dir), err)
 	}
 	if m.Pages.Current == "" {
-		return m.Name, 0, fmt.Errorf("profile %q names no current page", m.Name)
+		return m.Name, nil, fmt.Errorf("profile %q names no current page", m.Name)
 	}
 	page, err := findDir(root, filepath.Join(dir, "Profiles"), m.Pages.Current)
 	if err != nil {
-		return m.Name, 0, err
+		return m.Name, nil, err
 	}
 	if page == "" {
-		return m.Name, 0, fmt.Errorf("profile %q: its current page %s has no folder", m.Name, m.Pages.Current)
+		return m.Name, nil, fmt.Errorf("profile %q: its current page %s has no folder", m.Name, m.Pages.Current)
 	}
 	var p struct {
 		Controllers []struct {
@@ -189,15 +197,64 @@ func profileKeys(root *os.Root, dir, plugin string) (string, int, error) {
 		err = json.Unmarshal(b, &p)
 	}
 	if err != nil {
-		return m.Name, 0, fmt.Errorf("profile %q, its current page: %w", m.Name, err)
+		return m.Name, nil, fmt.Errorf("profile %q, its current page: %w", m.Name, err)
 	}
-	n := 0
+	keys, other := map[int]bool{}, 16
 	for _, c := range p.Controllers {
-		for _, a := range c.Actions {
-			if a.UUID == plugin || strings.HasPrefix(a.UUID, plugin+".") {
-				n++
+		for at, a := range c.Actions {
+			if a.UUID != plugin && !strings.HasPrefix(a.UUID, plugin+".") {
+				continue
+			}
+			var col, row int
+			if n, err := fmt.Sscanf(at, "%d,%d", &col, &row); n == 2 && err == nil && col >= 0 && col < 5 && row >= 0 && row < 3 {
+				keys[row*5+col+1] = true
+			} else {
+				keys[other] = true
+				other++
 			}
 		}
 	}
-	return m.Name, n, nil
+	return m.Name, keys, nil
+}
+
+// SmartProfile is a profile the app shows while one app is in front (its AppIdentifier, a bundle id): while that app
+// is in front, it takes the device from deckd's keys, and they come back with the next app.
+type SmartProfile struct {
+	Name, App string
+}
+
+// SmartProfiles names the profiles in the app's profiles folder that belong to one app. Only each profile's name and
+// app are read.
+func SmartProfiles(profilesDir string) ([]SmartProfile, error) {
+	root, err := os.OpenRoot(profilesDir)
+	if err != nil {
+		return nil, fmt.Errorf("the app's profiles: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("the app's profiles: %w", err)
+	}
+	entries, err := f.ReadDir(-1)
+	_ = f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("the app's profiles: %w", err)
+	}
+	var out []SmartProfile
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasSuffix(e.Name(), ".sdProfile") {
+			continue
+		}
+		var m struct{ Name, AppIdentifier string }
+		b, err := root.ReadFile(filepath.Join(e.Name(), "manifest.json"))
+		if err != nil || json.Unmarshal(b, &m) != nil || m.AppIdentifier == "" || m.AppIdentifier == "*" {
+			continue
+		}
+		if m.Name == "" {
+			m.Name = strings.TrimSuffix(e.Name(), ".sdProfile")
+		}
+		out = append(out, SmartProfile{Name: m.Name, App: m.AppIdentifier})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
 }

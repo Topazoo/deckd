@@ -48,20 +48,31 @@ LOOKS = ("title", "subtitle", "icon", "image", "animation", "answer", "style", "
          "id", "progress", "reading", "bars", "warn_at", "alert_at", "colors", "levels", "segments", "peaks")
 DOES = ("opens", "link", "copy", "chat", "on_press", "on_hold", "on_double_tap")
 STYLES = {"button": "", "number": "count", "note": "label", "picture": "picture", "meter": "meter", "dial": "dial",
-          "levels": "levels"}
+          "levels": "levels", "logo": "logo"}
 
 # A gauge's progress while it cannot tell how far along it is: a stretch slides along the bar or arc, or travels round
 # a button's edge.
 LOADING = "loading"
 # An equalizer's colours from the bottom up, green to red, for a gauge's colors.
 SPECTRUM = ["#22b83a", "#9ccc1e", "#f2c21c", "#f07a1a", "#e8321e"]
+
+# Sizes to draw pictures at, in deckd's pixels: a key is KEY square (a Stream Deck MK.2 shows it at half that), the
+# picture place on a button ICON square, or ICON_WITH_LINE with a bottom line, and keys stand GAP apart, which a picture
+# across several keys spans (block).
+KEY, ICON, ICON_WITH_LINE, GAP = 144, 58, 46, 18
+
+
+def block(wide: int, tall: int) -> tuple:
+    """The size of a picture across wide x tall keys and the gaps between them, in pixels: (width, height)."""
+    return (wide * KEY + (wide - 1) * GAP, tall * KEY + (tall - 1) * GAP)
 _COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 STATUSES = {"idle": "", "your-turn": "turn", "decide": "decide", "busy": "work", "stuck": "stall", "done": "ok",
             "alert": "notice", "warning": "warn"}
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _INLINE = 48 << 10  # a picture this small goes in the message; a bigger one goes in a file
-_PICTURE_FILE = re.compile(r"^[0-9a-f]{24}\.(png|gif|jpeg)(\.\d+\.part)?$")  # what _picture writes, and nothing else
-_PICTURE_KEEP = 7 * 24 * 3600  # seconds a picture file stays unused
+_PICTURE_FILE = re.compile(r"^[0-9a-f]{24}\.(png|gif|jpeg|svg)(\.\d+\.part)?$")  # what _picture writes, and nothing else
+_HERE = os.path.dirname(os.path.abspath(sys.argv[0] if sys.argv and sys.argv[0] else "."))  # the extension's own folder
+_PICTURE_KEEP = 24 * 3600  # seconds a picture file stays unused: one in use is touched each time it is sent
 
 
 def log(*parts: Any) -> None:
@@ -614,6 +625,7 @@ class Extension:
             self.settings.update(params.get("settings") or {})
             self._cache = os.path.join(os.path.expanduser("~"), ".deckd", "extensions", self.name or "extension")
             _tidy_pictures(self._cache)
+            self._tidied = time.time()
             self._reply(mid, _drop({"protocol": PROTOCOL, "version": self._version, "tiles": list(self.tiles),
                                     "more": self._more, "pages": list(self.pages),
                                     "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"},
@@ -818,24 +830,42 @@ class Extension:
             self._out.flush()
 
     def _picture(self, p: Any, inline: bool) -> str:
-        """The address deckd reads a picture from: a string as it is; bytes and Pillow images as a data: address when
-        small and inline, else as a file in this extension's own folder, named by what is in it."""
+        """The address deckd reads a picture from: a full path, ~/ or https:// as it is, and any other path next to the
+        extension's script; a pathlib.Path as its path; SVG markup, bytes and Pillow images as a data: address when
+        small and inline, else as a file in this extension's own folder, named by what is in it. An animated Pillow
+        image is kept as a GIF with all its frames, so it plays (a GIF has 256 colours; Animation keeps them all)."""
+        if isinstance(p, os.PathLike):
+            p = os.fspath(p)
         if isinstance(p, str):
-            return p
+            head = p.lstrip()[:512]
+            if head.startswith("<svg") or head.startswith("<?xml") and "<svg" in head:
+                p = p.strip().encode("utf-8")
+            elif p and not p.startswith(("/", "~", "data:", "frames:")) and "://" not in p:
+                return os.path.join(_HERE, p)
+            else:
+                return p
         if hasattr(p, "save") and hasattr(p, "size"):  # a Pillow image
             import io
             buf = io.BytesIO()
-            p.save(buf, format="PNG")
+            if getattr(p, "is_animated", False) and getattr(p, "n_frames", 1) > 1:
+                p.save(buf, format="GIF", save_all=True, loop=0)
+            else:
+                p.save(buf, format="PNG")
             p = buf.getvalue()
         if not isinstance(p, (bytes, bytearray)):
             raise TypeError(f"a picture is a path, an address, bytes or a Pillow image, not {type(p).__name__}")
         data = bytes(p)
-        kind = "gif" if data[:4] == b"GIF8" else "jpeg" if data[:2] == b"\xff\xd8" else "png"
+        svg = data.lstrip()[:5] in (b"<svg ", b"<svg>", b"<?xml") or data.lstrip().startswith(b"<svg")
+        kind = "svg" if svg else "gif" if data[:4] == b"GIF8" else "jpeg" if data[:2] == b"\xff\xd8" else "png"
         if inline and len(data) <= _INLINE:
-            return f"data:image/{kind};base64," + base64.b64encode(data).decode()
+            mime = "svg+xml" if svg else kind
+            return f"data:image/{mime};base64," + base64.b64encode(data).decode()
         os.makedirs(self._cache, mode=0o700, exist_ok=True)
         path = os.path.join(self._cache, hashlib.sha256(data).hexdigest()[:24] + "." + kind)
         if not os.path.exists(path):
+            if time.time() - getattr(self, "_tidied", 0.0) > 3600:  # a long run that keeps drawing new frames tidies too
+                self._tidied = time.time()
+                _tidy_pictures(self._cache)
             tmp = f"{path}.{os.getpid()}.part"
             with open(tmp, "wb") as f:
                 f.write(data)

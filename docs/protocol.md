@@ -141,12 +141,12 @@ A face:
 
 | Field | What it is |
 | --- | --- |
-| `kind` | `tile` (when left out: an icon or a picture, words and a bottom line, a button), `count` (a number set large, with what it counts as the bottom line), `label` (words on black, no box: information, not a button), `picture` (a picture across the whole key, and nothing else), `meter` (a gauge: `words` as its title, the reading set large, a bar, and the bottom line), `dial` (a gauge on an arc, the reading in its middle and `words` under it) or `levels` (vertical bars on black; see [Gauges](#gauges)) |
+| `kind` | `tile` (when left out: an icon or a picture, words and a bottom line, a button), `count` (a number set large, with what it counts as the bottom line), `label` (words on black, no box: information, not a button), `picture` (a picture across the whole key, and nothing else), `meter` (a gauge: `words` as its title, the reading set large, a bar, and the bottom line), `dial` (a gauge on an arc, the reading in its middle and `words` under it) or `levels` (vertical bars on black; see [Gauges](#gauges)); `logo` (a picture or an icon set large, about 96 px, with the words as one line under it, on the key's own colour) |
 | `words` | at most two lines; deckd picks the size and never cuts a word |
 | `state` | the bottom line |
 | `icon` | an icon's name: the files in [`internal/render/icons`](../internal/render/icons), without `.svg` |
-| `image` | a picture: a file (`~` is your home), an https address (fetched once and kept while keys show it: one unused for 30 days is deleted as deckd starts), or a `data:image/...;base64,...` address with the picture in it, best kept small. PNG, JPEG or GIF; an animated GIF plays at its own speed. A tile shows it where its icon would go, a `picture` key across the whole key |
-| `frames` | pictures shown in turn, `fps` a second, looping: an animation made in code. Each is an address as `image` takes; files suit more than a few, as a message is 1 MiB at most. They take `image`'s place; 240 at most, all one size |
+| `image` | a picture: a file (`~` is your home), an https address (fetched once and kept while keys show it: one unused for 30 days is deleted as deckd starts), or a `data:image/...;base64,...` address with the picture in it, best kept small. PNG, JPEG, GIF or WebP as they are; SVG, BMP, TIFF or HEIC drawn once into a PNG by macOS's own `sips` (an SVG is drawn 792 px on its longer side, and one that links to another file or an address is refused); an animated GIF plays at its own speed, and an animated PNG or WebP shows its first frame. A tile shows it where its icon would go, a `picture` key across the whole key, with no words, state or lane |
+| `frames` | pictures shown in turn, `fps` a second, looping: an animation made in code. Each is an address as `image` takes; files suit more than a few, as a message is 1 MiB at most. They take `image`'s place; 960 at most (8 s at 120 a second), all one size |
 | `fps` | how many of `frames` a second: 1 to 120, 10 when left out |
 | `lane` | the key's colour, which always means a state: `quiet` (the default), `turn`, `decide`, `work`, `stall`, `ok`, `notice`, `warn`; [EXTENDING.md](../EXTENDING.md#2-a-home-key) shows what each looks like and means |
 | `mark` | `page` (a chevron: it opens a page of keys) or `out` (an arrow: it opens something on the Mac) |
@@ -183,7 +183,9 @@ peaks are kept by the key's `id`: a key with none shows each value as it comes.
 
 A `levels` key can stand across a block of keys: name it over a rectangle of a page's layout, or give the tile it is
 the only key of a rectangle of places in the grid, and its bars are laid out across the block, each key holding its
-share of them whole. Any other key named twice keeps its first place.
+share of them whole. A `picture` key does the same with its picture or animation: one picture across the block and
+the gaps between its keys, fitted and in the middle on black; draw it at the block's size (468 x 306 for 3 x 2) to
+fill it. Any other key named twice keeps its first place.
 
 ```json
 {"jsonrpc":"2.0","method":"page/set","params":{"page":"sound","title":"SOUND","keys":[{"face":{"kind":"levels","levels":[0.3,0.8,0.6,0.9,0.4,0.2],"colors":["#22b83a","#f2c21c","#e8321e"],"segments":true,"peaks":true},"id":"eq"}]}}
@@ -205,6 +207,13 @@ the device only when its frame changes, so a still picture costs nothing.
 A picture deckd cannot read (no such file, not a picture, too big) shows a red cross where a tile's picture would be,
 or CAN'T SHOW IT and why on a picture key, and the log says why. Once 30 seconds have passed, it is tried again the
 next time the key is drawn.
+
+Sizes, in deckd's pixels: a whole key is 144 x 144; a button's picture place is 58 x 58, or 46 x 46 with a bottom
+line; keys stand 18 apart, so a picture across `wide` x `tall` keys is `wide*144 + (wide-1)*18` by
+`tall*144 + (tall-1)*18` (468 x 468 for 3 x 3). A Stream Deck MK.2 shows a key at 72 x 72, half those sizes, so a line
+thinner than 2 px is lost. A file is a full path or starts with `~/`; the Python and TypeScript libraries also take a
+path next to your script and send it in full. The libraries export these sizes (`KEY`, `ICON`, `ICON_WITH_LINE`, `GAP`,
+`block`).
 
 ### page/open and page/close
 

@@ -232,10 +232,10 @@ Each is a value, or a method (taking `self`, and `deck` when it reads what deckd
 | --- | --- |
 | `title`, `subtitle` | its words (two lines at most; deckd picks the size and never cuts a word) and its bottom line |
 | `icon` | one of deckd's icons by name, such as `plus-circle` (the files in `internal/render/icons`) |
-| `image` | a picture where the icon would go: a path, an https address, PNG bytes or a Pillow image. An animated GIF plays at its own speed |
+| `image` | a picture where the icon would go: a path (one that is not full, or `~/`, is next to your script), a `pathlib.Path`, an https address, SVG markup, PNG bytes or a Pillow image. An animated GIF plays at its own speed, and so does an animated Pillow image, sent as a GIF (256 colours; `deckd.Animation` keeps them all) |
 | `animation` | `deckd.Animation(frames, fps=12)`: pictures shown in turn, which deckd plays, so they are smooth however slow Python is |
 | `answer` | what a press that worked shows where the icon was, in place of deckd's check, with `on_press`'s word under it: a picture, or a `deckd.Animation` deckd plays from its first frame |
-| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)) |
+| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)); `"logo"` (the picture or icon large, about 96 px, the title as one line under it) |
 | `status` | the key's colour, which means a state: `"idle"` (the default), `"your-turn"`, `"decide"`, `"busy"`, `"stuck"`, `"done"`, `"alert"`, `"warning"` |
 | `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
 | `progress` | a gauge, from 0 to 1, or `deckd.LOADING`: a `"meter"` or `"dial"` fills to it, a `"button"` draws it round its edge |
@@ -260,6 +260,12 @@ return it from the look.
 A tap does one thing: `opens`, `link`, `copy`, `chat` or `on_press`. A name that is not in the table fails as the class is
 defined, naming the ones that are. `deckd.png(width, height, pixels)` makes PNG bytes from RGBA pixels, enough to
 draw a picture in plain Python.
+
+Draw pictures at deckd's sizes: `deckd.KEY` (144) square for a whole key, `deckd.ICON` (58) for a button's picture, or
+`deckd.ICON_WITH_LINE` (46) when it has a bottom line, and `deckd.block(wide, tall)` for one across several keys and
+the gaps between them, (468, 468) for 3 x 3. A Stream Deck MK.2 shows a key at half those sizes, so keep lines at
+least 2 px wide. Pillow is not part of the Python macOS ships at `/usr/bin/python3`: to draw with it, name a Python
+that has it in your extension's command.
 
 ## What a key reads
 

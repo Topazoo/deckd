@@ -182,10 +182,10 @@ A `deck.Key`:
 | `Title` | its words, at most two lines; deckd picks the size and never cuts a word, so shorten text you do not control (a volume or branch name) |
 | `Subtitle` | the bottom line |
 | `Icon` | an icon's name; `deck.Icons()` lists the 58 there are, so check before you plan a key around one |
-| `Image` | a picture where the icon would go: a file, an https address, or `deck.ImageOf(img)` for one your code drew. An animated GIF plays at its own speed |
+| `Image` | a picture where the icon would go: a file, an https address, or `deck.ImageOf(img)` for one your code drew. An animated GIF plays at its own speed. Draw it at `deck.IconPixels` (58), `deck.KeyPixels` (144) for a whole key, or `deck.BlockPixels(wide, tall)` across keys |
 | `Animation` | `&deck.Animation{Frames: ..., Fps: 12}`: pictures shown in turn, which deckd plays, and sends to the device only when the frame changes |
 | `Answer` | what a press that worked shows where the icon was, in place of deckd's check, with `OnPress`'s word under it: a `*deck.Animation`, of one frame for a picture, played from its first frame |
-| `Style` | `deck.Button` (the default: an icon or a picture, the title and the bottom line, in a box), `deck.Number` (the title set large, with what it counts as the bottom line), `deck.Note` (words on black, no box: information, not a button), `deck.Picture` (a picture or an animation across the whole key), or a gauge: `deck.Meter` (the title, the reading set large, a bar), `deck.Dial` (the same on an arc) or `deck.Levels` (vertical bars) |
+| `Style` | `deck.Button` (the default: an icon or a picture, the title and the bottom line, in a box), `deck.Number` (the title set large, with what it counts as the bottom line), `deck.Note` (words on black, no box: information, not a button), `deck.Picture` (a picture or an animation across the whole key), or a gauge: `deck.Meter` (the title, the reading set large, a bar), `deck.Dial` (the same on an arc) or `deck.Levels` (vertical bars); `deck.Logo` (the picture or icon large, about 96 px, the title as one line under it) |
 | `Status` | the key's colour, which always means a state (below) |
 | `Dim`, `Spin` | drawn at about half brightness, for seen or not for now; its icon turning, for something running |
 | `Progress`, `Loading` | a gauge: `deck.Share(0.42)`, from 0 to 1, which a `Meter` or `Dial` fills to and a `Button` draws round its edge; or `Loading` while it cannot tell how far along it is. deckd eases it from one value to the next |
@@ -314,8 +314,10 @@ and `"script:deploy"` in the grid. What the program prints (every field optional
  "open": "https://ci.example.com/run/1", "copy": "text for the clipboard", "armed": true}
 ```
 
-`lane` is one of `decide`, `stall`, `turn`, `work`, `ok`, `quiet`. A tap opens `open` (an https link) or copies
-`copy`. A hold runs the settings' `hold.run`, and only while the program says `"armed": true`. The program's output
+`lane` is one of `decide`, `stall`, `turn`, `work`, `ok`, `quiet`. With `"icon"` (one of deckd's icons by name) or
+`"image"` (a picture: a full path, `~/`, an https address or a `data:image` address, in any format deckd reads), the
+key is a button with that picture, `name` its words and `state` its line; `head` and `right` are not shown then. A tap
+opens `open` (an https link) or copies `copy`. A hold runs the settings' `hold.run`, and only while the program says `"armed": true`. The program's output
 can never name a command to run: only your settings can.
 
 A key that only runs a command of yours needs no program: give the script a `hold` and no `command`, and a `title` and

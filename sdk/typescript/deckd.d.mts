@@ -1,7 +1,7 @@
 // Types for deckd.mjs: keys for deckd, the Stream Deck program, declared the way the deck shows them.
 
 /** A key's layout. */
-export type Style = "button" | "number" | "note" | "picture" | "meter" | "dial" | "levels";
+export type Style = "button" | "number" | "note" | "picture" | "meter" | "dial" | "levels" | "logo";
 
 /** A gauge's progress while it cannot tell how far along it is: a stretch slides along the bar or arc, or travels
  * round a button's edge. */
@@ -9,6 +9,13 @@ export declare const LOADING: "loading";
 
 /** An equalizer's colours from the bottom up, green to red, for a gauge's colors. */
 export declare const SPECTRUM: string[];
+
+/** Sizes to draw pictures at, in deckd's pixels: a key is KEY (144) square, and a Stream Deck MK.2 shows it at half
+ * that; the picture place on a button is ICON (58), or ICON_WITH_LINE (46) with a bottom line; keys stand GAP (18)
+ * apart. */
+export declare const KEY: 144, ICON: 58, ICON_WITH_LINE: 46, GAP: 18;
+/** The size of a picture across wide x tall keys and the gaps between them, in pixels. */
+export declare function block(wide: number, tall: number): { width: number; height: number };
 
 /** One row of a meter: what it measures, how full it is from 0 to 1, the words in place of its percent, and its own
  * status, which colours it ("done" green, "warning" amber, "alert" red; else the key's colour). */
@@ -22,8 +29,9 @@ export interface Bar {
 /** A key's colour, which always means a state. */
 export type Status = "idle" | "your-turn" | "decide" | "busy" | "stuck" | "done" | "alert" | "warning";
 
-/** A picture: a file path (~/ is your home), an https address, a data: address, or PNG, JPEG or GIF bytes. */
-export type Picture = string | Uint8Array;
+/** A picture: a file path (~/ is your home; any other relative path is next to your script), a file: URL, an https
+ * address, a data: address, SVG markup (a string starting with <svg), or PNG, JPEG, GIF or SVG bytes. */
+export type Picture = string | URL | Uint8Array;
 
 /** What a press runs: it may return a word the key shows for a moment, such as "ADDED". */
 export type Handler = () => string | void | Promise<string | void>;

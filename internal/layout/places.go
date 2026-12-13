@@ -317,6 +317,12 @@ func morePage(in Input) [N]Key {
 	if k, ok := settingsKey(in); ok && !onHome(in, "settings") {
 		items = append(items, k)
 	}
+	// The way off deckd's profile from the deck: deckd draws all 15 keys, so the app's own Switch Profile action has no
+	// room here. A hold, as a stray tap would leave a deck on a profile that may have no way back.
+	items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "stack", Name: "PREVIOUS PROFILE", State: "HOLD 1 SECOND", Lane: face.Quiet},
+		Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO GO BACK", "TO THE PROFILE", "BEFORE DECKD"}},
+		Hold:   &Action{Kind: "profileBack", Label: "previous profile"},
+		HoldMs: int(DoHold.Milliseconds()), Ident: "more:profile:back"})
 	items = append(items, keysOnMore(in)...)
 	return listPage(in, "MORE", "", items, nil)
 }

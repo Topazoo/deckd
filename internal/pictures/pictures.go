@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -22,6 +23,8 @@ import (
 	"image/gif"
 	_ "image/jpeg" // still pictures
 	_ "image/png"
+
+	_ "golang.org/x/image/webp" // still WebP; other formats go through sips (convert.go)
 	"math"
 	"net/url"
 	"os"
@@ -71,7 +74,7 @@ const (
 	forget      = 10 * time.Minute // a picture not drawn for this long is let go
 	recent      = 2 * time.Second  // a picture drawn this lately stays, whatever the budget
 	retry       = 30 * time.Second // a picture that failed is tried again after this, when it is drawn
-	maxFrames   = 240              // frames a picture made of frames may have
+	maxFrames   = 960              // frames a picture made of frames may have: key-sized ones fill maxPixels
 )
 
 type state int
@@ -91,9 +94,9 @@ type picture struct {
 	frames []*image.RGBA   // each frame whole, at the picture's own size
 	ends   []time.Duration // when each frame ends, from the start of the loop
 	total  time.Duration   // the loop's length; 0 for a still picture
-	shown  struct {        // the last square drawn: which frame, how many keys wide, and the square itself
-		frame, span int
-		img         *image.RGBA
+	shown  struct {        // the last block drawn: which frame, how many keys wide and tall, and the block itself
+		frame, wide, tall int
+		img               *image.RGBA
 	}
 }
 
@@ -152,12 +155,12 @@ func (s *Store) Part(k face.Key) (part image.Image, ok bool, why string) {
 	if k.Kind != face.Picture {
 		return p.frames[i], true, ""
 	}
-	span := max(k.Span, 1)
-	if k.Col < 0 || k.Row < 0 || k.Col >= span || k.Row >= span {
-		return nil, false, "not in its square"
+	wide, tall := BlockOf(k)
+	if k.Col < 0 || k.Row < 0 || k.Col >= wide || k.Row >= tall {
+		return nil, false, "not in its block"
 	}
-	if p.shown.img == nil || p.shown.frame != i || p.shown.span != span {
-		p.shown.frame, p.shown.span, p.shown.img = i, span, squareOf(p.frames[i], span)
+	if p.shown.img == nil || p.shown.frame != i || p.shown.wide != wide || p.shown.tall != tall {
+		p.shown.frame, p.shown.wide, p.shown.tall, p.shown.img = i, wide, tall, blockOf(p.frames[i], wide, tall)
 	}
 	x, y := k.Col*(keyPx+gapPx), k.Row*(keyPx+gapPx)
 	return p.shown.img.SubImage(image.Rect(x, y, x+keyPx, y+keyPx)), true, ""
@@ -334,6 +337,10 @@ var (
 )
 
 func why(err error) string {
+	var f formatError
+	if errors.As(err, &f) {
+		return f.Error()
+	}
 	for _, e := range []error{errNotFound, errFetch, errNotImage, errTooBig} {
 		if errors.Is(err, e) {
 			return e.Error()
@@ -349,7 +356,7 @@ func (s *Store) read(addr string) ([]*image.RGBA, []time.Duration, error) {
 		return nil, nil, fmt.Errorf("%w: a data: address that is not base64 image data", errNotImage)
 	}
 	if data, ok := lookup(addr); ok {
-		return decode(data)
+		return s.decodeAny(addr, data)
 	}
 	if list, ok := framesOf(addr); ok {
 		return s.readFrames(list)
@@ -377,7 +384,7 @@ func (s *Store) read(addr string) ([]*image.RGBA, []time.Duration, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", errNotFound, err)
 	}
-	return decode(data)
+	return s.decodeAny(addr, data)
 }
 
 // fetch keeps an https picture in the cache, fetching it with curl the first time, and returns its file.
@@ -419,6 +426,44 @@ func (s *Store) fetch(addr string) (string, error) {
 }
 
 // decode reads a GIF into its frames and when each ends, or a PNG or JPEG into one still frame.
+// decodeAny is decode, with a picture in a format sips draws turned into PNG first, and an animated PNG said to show
+// its first frame only (Go's PNG reader reads no more).
+func (s *Store) decodeAny(addr string, data []byte) ([]*image.RGBA, []time.Duration, error) {
+	kind, err := convertible(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	if kind != "" {
+		if data, err = s.convert(data, kind); err != nil {
+			return nil, nil, err
+		}
+	} else if animatedPNG(data) {
+		s.log("picture %s: an animated PNG, of which deckd shows the first frame; send a GIF, or frames", clipRef(addr))
+	}
+	return decode(data)
+}
+
+// animatedPNG says whether a PNG has an animation control chunk (acTL) before its first image data (IDAT).
+func animatedPNG(data []byte) bool {
+	if !bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")) {
+		return false
+	}
+	for at := 8; at+8 <= len(data); {
+		n := int(binary.BigEndian.Uint32(data[at:]))
+		switch string(data[at+4 : at+8]) {
+		case "acTL":
+			return true
+		case "IDAT":
+			return false
+		}
+		if n < 0 || at+12+n > len(data) {
+			return false
+		}
+		at += 12 + n
+	}
+	return false
+}
+
 func decode(data []byte) ([]*image.RGBA, []time.Duration, error) {
 	if !bytes.HasPrefix(data, []byte("GIF8")) {
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
@@ -516,16 +561,25 @@ func (p *picture) frameAt(t float64) int {
 	return min(sort.Search(len(p.ends), func(i int) bool { return p.ends[i] > at }), len(p.frames)-1)
 }
 
-// squareOf draws a frame across a square of span x span keys and the gaps between them, as large as it fits and in
-// the middle, on black: sharp pixels when it is scaled up twice or more (a small sprite), smooth below that.
-func squareOf(src *image.RGBA, span int) *image.RGBA {
-	side := span*keyPx + (span-1)*gapPx
-	dst := image.NewRGBA(image.Rect(0, 0, side, side))
+// BlockOf is the block of keys a Picture key's image stands across, in keys: Wide x Tall when it has them (a picture
+// key named over a rectangle), else the gallery's Span square.
+func BlockOf(k face.Key) (wide, tall int) {
+	if k.Wide > 0 || k.Tall > 0 {
+		return max(k.Wide, 1), max(k.Tall, 1)
+	}
+	return max(k.Span, 1), max(k.Span, 1)
+}
+
+// blockOf draws a frame across wide x tall keys and the gaps between them, as large as it fits and in the middle, on
+// black: sharp pixels when it is scaled up twice or more (a small sprite), smooth below that.
+func blockOf(src *image.RGBA, wide, tall int) *image.RGBA {
+	bw, bh := wide*keyPx+(wide-1)*gapPx, tall*keyPx+(tall-1)*gapPx
+	dst := image.NewRGBA(image.Rect(0, 0, bw, bh))
 	draw.Draw(dst, dst.Bounds(), image.Black, image.Point{}, draw.Src)
 	sw, sh := src.Bounds().Dx(), src.Bounds().Dy()
-	s := math.Min(float64(side)/float64(sw), float64(side)/float64(sh))
+	s := math.Min(float64(bw)/float64(sw), float64(bh)/float64(sh))
 	w, h := int(math.Round(float64(sw)*s)), int(math.Round(float64(sh)*s))
-	at := image.Rect((side-w)/2, (side-h)/2, (side-w)/2+w, (side-h)/2+h)
+	at := image.Rect((bw-w)/2, (bh-h)/2, (bw-w)/2+w, (bh-h)/2+h)
 	var scaler xdraw.Interpolator = xdraw.CatmullRom
 	if s >= 2 {
 		scaler = xdraw.NearestNeighbor

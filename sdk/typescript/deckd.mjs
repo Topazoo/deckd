@@ -26,12 +26,13 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { deflateSync } from "node:zlib";
 
 const PROTOCOL = 1;
-const STYLES = { button: "", number: "count", note: "label", picture: "picture", meter: "meter", dial: "dial", levels: "levels" };
+const STYLES = { button: "", number: "count", note: "label", picture: "picture", meter: "meter", dial: "dial", levels: "levels", logo: "logo" };
 const STATUSES = { idle: "", "your-turn": "turn", decide: "decide", busy: "work", stuck: "stall", done: "ok", alert: "notice", warning: "warn" };
 const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "opens", "link",
   "copy", "chat", "onPress", "onHold", "onDoubleTap", "holdFor", "refresh", "id", "progress", "reading", "bars", "warnAt", "alertAt",
@@ -44,6 +45,14 @@ const COLOR = /^#[0-9a-fA-F]{6}$/;
 export const LOADING = "loading";
 /** An equalizer's colours from the bottom up, green to red, for a gauge's colors. */
 export const SPECTRUM = ["#22b83a", "#9ccc1e", "#f2c21c", "#f07a1a", "#e8321e"];
+
+/** Sizes to draw pictures at, in deckd's pixels: a key is KEY square (a Stream Deck MK.2 shows it at half that), the
+ * picture place on a button ICON square, or ICON_WITH_LINE with a bottom line, and keys stand GAP apart. */
+export const KEY = 144, ICON = 58, ICON_WITH_LINE = 46, GAP = 18;
+/** The size of a picture across wide x tall keys and the gaps between them, in pixels. */
+export function block(wide, tall) {
+  return { width: wide * KEY + (wide - 1) * GAP, height: tall * KEY + (tall - 1) * GAP };
+}
 
 const OVER = 1.05; // the most a share may be over 1 and still be taken as 1
 
@@ -91,8 +100,9 @@ function gauge(k, keyId) {
 const PAGE_FIELDS = ["title", "subtitle", "keys", "stay"];
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const INLINE = 48 << 10; // a picture this small goes in the message; a bigger one goes in a file
-const PICTURE_FILE = /^[0-9a-f]{24}\.(png|gif|jpeg)(\.\d+\.part)?$/; // what _picture writes, and nothing else
-const PICTURE_KEEP = 7 * 24 * 3600 * 1000; // how long a picture file stays unused, in milliseconds
+const PICTURE_FILE = /^[0-9a-f]{24}\.(png|gif|jpeg|svg)(\.\d+\.part)?$/; // what _picture writes, and nothing else
+const HERE = dirname(resolvePath(process.argv[1] ?? ".")); // the extension's own folder
+const PICTURE_KEEP = 24 * 3600 * 1000; // how long a picture file stays unused, in milliseconds: one in use is touched when sent
 
 /** Writes a line to deckd's log (standard error, which deckd keeps). */
 export function log(...parts) {
@@ -260,6 +270,7 @@ export class Extension {
         Object.assign(this.settings, params.settings || {});
         this._cache = join(homedir(), ".deckd", "extensions", this.name || "extension");
         tidyPictures(this._cache);
+        this._tidied = Date.now();
         this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], more: this._more, pages: [...this.pages.keys()],
           actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }, { kind: "doubletap", effect: "go" }],
           subscribe: SUBSCRIBE, layouts: this._layouts() }));
@@ -453,17 +464,29 @@ export class Extension {
     this._out.write(JSON.stringify(msg) + "\n");
   }
 
-  /** The address deckd reads a picture from: a string as it is; bytes as a data: address when small and inline, else
+  /** The address deckd reads a picture from: a full path, ~/ or https:// as it is, and any other path next to the
+   * extension's script; a file: URL as its path; SVG markup and bytes as a data: address when small and inline, else
    * as a file in this extension's own folder, named by what is in it. */
   _picture(p, inline) {
-    if (typeof p === "string") return p;
-    if (!(p instanceof Uint8Array)) throw new Error(`a picture is a path, an address or bytes, not ${typeof p}`);
+    if (p instanceof URL && p.protocol === "file:") p = fileURLToPath(p);
+    if (typeof p === "string") {
+      const head = p.trimStart().slice(0, 512);
+      if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"))) p = new TextEncoder().encode(p.trim());
+      else if (p && !/^(\/|~|data:|frames:)/.test(p) && !p.includes("://")) return join(HERE, p);
+      else return p;
+    }
+    if (!(p instanceof Uint8Array)) throw new Error(`a picture is a path, an address, SVG markup or bytes, not ${typeof p}`);
     const data = Buffer.from(p.buffer, p.byteOffset, p.byteLength);
-    const kind = data.subarray(0, 4).toString("ascii") === "GIF8" ? "gif" : data[0] === 0xff && data[1] === 0xd8 ? "jpeg" : "png";
-    if (inline && data.length <= INLINE) return `data:image/${kind};base64,${data.toString("base64")}`;
+    const svg = data.subarray(0, 512).toString("utf8").trimStart().startsWith("<svg") || data.subarray(0, 5).toString("ascii") === "<?xml";
+    const kind = svg ? "svg" : data.subarray(0, 4).toString("ascii") === "GIF8" ? "gif" : data[0] === 0xff && data[1] === 0xd8 ? "jpeg" : "png";
+    if (inline && data.length <= INLINE) return `data:image/${svg ? "svg+xml" : kind};base64,${data.toString("base64")}`;
     mkdirSync(this._cache, { recursive: true, mode: 0o700 });
     const path = join(this._cache, `${createHash("sha256").update(data).digest("hex").slice(0, 24)}.${kind}`);
     if (!existsSync(path)) {
+      if (Date.now() - (this._tidied ?? 0) > 3600 * 1000) { // a long run that keeps drawing new frames tidies too
+        this._tidied = Date.now();
+        tidyPictures(this._cache);
+      }
       const tmp = `${path}.${process.pid}.part`;
       writeFileSync(tmp, data, { mode: 0o600 });
       renameSync(tmp, path);
