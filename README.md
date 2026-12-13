@@ -173,12 +173,27 @@ window without the hardware.
 
 The deck draws only while the device shows a profile holding its keys: on any other profile the Stream Deck app never
 tells deckd its keys are there. When a 5 x 3 Stream Deck shows none of them 30 seconds after it connects, deckd asks
-the app for its profile, once each time deckd starts; a profile you pick yourself after that stays. If the keys stay
+the app for its profile, once each time the app starts deckd; a profile you pick yourself after that stays, also when
+deckd starts itself again (after a settings change or a new time zone), so it never takes the deck back from a profile
+you or a Smart Profile chose. If the keys stay
 dark, pick deckd in the profile menu at the top of the Stream Deck window, and make it the default profile: the app
 goes back to its default profile whenever the app in front has no profile of its own, so another default takes the
 deck from deckd each time you change apps. `bin/deckd doctor` says which profile the app has set for the device and
 which profile is the default, and `~/.deckd/deckd.log` says when deckd's keys appear and go.
 `dist/deckd.streamDeckProfile` is the same profile, to import by hand with a double-click.
+
+### deckd and your other profiles
+
+| When | What happens |
+|---|---|
+| Another profile shows | deckd sends nothing and reads less; its keys come back with deckd's profile |
+| An app with a Smart Profile is in front | that profile takes the deck until the next app; `deckd doctor` names each one and its app |
+| deckd starts itself again (a settings change, a new time zone) | a deck on another profile is left on it; one that showed deckd's keys gets them back |
+| Another plugin's key sits on deckd's profile | deckd draws nothing in that place, and `deckd doctor` names the places it lost (BACK is at place 1 on every page) |
+| You want another profile from the deck | hold PREVIOUS PROFILE on MORE: the deck shows the profile from before deckd's. To come back, put the app's own Switch Profile action, set to deckd, on a key of that profile |
+
+deckd's profile is one page with deckd on all 15 keys, so it has no room for a folder or another plugin's key without
+losing a place.
 
 ### Permissions macOS will ask for
 

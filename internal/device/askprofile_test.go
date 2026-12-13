@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +25,7 @@ type profileRig struct {
 	again []string // why, for each relaunch the runtime asked for
 }
 
-func newProfileRig(t *testing.T, profile string) *profileRig {
+func newProfileRig(t *testing.T, profile string, leaveAlone ...string) *profileRig {
 	t.Helper()
 	g := &profileRig{now: time.Date(2026, 12, 8, 3, 38, 0, 0, time.UTC)}
 	g.r = New(Config{
@@ -52,8 +53,9 @@ func newProfileRig(t *testing.T, profile string) *profileRig {
 			g.lines = append(g.lines, fmt.Sprintf(format, args...))
 			g.mu.Unlock()
 		},
-		Plugin:  "REG-UUID",
-		Profile: profile,
+		Plugin:     "REG-UUID",
+		Profile:    profile,
+		LeaveAlone: leaveAlone,
 		Relaunch: func(why string) {
 			g.mu.Lock()
 			g.again = append(g.again, why)
@@ -197,5 +199,57 @@ func TestAGoneDeviceIsNotAsked(t *testing.T) {
 	g.wait(60)
 	if a := g.asked(); len(a) != 0 {
 		t.Fatalf("asked a gone device: %q", a)
+	}
+}
+
+// When deckd starts itself again, the decks the last run left on another profile, chosen by hand or by a Smart Profile,
+// are not asked for deckd's profile 30 s in; a deck the last run did not hand over still is.
+func TestDecksTheLastRunLeftOnAnotherProfileAreNotAsked(t *testing.T) {
+	g := newProfileRig(t, "deckd Profile", "DECK-THEIRS")
+	g.r.Handle(connect("DECK-THEIRS", 0, 5, 3))
+	g.r.Handle(connect("DECK-NEW", 0, 5, 3))
+	g.wait(31)
+	if got := g.asked(); !slices.Equal(got, []string{"REG-UUID DECK-NEW deckd Profile"}) {
+		t.Fatalf("asks %v, want only the deck not handed over", got)
+	}
+	if g.logged("the last run left 1 Stream Deck(s) on another profile") != 1 {
+		t.Error("no line saying a deck was left alone")
+	}
+}
+
+// OnOtherProfiles names the connected decks that show none of deckd's keys, and not those that show some.
+func TestOnOtherProfilesNamesDecksWithoutDeckdKeys(t *testing.T) {
+	g := newProfileRig(t, "deckd Profile")
+	g.r.Handle(connect("DECK-MINE", 0, 5, 3))
+	g.r.Handle(connect("DECK-THEIRS", 0, 5, 3))
+	ev := Event{Event: "willAppear", Context: "ctx0", Device: "DECK-MINE"}
+	ev.Payload.Coordinates = &struct {
+		Column int `json:"column"`
+		Row    int `json:"row"`
+	}{0, 0}
+	g.r.Handle(ev)
+	if got := g.r.OnOtherProfiles(); !slices.Equal(got, []string{"DECK-THEIRS"}) {
+		t.Fatalf("on other profiles: %v", got)
+	}
+}
+
+// A hold on PREVIOUS PROFILE asks the app for the profile that showed before deckd's, on the deck the press came from:
+// switchToProfile with no profile named.
+func TestPreviousProfileAsksForTheProfileBefore(t *testing.T) {
+	g := newProfileRig(t, "deckd Profile")
+	g.r.Handle(connect("DECK-MINE", 0, 5, 3))
+	ev := Event{Event: "willAppear", Context: "ctx14", Device: "DECK-MINE"}
+	ev.Payload.Coordinates = &struct {
+		Column int `json:"column"`
+		Row    int `json:"row"`
+	}{4, 2}
+	g.r.Handle(ev)
+	key := layout.Key{Ident: "more:profile:back", Hold: &layout.Action{Kind: "profileBack"}}
+	g.r.mu.Lock()
+	g.r.press[14] = &press{ctx: "ctx14", key: key}
+	g.r.mu.Unlock()
+	g.r.act(14, key, key.Hold)
+	if got := g.asked(); !slices.Equal(got, []string{"REG-UUID DECK-MINE "}) {
+		t.Fatalf("asks %v, want one with no profile named, to DECK-MINE", got)
 	}
 }
