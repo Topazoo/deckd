@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -501,6 +502,43 @@ func TestUsageKey(t *testing.T) {
 	if len(k.Face.Bars) != 1 || !k.Face.Bars[0].Warn || k.Face.State != "WEEK BACK TUE 3PM" || k.Face.Lane == face.Notice || k.Face.Lane == face.Stall {
 		t.Fatalf("at the limit: %+v", k.Face)
 	}
+}
+
+// A used-up limit with extra usage on says EXTRA USAGE ON in amber in place of its row, once, and the bottom line still
+// says when the limit comes back. A gateway's spend limit is a BUDGET row first, with the dollars left. Each fits.
+func TestUsageKeyWithExtraUsageAndABudget(t *testing.T) {
+	week := time.Date(2026, 12, 8, 15, 0, 0, 0, time.Local)
+	five, used, over, limit := 40, 314.12, 520.0, 500.0
+	extraRow := face.Bar{Label: "EXTRA USAGE", Pct: 100, Warn: true, Reading: "ON"}
+	s := snapOf()
+	check := func(what string, u *live.Usage, rows []face.Bar, state string) {
+		t.Helper()
+		s.Usage = u
+		k := Layout(inp(t, s, NewMemory()))[9]
+		if !slices.Equal(k.Face.Bars, rows) || k.Face.State != state || k.Face.Lane != face.Quiet {
+			t.Errorf("%s: rows %+v, line %q", what, k.Face.Bars, k.Face.State)
+		}
+		if _, of := render.Draw(k.Face); len(of) > 0 {
+			t.Errorf("%s: words that do not fit: %+v", what, of)
+		}
+	}
+	check("week used up, extra usage on", &live.Usage{Pct: 100, ResetsAt: week, Extra: true},
+		[]face.Bar{extraRow}, "WEEK BACK TUE 3PM")
+	check("week used up, 5-hour not", &live.Usage{Pct: 100, ResetsAt: week, Five: &five, FiveResetsAt: t0.Add(2 * time.Hour), Extra: true},
+		[]face.Bar{{Label: "5H LIMIT", Pct: 40}, extraRow}, "WEEK BACK TUE 3PM")
+	full := 100
+	check("both used up: one row", &live.Usage{Pct: 100, ResetsAt: week, Five: &full, FiveResetsAt: t0.Add(2 * time.Hour), Extra: true},
+		[]face.Bar{extraRow}, "WEEK BACK TUE 3PM")
+	check("week used up, extra usage off", &live.Usage{Pct: 100, ResetsAt: week},
+		[]face.Bar{{Label: "WEEK LIMIT", Pct: 100, Warn: true}}, "WEEK BACK TUE 3PM")
+	thirty := 30
+	check("a budget, with the nearer limit", &live.Usage{Pct: 41, ResetsAt: week, Five: &thirty, FiveResetsAt: t0.Add(2 * time.Hour),
+		Spend: &live.Spend{Pct: 63, UsedUSD: &used, LimitUSD: &limit}},
+		[]face.Bar{{Label: "BUDGET", Pct: 63, Reading: "$185 LEFT"}, {Label: "WEEK LIMIT", Pct: 41}}, "")
+	check("a budget alone, gone over", &live.Usage{NoWeek: true, Spend: &live.Spend{Pct: 104, UsedUSD: &over, LimitUSD: &limit, ResetsAt: week}},
+		[]face.Bar{{Label: "BUDGET", Pct: 104, Warn: true, Reading: "$20 OVER"}}, "BUDGET RESETS TUE")
+	check("a budget before its dollars come", &live.Usage{NoWeek: true, Spend: &live.Spend{Pct: 12}},
+		[]face.Bar{{Label: "BUDGET", Pct: 12}}, "")
 }
 
 // A command a chat left is handed over: the line with "! " in front goes to the clipboard and the chat comes forward.

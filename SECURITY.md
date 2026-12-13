@@ -30,6 +30,7 @@ Only the latest release is supported.
 | The Mac's input volume | AppleScript's Standard Additions | the MIC key |
 | Which apps take audio input | macOS's audio system (macOS 14.2 and later) | whether Granola is recording |
 | When your AWS sign-in runs out | `expiresAt` in `~/.aws/sso/cache`; the token itself is never kept or logged | the sign-in key |
+| Your Claude usage | the figures Claude Code gives its status line (deckd's `statusline` command keeps only the limits and a spend limit, in `~/.deckd/statusline.json`), and one field of `~/.claude.json`, `hasExtraUsageEnabled`, read again only when that file changes | the CLAUDE USED key |
 | Idle time and screen lock | `ioreg` | the away face, and nothing runs while the screen is locked; while it is locked or no deckd key shows, the deck reads less: no browser, mic or call scripts, and Terminal's front tab at most once a minute |
 | The time zone | where `/etc/localtime` points, after the Mac wakes | to restart deckd when you travelled, so times show in the new zone |
 | The clipboard | only when you tap a launcher's key on NEW CHAT, at most 2 KB, kept in memory | to see whether it holds a link the launcher takes |

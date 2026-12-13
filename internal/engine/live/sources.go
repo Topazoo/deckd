@@ -42,9 +42,23 @@ type Desk struct {
 type Usage struct {
 	Pct          int       `json:"pct"`
 	ResetsAt     time.Time `json:"-"`
+	NoWeek       bool      `json:"-"` // no weekly figure: a Claude apps gateway's spend limit alone
 	Five         *int      `json:"five"`
 	FiveResetsAt time.Time `json:"-"`
-	At           time.Time `json:"-"`
+	Spend        *Spend    `json:"spend,omitempty"`
+	// Extra is extra usage turned on for the Claude account (hasExtraUsageEnabled in ~/.claude.json): a used-up limit
+	// then costs money rather than stopping Claude.
+	Extra bool      `json:"extra,omitempty"`
+	At    time.Time `json:"-"`
+}
+
+// Spend is a spend limit a Claude apps gateway sets: the share used, and the dollars spent and the limit when Claude
+// Code has them (they come every few minutes, after the share), and when its period resets.
+type Spend struct {
+	Pct               int
+	UsedUSD, LimitUSD *float64
+	Period            string
+	ResetsAt          time.Time
 }
 
 // Agent is one entry of claude agents --json. Only background jobs need it: interactive sessions are in the registry.
@@ -649,6 +663,43 @@ func toTime(raw json.RawMessage) time.Time {
 	return time.Time{}
 }
 
+// extraUsage says whether extra usage is on for the Claude account: oauthAccount.hasExtraUsageEnabled in
+// ~/.claude.json, the one field deckd reads from that file. Claude Code does not pass it to status lines. The file is
+// some 400 KB, so it is read again only when it changes. Called with mu held.
+func (h *Hub) extraUsage() bool {
+	p := filepath.Join(h.cfg.Home, ".claude.json")
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 16<<20 {
+		h.extra = extraRead{}
+		return false
+	}
+	if fi.ModTime().Equal(h.extra.mod) && fi.Size() == h.extra.size {
+		return h.extra.on
+	}
+	h.extra = extraRead{mod: fi.ModTime(), size: fi.Size()}
+	f, err := os.Open(p) // #nosec G304 -- Claude Code's own settings file in your home folder; one field is kept
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var j struct {
+		Account struct {
+			Extra bool `json:"hasExtraUsageEnabled"`
+		} `json:"oauthAccount"`
+	}
+	if json.NewDecoder(f).Decode(&j) == nil {
+		h.extra.on = j.Account.Extra
+	}
+	return h.extra.on
+}
+
+// extraRead is the last read of ~/.claude.json's extra usage field, and the file it came from.
+type extraRead struct {
+	mod  time.Time
+	size int64
+	on   bool
+}
+
 func (h *Hub) readUsage() {
 	p := filepath.Join(h.cfg.Home, ".deckd", "statusline.json")
 	b, err := os.ReadFile(p) // #nosec G304 -- the deck's own usage feed in ~/.deckd
@@ -668,14 +719,27 @@ func (h *Hub) readUsage() {
 				Used     float64         `json:"used_percentage"`
 				ResetsAt json.RawMessage `json:"resets_at"`
 			} `json:"five_hour"`
+			SpendLimit *struct {
+				Used     float64         `json:"used_percentage"`
+				ResetsAt json.RawMessage `json:"resets_at"`
+				UsedUSD  *float64        `json:"used_usd"`
+				LimitUSD *float64        `json:"limit_usd"`
+				Period   string          `json:"period"`
+			} `json:"spend_limit"`
 		} `json:"rate_limits"`
 	}
-	if json.Unmarshal(b, &j) != nil || j.RateLimits.SevenDay == nil {
+	if json.Unmarshal(b, &j) != nil || j.RateLimits.SevenDay == nil && j.RateLimits.SpendLimit == nil {
 		h.usage = nil
-		h.mark("usage", false, errors.New("no weekly figure"))
+		h.mark("usage", false, errors.New("no weekly figure or spend limit"))
 		return
 	}
-	u := &Usage{Pct: int(j.RateLimits.SevenDay.Used + 0.5), ResetsAt: toTime(j.RateLimits.SevenDay.ResetsAt)}
+	u := &Usage{NoWeek: true, Extra: h.extraUsage()}
+	if w := j.RateLimits.SevenDay; w != nil {
+		u.Pct, u.ResetsAt, u.NoWeek = int(w.Used+0.5), toTime(w.ResetsAt), false
+	}
+	if s := j.RateLimits.SpendLimit; s != nil {
+		u.Spend = &Spend{Pct: int(s.Used + 0.5), UsedUSD: s.UsedUSD, LimitUSD: s.LimitUSD, Period: s.Period, ResetsAt: toTime(s.ResetsAt)}
+	}
 	if fi != nil {
 		u.At = fi.ModTime()
 	}
