@@ -101,10 +101,11 @@ type Config struct {
 	MergeMethod string `json:"mergeMethod,omitempty"`
 	// AwakeHours is how long KEEP AWAKE keeps the Mac awake, 1 to 24. Default: 8.
 	AwakeHours int `json:"awakeHours,omitempty"`
-	// FrameRate is how many frames a second a moving key is drawn at (a running action's circle, a gallery's GIF), 10
-	// to 60. Default 30: on an MK.2, nine keys at 30 a second and one key at 60 stayed smooth through the Stream Deck
-	// app with nothing dropped. deckd drops a moving key's frame rather than queue it while the app is behind; 10 keeps
-	// to Elgato's guideline for keys a plugin draws through its app.
+	// FrameRate is how many frames a second a moving key is drawn at (a running action's circle, a gallery's GIF, a
+	// gauge easing), MinFrameRate to MaxFrameRate (10 to 120). Default DefaultFrameRate (60): on an MK.2 a gallery's nine
+	// keys and a circle looked smooth at 60, and a 5 x 2 equalizer at 120, where the app itself fell behind now and then
+	// (11 to 22 frames in some 10 s, 2026-12-12). deckd drops a moving key's frame rather than queue it while the app is
+	// behind; 10 keeps to Elgato's guideline for keys a plugin draws through its app.
 	FrameRate int `json:"frameRate,omitempty"`
 	// FrameTest puts FRAME RATE on MORE: five keys turning at 10, 20, 30, 60 and 120 frames a second, to see on your own
 	// device which rate looks smooth before you choose frameRate.

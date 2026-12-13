@@ -337,9 +337,10 @@ settings. A developer who uses none of those tools gets [a new deck](#a-new-deck
 - A running action's circle turns while it runs. Moving keys are drawn at up to `frameRate` frames a second, 60
   unless your settings say otherwise, and a key goes to the device only when its picture changes: a still picture
   never, a GIF at its own pace. On an MK.2, a gallery's nine keys and a circle at 60 a second looked smooth through
-  the Stream Deck app. If the app falls behind, a moving key's frame is dropped, not queued, so presses stay quick; a
+  the Stream Deck app, and so did a 5 x 2 equalizer at 120, the most `frameRate` allows; at 120 the app itself fell
+  behind now and then. If the app falls behind, a moving key's frame is dropped, not queued, so presses stay quick; a
   lower rate saves power on battery, and 10 keeps to Elgato's guideline for plugins. With `"frameTest": true`, FRAME
-  RATE on MORE turns four keys at 10, 20, 30 and 60 frames a second, to see which looks smooth on your device.
+  RATE on MORE turns five keys at 10, 20, 30, 60 and 120 frames a second, to see which looks smooth on your device.
 - Chat names in Chinese, Japanese and Korean show as written. A name in a script that runs right to left or joins its
   letters (Arabic, Hebrew, Hindi, Thai and others) shows the chat's folder instead, as the deck cannot draw it.
 - When the Mac sleeps or the screen locks, the Stream Deck app disconnects the deck, and connects it again when you are

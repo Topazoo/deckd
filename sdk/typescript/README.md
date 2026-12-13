@@ -167,7 +167,7 @@ across those keys. `colors` gives a gauge colours of its own, from empty to full
 | --- | --- |
 | `title`, `subtitle` | its words (two lines at most; deckd picks the size and never cuts a word) and its bottom line |
 | `icon` | one of deckd's icons by name, such as `plus-circle` (the files in `internal/render/icons`) |
-| `image` | a picture where the icon would go: a path, an https address, or PNG, JPEG or GIF bytes. An animated GIF plays at its own speed |
+| `image` | a picture where the icon would go: a path (one that is not full, or `~/`, is next to your script), a `file:` URL, an https address, SVG markup, or PNG, JPEG or GIF bytes. An animated GIF plays at its own speed |
 | `animation` | `{ frames: [...], fps: 12 }`: pictures shown in turn, which deckd plays, so they are smooth however busy Node is |
 | `answer` | what a press that worked shows where the icon was, in place of deckd's check, with `onPress`'s word under it: a picture, or `{ frames: [...], fps }` deckd plays from its first frame |
 | `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)) |
@@ -190,6 +190,11 @@ across those keys. `colors` gives a gauge colours of its own, from empty to full
 A tap does one thing: `opens`, `link`, `copy` or `onPress`. A name that is not in the table makes the key show TILE
 FAILED, and deckd's log names the ones that are. `png(width, height, pixels)` makes PNG bytes from RGBA pixels,
 enough to draw a picture in plain JavaScript.
+
+Draw pictures at deckd's sizes: `KEY` (144) square for a whole key, `ICON` (58) for a button's picture, or
+`ICON_WITH_LINE` (46) when it has a bottom line, and `block(wide, tall)` for one across several keys and the gaps
+between them, `{ width: 468, height: 468 }` for 3 x 3. A Stream Deck MK.2 shows a key at half those sizes, so keep
+lines at least 2 px wide.
 
 ## What a key reads
 
