@@ -141,7 +141,7 @@ func newHost(cfg *config.Config, log func(string, ...any), kick func(), t timing
 	sort.Strings(names)
 	for _, name := range names {
 		xc := cfg.Extensions[name]
-		if len(xc.Command) == 0 || name == "script" || name == "link" || name == "deck" || !partName.MatchString(name) {
+		if len(xc.Command) == 0 || config.ReservedName(name) || !partName.MatchString(name) {
 			log("extension %q: not started (deckd doctor says why)", name)
 			continue
 		}
@@ -495,6 +495,19 @@ func (x *ext) accept(c *conn, m Manifest) {
 		}
 	}
 	declareLayouts(x.name, m)
+	if unknown := m.unknownSubscriptions(); len(unknown) > 0 {
+		x.log("extension %s: subscribes to %s, which this deckd does not have: left out (deckd has %s)", x.name,
+			strings.Join(unknown, ", "), strings.Join(wire.Subscriptions, ", "))
+	}
+	var more []string
+	for _, t := range m.More {
+		if !slices.Contains(m.Tiles, t) {
+			x.log("extension %s: more names %q, which is not one of its tiles", x.name, t)
+			continue
+		}
+		more = append(more, x.name+":"+t)
+	}
+	layout.SetMoreTiles(x.name, more)
 	x.mu.Lock()
 	x.man, x.c, x.status, x.why = m, c, running, ""
 	x.tiles, x.pages, x.order = map[string][]wire.Key{}, map[PageRef]PageSet{}, nil
@@ -563,6 +576,8 @@ func (x *ext) seeLocked(s wire.State) {
 			v.Granola = s.Granola
 		case "slack":
 			v.Slack = s.Slack
+		case "badges":
+			v.Badges = s.Badges
 		case "tabs":
 			v.Tabs = s.Tabs
 		case "meetings":
@@ -838,6 +853,7 @@ func (x *ext) handle(c *conn, method string, params json.RawMessage) error {
 			x.order = append(x.order, ref)
 		}
 		x.pages[ref] = p
+		layout.SetStays(x.name+":"+p.Page, p.Stay)
 		for len(x.order) > maxPages {
 			old := x.order[0]
 			x.order = x.order[1:]
@@ -856,7 +872,7 @@ func (x *ext) handle(c *conn, method string, params json.RawMessage) error {
 }
 
 // vetLocked makes an extension's keys safe to show: at most maxKeys, and each action one of its own or deckd's open,
-// copy and page, named as deckd registered them. A key that would not draw whole is logged once and shown anyway;
+// copy, page and chat, named as deckd registered them. A key that would not draw whole is logged once and shown anyway;
 // each different key is checked once, since checking draws it.
 func (x *ext) vetLocked(keys []wire.Key) []wire.Key {
 	keys = keys[:min(len(keys), maxKeys)]
@@ -887,7 +903,7 @@ func (x *ext) vetAction(a *wire.Action, what, id string) *wire.Action {
 	}
 	b := *a
 	switch b.Kind {
-	case "open", "copy":
+	case "open", "copy", "chat":
 	case "page":
 		if slices.Contains(x.man.Pages, b.Page) {
 			b.Page = x.name + ":" + b.Page

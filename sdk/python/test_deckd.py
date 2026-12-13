@@ -141,7 +141,7 @@ class ExtensionTest(unittest.TestCase):
                              "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"},
                                          {"kind": "doubletap", "effect": "go"}],
                              "subscribe": ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola",
-                                           "slack", "tabs", "meetings", "mac"]})
+                                           "slack", "badges", "tabs", "meetings", "mac"]})
         tile = deck.expect("tiles/set")["params"]
         self.assertEqual(started, [{"start": 5}])
         self.assertEqual(tile, {"tile": "count", "keys": [{
@@ -380,6 +380,102 @@ class ExtensionTest(unittest.TestCase):
                 data = f.read()
         self.assertEqual(data[:4], b"GIF8", "an animated image goes as a GIF")
         self.assertEqual(sum(1 for _ in ImageSequence.Iterator(Image.open(io.BytesIO(data)))), 3, "with all its frames")
+
+    def test_a_key_brings_a_chat_forward(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.tile
+        class First(deckd.Key):
+            title = "FIRST"
+
+            def chat(self, deck):
+                return deck.chats[0] if deck.chats else None
+
+        @ext.tile
+        class ById(deckd.Key):
+            title = "BY ID"
+            chat = "abc"
+
+        deck = Deck(ext)
+        deck.start()
+        got = {}
+        for _ in range(2):
+            m = deck.expect("tiles/set")["params"]
+            got[m["tile"]] = m["keys"][0]
+        deck.send("state", {"page": "home", "chats": [{"id": "s1", "name": "api", "lane": "turn"}]})
+        m = deck.expect("tiles/set")["params"]  # only the key that changed comes again
+        got[m["tile"]] = m["keys"][0]
+        deck.stop()
+        self.assertEqual(got["first"]["tap"], {"kind": "chat", "id": "s1"})
+        self.assertEqual(got["first"]["face"]["mark"], "out")
+        self.assertEqual(got["by-id"]["tap"], {"kind": "chat", "id": "abc"})
+        with self.assertRaises(TypeError):
+            class Both(deckd.Key):
+                chat = "abc"
+                link = "https://example.com"
+
+    def test_dock_badges(self) -> None:
+        d = deckd.Deck({"badges": {"Mail": {"running": True, "label": "4"}, "Messages": {"running": True, "label": "•"}}})
+        self.assertEqual((d.badges["Mail"].count, d.badges["Mail"].running, d.badges["Mail"].label), (4, True, "4"))
+        self.assertEqual(d.badges["Messages"].count, 0)
+        self.assertEqual(deckd.Deck({}).badges, {})
+
+    def test_a_tile_on_more(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.tile(more=True)
+        class Radar(deckd.Key):
+            title = "RADAR"
+
+        @ext.tile
+        class Now(deckd.Key):
+            title = "NOW"
+
+        deck = Deck(ext)
+        manifest = deck.start()
+        deck.stop()
+        self.assertEqual(manifest["more"], ["radar"])
+        self.assertEqual(manifest["tiles"], ["radar", "now"])
+
+    def test_a_page_that_stays(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.page
+        class Board(deckd.Page):
+            title = "BOARD"
+            stay = True
+
+            class Up(deckd.Key):
+                title = "UP"
+
+        @ext.page
+        class Tools(deckd.Page):
+            class Go(deckd.Key):
+                title = "GO"
+
+        deck = Deck(ext)
+        deck.start()
+        deck.send("page/open", {"page": "board"})
+        self.assertIs(deck.expect("page/set")["params"].get("stay"), True)
+        deck.send("page/open", {"page": "tools"})
+        self.assertNotIn("stay", deck.expect("page/set")["params"])
+        deck.stop()
+
+        ext2 = deckd.Extension()
+
+        @ext2.page
+        class Clock(deckd.Page):
+            def stay(self, deck):  # read as the other looks are, not taken as true for being a method
+                return False
+
+            class Now(deckd.Key):
+                title = "NOW"
+
+        deck2 = Deck(ext2)
+        deck2.start()
+        deck2.send("page/open", {"page": "clock"})
+        self.assertNotIn("stay", deck2.expect("page/set")["params"])
+        deck2.stop()
 
     def test_a_double_tap(self) -> None:
         ext = deckd.Extension()

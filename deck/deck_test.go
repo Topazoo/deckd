@@ -228,3 +228,84 @@ func TestBlockPixels(t *testing.T) {
 		t.Fatalf("5 x 2: %d x %d", w, h)
 	}
 }
+
+// A page that says Stay stays on show until a press leaves it; the runtime asks layout.Stays.
+func TestAPageThatStays(t *testing.T) {
+	NewPage("test-board", func(d Deck, a Args) Page { return Page{Title: "BOARD", Stay: true, Keys: []Key{{Title: "UP"}}} })
+	NewPage("test-tools", func(d Deck, a Args) Page { return Page{Keys: []Key{{Title: "GO"}}} })
+	cfg, err := config.Parse([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := layout.Input{Now: time.Now(), Cfg: cfg, Mem: layout.NewMemory()}
+	for view, want := range map[string]bool{"test-board": true, "test-tools": false} {
+		in.View = layout.View{Name: view, Entered: in.Now}
+		layout.Layout(in)
+		if got := layout.Stays(in.View, cfg); got != want {
+			t.Errorf("%s stays %v, want %v", view, got, want)
+		}
+	}
+}
+
+// OnMore lists a Go tile on MORE, after MORE's own keys, unless home has it.
+func TestATileOnMore(t *testing.T) {
+	Tile("test-radar", func(d Deck) Key { return Key{Title: "RADAR", Icon: "globe"} })
+	OnMore("test-radar", "test-radar")
+	t.Cleanup(func() { wire.SetMoreTiles(nil) })
+	cfg, err := config.Parse([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := func() int {
+		n := 0
+		for p := 0; ; p++ { // each page once: a page past the last draws the last again
+			next := false
+			for _, k := range layout.Layout(layout.Input{Now: time.Now(), Cfg: cfg, Mem: layout.NewMemory(), View: layout.View{Name: "more", Page: p}}) {
+				if k.Face.Name == "RADAR" {
+					n++
+				}
+				next = next || (k.Tap != nil && k.Tap.Kind == "page" && k.Tap.Page == p+1)
+			}
+			if !next {
+				return n
+			}
+		}
+	}
+	if n := listed(); n != 1 {
+		t.Fatalf("MORE lists RADAR %d times, want once", n)
+	}
+	cfg.Grid = [][]string{{"test-radar", "blank", "blank", "blank", "more"}, {"blank", "blank", "blank", "blank", "blank"},
+		{"blank", "blank", "blank", "blank", "blank"}}
+	if n := listed(); n != 0 {
+		t.Fatalf("MORE lists RADAR while home has it")
+	}
+}
+
+// A Go key reads the Dock badges deckd reads, with their counts.
+func TestDockBadges(t *testing.T) {
+	d := deckOf(wire.State{Badges: map[string]wire.Badge{"Mail": {Running: true, Label: "4"}, "Messages": {Running: true, Label: "•"}}})
+	if b := d.Badges["Mail"]; b.Count() != 4 || !b.Running || d.Badges["Messages"].Count() != 0 {
+		t.Fatalf("badges %+v", d.Badges)
+	}
+}
+
+// A key's Chat brings that chat's tab forward: deckd finds the tab by the chat's ID; a chat it does not see says so.
+func TestAKeyBringsAChatForward(t *testing.T) {
+	Tile("test-chat", func(d Deck) Key { return Key{Title: "ONE", Chat: "a"} })
+	Tile("test-gone", func(d Deck) Key { return Key{Title: "GONE", Chat: "zzz"} })
+	cfg, err := config.Parse([]byte(`{"grid": [["test-chat","test-gone","blank","blank","more"], ["blank","blank","blank","blank","blank"], ["blank","blank","blank","blank","blank"]]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := live.Snapshot{Sessions: []live.SessionSnap{{ID: "a", Name: "one", Lane: "decide", Tty: "ttys003"}}}
+	home := layout.Layout(layout.Input{Now: time.Now(), Cfg: cfg, Mem: layout.NewMemory(), Snap: snap})
+	if a := home[0].Tap; a == nil || a.Kind != "raise" || a.Tty != "ttys003" || a.Session != "a" || home[0].Face.Mark != face.MarkOut {
+		t.Fatalf("chat key: %+v / %+v", home[0].Face, a)
+	}
+	if a := home[1].Tap; a == nil || a.Kind != "say" || strings.Join(a.Lines, " ") != "THAT CHAT HAS NO TAB" {
+		t.Fatalf("a chat deckd does not see: %+v", a)
+	}
+	if p := Problems(Key{Title: "X", Chat: "a", Link: "https://example.com"}); len(p) == 0 || !strings.Contains(p[0], "a tap does one thing") {
+		t.Fatalf("problems %q", p)
+	}
+}

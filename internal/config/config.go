@@ -52,8 +52,14 @@ type Config struct {
 	JiraKeys []string `json:"jiraKeys,omitempty"`
 	// LabelDrop are words left out of the names the deck gives chats when there are others, such as your company's.
 	LabelDrop []string `json:"labelDrop,omitempty"`
-	// Apps are the apps an action may bring forward by name (the signing prompt's app). Default: 1Password.
+	// Apps are the apps a key may bring forward by name: each gets a key on MORE, and "app:<name>" puts one on home or
+	// a page (an app named that way is added here). 1Password is always one: a chat's key brings it forward while a
+	// commit waits to be signed.
 	Apps []string `json:"apps,omitempty"`
+	// Pages are pages of keys you make here, each opened by a "page:<name>" key: its title, the icon on that key and
+	// its bottom line, and its keys by the names the grid takes ("link:wiki", "script:deploy", "app:Spotify", deckd's
+	// own). Laid out with layouts["page:<name>"], else in order, with NEXT when they do not fit.
+	Pages map[string]Page `json:"pages,omitempty"`
 	// Grid is the home screen as rows of tile names (deckd doctor lists the tiles). Empty: the default MK.2 grid.
 	Grid [][]string `json:"grid,omitempty"`
 	// Layouts lay screens out, each as rows of names: "home" as Grid does (one of the two), and an extension's page as
@@ -81,7 +87,7 @@ type Config struct {
 	// the atlantis tool on.
 	AtlantisUser string `json:"atlantisUser,omitempty"`
 
-	// Docs are the pages on the DOCS page, most used first (at most 13 show).
+	// Docs are the pages on the DOCS page, most used first, in order with NEXT when they do not fit.
 	Docs []Link `json:"docs,omitempty"`
 	// Sites are pages pinned on the TEAM SITES page, after the ones your chats published or opened lately.
 	Sites []Link `json:"sites,omitempty"`
@@ -131,11 +137,22 @@ type Config struct {
 	problems []string // found while loading: refused names and kinds
 }
 
-// Link is a named web page a key opens.
+// Page is a page of keys from your settings (Pages).
+type Page struct {
+	Title string   `json:"title,omitempty"` // atop the page and on the key that opens it; default: its name
+	Icon  string   `json:"icon,omitempty"`  // on the key that opens it; default: a folder
+	State string   `json:"state,omitempty"` // that key's bottom line
+	Keys  []string `json:"keys"`            // by the grid's names
+	Stay  bool     `json:"stay,omitempty"`  // stays on show until a press leaves it, where a page goes home in a minute
+}
+
+// Link is a named web page, file or folder a key opens.
 type Link struct {
 	Name  string `json:"name"`            // the words on the key
-	URL   string `json:"url"`             // https only
+	URL   string `json:"url,omitempty"`   // https only
+	Path  string `json:"path,omitempty"`  // a file or a folder to open in place of url: a full path or ~/
 	Icon  string `json:"icon,omitempty"`  // an icon name (deckd doctor lists them); empty for words alone
+	Image string `json:"image,omitempty"` // a picture where the icon would go: a full path, ~/ or https
 	State string `json:"state,omitempty"` // a small line under the words
 }
 
@@ -204,7 +221,14 @@ type Script struct {
 	Command []string    `json:"command"`        // the program and its arguments, run without a shell; ~ is your home
 	Every   string      `json:"every"`          // how often, such as "30s" or "5m"; default 1m, at least 5s
 	Hold    *ScriptHold `json:"hold,omitempty"` // what a hold runs while the script says "armed": true
+	// A script with a hold and no command is a key that runs the hold's command, always armed: its words and icon
+	// come from here (customization review, S2).
+	Title string `json:"title,omitempty"`
+	Icon  string `json:"icon,omitempty"` // an icon name (deckd doctor lists them); default: a terminal
 }
+
+// HoldOnly says whether the script is only a key whose hold runs a command: it has no command of its own to run.
+func (s Script) HoldOnly() bool { return len(s.Command) == 0 && s.Hold != nil }
 
 // Extension is a program deckd runs for as long as it runs, an extension in any language.
 type Extension struct {
@@ -256,10 +280,24 @@ func ExpandArgs(argv []string) []string {
 // Launcher starts a Claude Code session from a copied link.
 type Launcher struct {
 	Name   string `json:"name"`   // shown on START, such as "Support case"
-	Match  string `json:"match"`  // a regular expression the whole link must match
+	Match  string `json:"match"`  // a regular expression the whole link must match; none: a chat with a fixed prompt
 	Dir    string `json:"dir"`    // the folder the session starts in; ~ is your home
 	Prompt string `json:"prompt"` // the first prompt; {link} is replaced by the link
 	re     *regexp.Regexp
+}
+
+// Fixed says whether the launcher starts its chat with its prompt as it is, from a tap, where one with a match starts
+// it from a copied link (customization review, S9).
+func (l *Launcher) Fixed() bool { return l.Match == "" }
+
+// LauncherNamed is the launcher by its name, or nil.
+func (c *Config) LauncherNamed(name string) *Launcher {
+	for i := range c.Launchers {
+		if c.Launchers[i].Name == name {
+			return &c.Launchers[i]
+		}
+	}
+	return nil
 }
 
 // Matches reports whether the launcher takes this link. A link with a quote, a space, a backslash or a shell
@@ -375,8 +413,14 @@ func (c *Config) fill() {
 			*t = ""
 		}
 	}
-	if len(c.Apps) == 0 {
-		c.Apps = []string{"1Password"}
+	c.fillPages() // before the apps the pages name join Apps: a page left out names none
+	// 1Password always: a chat's key brings it forward while a commit waits to be signed, and an apps list without it
+	// made that key say NOT ALLOWED (customization review of 2026-12-12). Apps the keys name come too, and are checked
+	// as app names with the rest, just below.
+	for _, a := range append([]string{"1Password"}, c.namedApps()...) {
+		if !slices.Contains(c.Apps, a) {
+			c.Apps = append(c.Apps, a)
+		}
 	}
 	if c.Browser != "" && !appName.MatchString(c.Browser) {
 		c.problems = append(c.problems, fmt.Sprintf("browser %q is not an app name; links open in the system default", c.Browser))
@@ -478,9 +522,22 @@ func (c *Config) keepLinks(where string, ls []Link) []Link {
 		switch {
 		case strings.TrimSpace(l.Name) == "":
 			c.problems = append(c.problems, fmt.Sprintf("%s: a link with no name is left out", where))
-		case !WebURL(l.URL):
+		case l.URL == "" && l.Path == "":
+			c.problems = append(c.problems, fmt.Sprintf("%s: %q has no url and no path; left out", where, l.Name))
+		case l.URL != "" && !WebURL(l.URL):
 			c.problems = append(c.problems, fmt.Sprintf("%s: %q is not an https link the deck opens; left out", where, l.URL))
+		case l.URL == "" && !fullPath(Expand(l.Path)):
+			c.problems = append(c.problems, fmt.Sprintf("%s: %q is not a full path or one under ~/; left out", where, l.Path))
 		default:
+			if l.URL != "" && l.Path != "" {
+				c.problems = append(c.problems, fmt.Sprintf("%s: %q has a url and a path; the url is used", where, l.Name))
+				l.Path = ""
+			}
+			l.Path = Expand(l.Path)
+			if l.Image != "" && !PictureAddress(l.Image) {
+				c.problems = append(c.problems, fmt.Sprintf("%s: image %q is not a full path, ~/ or an https address; the icon shows", where, l.Image))
+				l.Image = ""
+			}
 			out = append(out, l)
 		}
 	}
@@ -496,30 +553,40 @@ func (c *Config) Check() []string {
 		}
 	}
 	for _, l := range c.Launchers {
-		if l.re == nil {
+		if !l.Fixed() && l.re == nil {
 			out = append(out, fmt.Sprintf("launcher %q: match is not a valid pattern", l.Name))
 		}
 		if st, err := os.Stat(l.Dir); err != nil || !st.IsDir() {
 			out = append(out, fmt.Sprintf("launcher %q: folder %s not found", l.Name, l.Dir))
 		}
-		if !strings.Contains(l.Prompt, "{link}") {
+		switch has := strings.Contains(l.Prompt, "{link}"); {
+		case !l.Fixed() && !has:
 			out = append(out, fmt.Sprintf("launcher %q: prompt has no {link}", l.Name))
+		case l.Fixed() && has:
+			out = append(out, fmt.Sprintf("launcher %q: prompt has {link}, but no match to take a link", l.Name))
 		}
 	}
 	for name, sc := range c.Scripts {
-		if len(sc.Command) == 0 {
-			out = append(out, fmt.Sprintf("script %q: no command", name))
-		} else if _, err := exec.LookPath(Expand(sc.Command[0])); err != nil {
-			out = append(out, fmt.Sprintf("script %q: %s not found", name, sc.Command[0]))
+		switch {
+		case len(sc.Command) == 0 && sc.Hold == nil:
+			out = append(out, fmt.Sprintf("script %q: no command, and no hold", name))
+		case len(sc.Command) > 0:
+			if _, err := exec.LookPath(Expand(sc.Command[0])); err != nil {
+				out = append(out, fmt.Sprintf("script %q: %s not found", name, sc.Command[0]))
+			}
 		}
 		if sc.Hold != nil && len(sc.Hold.Run) == 0 {
 			out = append(out, fmt.Sprintf("script %q: hold has no run command", name))
+		} else if sc.Hold != nil {
+			if _, err := exec.LookPath(Expand(sc.Hold.Run[0])); err != nil {
+				out = append(out, fmt.Sprintf("script %q: hold: %s not found", name, sc.Hold.Run[0]))
+			}
 		}
 	}
 	for name, x := range c.Extensions {
 		switch {
-		case !extensionName.MatchString(name) || name == "script" || name == "link" || name == "deck":
-			out = append(out, fmt.Sprintf("extension %q: a name is lower-case letters, digits and dashes, and not script, link or deck", name))
+		case !extensionName.MatchString(name) || ReservedName(name):
+			out = append(out, fmt.Sprintf("extension %q: a name is lower-case letters, digits and dashes, and not script, link, app, page, launcher, folder or deck", name))
 		case len(x.Command) == 0:
 			out = append(out, fmt.Sprintf("extension %q: no command", name))
 		default:
@@ -713,4 +780,103 @@ func (c *Config) KeepAwakeHours() int {
 func isObject(b json.RawMessage) bool {
 	var m map[string]json.RawMessage
 	return json.Unmarshal(b, &m) == nil && m != nil
+}
+
+// ReservedName says whether a name is deckd's own family of keys (script:, link:, app:, page:, launcher:, folder:) or
+// the library's (deck), which no extension may take.
+func ReservedName(name string) bool {
+	switch name {
+	case "script", "link", "app", "page", "launcher", "folder", "deck":
+		return true
+	}
+	return false
+}
+
+// pageName is a page's name in the settings: what "page:<name>" says.
+var pageName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// fillPages checks the pages from the settings: a name, a title that fits a key, keys named, at most 60, and not the
+// page itself. It runs before the apps the pages name join Apps, so a page left out adds none.
+func (c *Config) fillPages() {
+	for name, p := range c.Pages {
+		if !pageName.MatchString(name) {
+			c.problems = append(c.problems, fmt.Sprintf("pages: %q is not a page name (lower-case letters, digits, - and _); left out", name))
+			delete(c.Pages, name)
+			continue
+		}
+		if p.Title == "" {
+			p.Title = strings.ToUpper(name)
+		}
+		if len([]rune(p.Title)) > 24 || strings.IndexFunc(p.Title, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			c.problems = append(c.problems, fmt.Sprintf("pages.%s: title %q is too long for a key (24 letters); its name is used", name, p.Title))
+			p.Title = strings.ToUpper(name)
+		}
+		keys := p.Keys[:0:0]
+		for _, k := range p.Keys {
+			switch {
+			case k == "page:"+name:
+				c.problems = append(c.problems, fmt.Sprintf("pages.%s: a key that opens the page itself is left out", name))
+			case strings.TrimSpace(k) == "":
+			default:
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) > 60 {
+			c.problems = append(c.problems, fmt.Sprintf("pages.%s: %d keys; the first 60 are shown", name, len(keys)))
+			keys = keys[:60]
+		}
+		p.Keys = keys
+		c.Pages[name] = p
+	}
+}
+
+// BadgeApps are the apps whose Dock badges the deck reads: those it has keys for (apps, which app: keys join), but not
+// 1Password, whose key is a chat's signing prompt.
+func (c *Config) BadgeApps() []string {
+	var out []string
+	for _, a := range c.Apps {
+		if a != "1Password" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// namedApps are the apps a grid, a layout or a page names as "app:<name>".
+func (c *Config) namedApps() []string {
+	var out []string
+	add := func(names []string) {
+		for _, n := range names {
+			if a, ok := strings.CutPrefix(n, "app:"); ok && a != "" && !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	for _, row := range c.Grid {
+		add(row)
+	}
+	for _, rows := range c.Layouts {
+		for _, row := range rows {
+			add(row)
+		}
+	}
+	for _, p := range c.Pages {
+		add(p.Keys)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// fullPath is an absolute path with no control characters.
+func fullPath(p string) bool {
+	return filepath.IsAbs(p) && strings.IndexFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f }) < 0
+}
+
+// PictureAddress says whether a picture's address in the settings is one deckd reads: a full path, ~/ or an https
+// address. A data: address is not: the picture store reads one only when a library's key brings it.
+func PictureAddress(a string) bool {
+	if strings.HasPrefix(a, "https://") {
+		return WebURL(a)
+	}
+	return strings.HasPrefix(a, "/") || strings.HasPrefix(a, "~/")
 }

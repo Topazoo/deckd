@@ -65,6 +65,9 @@ func New(cfg *config.Config, kick func()) *Runner {
 // Start runs the scripts until ctx ends.
 func (r *Runner) Start(ctx context.Context) {
 	for name, s := range r.cfg.Scripts {
+		if s.HoldOnly() { // a key whose hold runs a command: nothing to run on a timer
+			continue
+		}
 		go r.loop(ctx, name, s)
 	}
 }

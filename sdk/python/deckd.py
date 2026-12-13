@@ -46,7 +46,7 @@ PROTOCOL = 1
 # What a key may say about itself: how it looks, and what a press does.
 LOOKS = ("title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "hold_for", "refresh",
          "id", "progress", "reading", "bars", "warn_at", "alert_at", "colors", "levels", "segments", "peaks")
-DOES = ("opens", "link", "copy", "on_press", "on_hold", "on_double_tap")
+DOES = ("opens", "link", "copy", "chat", "on_press", "on_hold", "on_double_tap")
 STYLES = {"button": "", "number": "count", "note": "label", "picture": "picture", "meter": "meter", "dial": "dial",
           "levels": "levels", "logo": "logo"}
 
@@ -182,7 +182,7 @@ class Key:
             _check_attr(type(self).__name__, name, LOOKS + DOES + ("look",))
             _check_not_async(type(self).__name__, name, value)
             setattr(self, name, value)
-        taps = [n for n in ("opens", "link", "copy", "on_press") if n in attrs]
+        taps = [n for n in ("opens", "link", "copy", "chat", "on_press") if n in attrs]
         if len(taps) > 1:
             raise TypeError(f"a tap does one thing, but this key has {' and '.join(taps)}")
 
@@ -192,7 +192,7 @@ class Key:
             if not name.startswith("_"):
                 _check_attr(cls.__name__, name, LOOKS + DOES + ("look", "page"))
                 _check_not_async(cls.__name__, name, vars(cls)[name])
-        taps = [n for n in ("opens", "link", "copy", "on_press") if n in vars(cls)]
+        taps = [n for n in ("opens", "link", "copy", "chat", "on_press") if n in vars(cls)]
         if len(taps) > 1:
             raise TypeError(f"{cls.__name__}: a tap does one thing, but it has {' and '.join(taps)}")
 
@@ -204,7 +204,9 @@ class Page:
     Week(city="north"), is that page for one thing: its methods read self.city.
 
     layout, three rows of five as the deck shows them, puts keys where you want them: its own Key classes,
-    deckd.Back, deckd.Title, deckd.Blank for a key left empty, and None for a spot its other keys fill in order."""
+    deckd.Back, deckd.Title, deckd.Blank for a key left empty, and None for a spot its other keys fill in order.
+    stay = True keeps the page on show until a press leaves it (a dashboard, a timer), where a page goes home a minute
+    after the last press."""
 
     def __init__(self, **params: Any) -> None:
         for name, value in params.items():
@@ -217,7 +219,7 @@ class Page:
         super().__init_subclass__(**kw)
         for name, value in vars(cls).items():
             if not name.startswith("_") and not (isinstance(value, type) and issubclass(value, Key)):
-                _check_attr(cls.__name__, name, ("title", "subtitle", "keys", "layout"))
+                _check_attr(cls.__name__, name, ("title", "subtitle", "keys", "layout", "stay"))
                 _check_not_async(cls.__name__, name, value)
 
 
@@ -371,6 +373,20 @@ class SlackApp:
         self.badge: str = d.get("badge", "")  # its Dock badge: a count, "•", or "" for none
 
 
+class DockBadge:
+    """What an app shows on its Dock icon. deckd reads it for the apps it has keys for: the settings' apps and
+    app:<name> keys."""
+
+    def __init__(self, d: dict) -> None:
+        self.running: bool = d.get("running", False)
+        self.label: str = d.get("label", "")  # a count, "•", or "" for none
+
+    @property
+    def count(self) -> int:
+        """The badge's number: 0 for none or a dot."""
+        return int(self.label) if self.label.isascii() and self.label.isdigit() else 0
+
+
 class Tab:
     """A browser tab deckd sees."""
 
@@ -409,7 +425,8 @@ class Mac:
 
 
 # What a Deck subscribes to: everything deckd has.
-_SUBSCRIBE = ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "tabs", "meetings", "mac"]
+_SUBSCRIBE = ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "badges", "tabs",
+              "meetings", "mac"]
 
 
 class Deck:
@@ -429,6 +446,7 @@ class Deck:
         self.call = Call(d.get("call") or {})
         self.granola = GranolaApp(d.get("granola") or {})
         self.slack = SlackApp(d.get("slack") or {})
+        self.badges = {app: DockBadge(b) for app, b in (d.get("badges") or {}).items()}  # by the app's name
         self.tabs = [Tab(t) for t in d.get("tabs") or []]
         self.meetings = [Meeting(m) for m in d.get("meetings") or []]
         self.mac = Mac(d.get("mac") or {})
@@ -462,6 +480,7 @@ class Extension:
 
     def __init__(self) -> None:
         self.tiles: dict = {}  # name -> Key class
+        self._more: list = []  # the tiles MORE lists
         self.pages: dict = {}  # name -> Page class
         self.settings: dict = {}  # this extension's settings, from deckd's settings file
         self.name = ""  # its name in deckd's settings: the prefix of its tiles in the grid
@@ -482,13 +501,17 @@ class Extension:
 
     # Declaring
 
-    def tile(self, cls: Any = None, *, name: str = "") -> Any:
+    def tile(self, cls: Any = None, *, name: str = "", more: bool = False) -> Any:
         """Makes a Key class a tile: a key on home, where deckd's settings grid names it "<extension>:<name>". Its
-        name is the class's, in lower case with dashes (FocusTimer is focus-timer), unless name says."""
+        name is the class's, in lower case with dashes (FocusTimer is focus-timer), unless name says.
+        @deckd.tile(more=True) lists it on MORE too, after MORE's own keys: a key that needs no spot on home."""
         def add(c: Any) -> Any:
             if not (isinstance(c, type) and issubclass(c, Key)):
                 raise TypeError("@tile goes on a class made from deckd.Key")
-            self.tiles[self._new_name(name or c.__name__, self.tiles)] = c
+            n = self._new_name(name or c.__name__, self.tiles)
+            self.tiles[n] = c
+            if more:
+                self._more.append(n)
             return c
         return add(cls) if cls is not None else add
 
@@ -604,7 +627,7 @@ class Extension:
             _tidy_pictures(self._cache)
             self._tidied = time.time()
             self._reply(mid, _drop({"protocol": PROTOCOL, "version": self._version, "tiles": list(self.tiles),
-                                    "pages": list(self.pages),
+                                    "more": self._more, "pages": list(self.pages),
                                     "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"},
                                                 {"kind": "doubletap", "effect": "go"}],
                                     "subscribe": _SUBSCRIBE, "layouts": self._layouts()}))
@@ -712,7 +735,8 @@ class Extension:
                 k.page = pg
                 keys.append((k, f"{name}/{_value(k, 'id', self._deck) or i}"))
             params = _drop({"page": name, "id": page_id, "title": _text(pg, "title", self._deck) or name.upper(),
-                            "state": _text(pg, "subtitle", self._deck)})
+                            "state": _text(pg, "subtitle", self._deck),
+                            "stay": bool(_value(pg, "stay", self._deck)) or None})
             params["keys"] = [self._key_json(k, key_id, where) for k, key_id in keys]
         except Exception:
             log(f"page {name} failed:\n{traceback.format_exc()}")
@@ -723,10 +747,10 @@ class Extension:
     def _key_json(self, k: Key, key_id: str, where: tuple) -> dict:
         look = {n: _value(k, n, self._deck) for n in LOOKS}
         acts = {"opens": getattr(k, "opens", None), "link": _value(k, "link", self._deck),
-                "copy": _value(k, "copy", self._deck)}
+                "copy": _value(k, "copy", self._deck), "chat": _value(k, "chat", self._deck)}
         if hasattr(k, "look"):
             for n, v in (_call(getattr(k, "look"), self._deck) or {}).items():
-                _check_attr(type(k).__name__ + ".look()", n, LOOKS + ("opens", "link", "copy"))
+                _check_attr(type(k).__name__ + ".look()", n, LOOKS + ("opens", "link", "copy", "chat"))
                 (acts if n in acts else look)[n] = v
         style, status = look["style"] or "button", look["status"] or "idle"
         if style not in STYLES:
@@ -769,6 +793,10 @@ class Extension:
             face["mark"] = "out"
         elif acts["copy"]:
             key["tap"] = {"kind": "copy", "text": str(acts["copy"])}
+        elif acts["chat"]:  # a Chat from deck.chats, or its id: deckd finds its tab
+            chat = acts["chat"]
+            key["tap"] = {"kind": "chat", "id": chat.id if isinstance(chat, Chat) else str(chat)}
+            face["mark"] = "out"
         elif on_press is not None:
             key["tap"] = {"kind": "press", "id": key_id}
         if on_double is not None:  # two taps in a row: deckd waits a moment after a tap for a second

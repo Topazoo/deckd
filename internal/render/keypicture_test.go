@@ -8,6 +8,10 @@ import (
 	"testing"
 
 	"github.com/topazoo/deckd/internal/face"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 )
 
 // A tile's picture stands where its icon would: the icon's square takes the picture's colour, smaller when the key
@@ -154,5 +158,57 @@ func TestALogoKeyDrawsItsPictureLarge(t *testing.T) {
 	}
 	if _, of := Draw(face.Key{Kind: face.Tile, Icon: "cloud", Name: "A NAME FAR TOO LONG FOR ONE LINE", Logo: true}); len(of) == 0 {
 		t.Error("words too long for one line were not reported")
+	}
+}
+
+// An icon of your own, in deckd's form, is drawn by its name where deckd has none, and listed; one in another form,
+// or too big, is not.
+func TestYourOwnIcons(t *testing.T) {
+	dir := t.TempDir()
+	was := UserIcons
+	UserIcons = dir
+	defer func() { UserIcons = was }()
+	square := svgHead + "M40,40H216V216H40Z" + svgTail
+	for name, body := range map[string]string{"my-square": square, "loose": `<svg><rect width="9"/></svg>`, "big": square + strings.Repeat(" ", 70<<10)} {
+		if err := os.WriteFile(filepath.Join(dir, name+".svg"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Contains(Icons(), "my-square") {
+		t.Fatalf("my-square is not listed: %v", Icons())
+	}
+	if _, of := Draw(face.Key{Kind: face.Tile, Icon: "my-square", Name: "MINE"}); len(of) > 0 {
+		t.Errorf("my-square: %+v", of)
+	}
+	for _, name := range []string{"loose", "big", "nope"} {
+		if _, of := Draw(face.Key{Kind: face.Tile, Icon: name, Name: "MINE"}); len(of) == 0 {
+			t.Errorf("%s drew as an icon", name)
+		}
+	}
+}
+
+// An icon name that could reach outside your icons folder reads nothing, whatever is there.
+func TestAnIconNameStaysInTheFolder(t *testing.T) {
+	dir := t.TempDir()
+	icons := filepath.Join(dir, "icons")
+	if err := os.Mkdir(icons, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path d="M0 0L256 256"/></svg>`)
+	for _, f := range []string{filepath.Join(dir, "outside.svg"), filepath.Join(icons, "mine.svg")} {
+		if err := os.WriteFile(f, svg, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	was := UserIcons
+	UserIcons = icons
+	defer func() { UserIcons = was }()
+	if _, err := readIcon("mine"); err != nil {
+		t.Fatalf("your own icon: %v", err)
+	}
+	for _, name := range []string{"../outside", "..", "a/b", `a\b`} {
+		if _, err := readIcon(name); err == nil {
+			t.Errorf("%q read a file", name)
+		}
 	}
 }

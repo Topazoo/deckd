@@ -87,6 +87,8 @@ export interface Key {
   link?: string;
   /** A tap puts this text on the clipboard. */
   copy?: string;
+  /** A tap brings this chat's tab forward: a chat from deck.chats, or its id. */
+  chat?: Chat | string;
   /** A tap runs this. */
   onPress?: Handler;
   /** A completed hold runs this: for anything that changes something. The key says HOLD 1 SECOND when it has no subtitle. */
@@ -107,6 +109,9 @@ export interface Page {
   title?: string;
   subtitle?: string;
   keys?: Key[];
+  /** Keeps the page on show until a press leaves it (a dashboard, a timer), where a page goes home a minute after the
+   * last press. */
+  stay?: boolean;
 }
 
 /** A page a key opens: what page(...) returns, or that .with({...}) for one of many things. */
@@ -216,6 +221,16 @@ export interface SlackApp {
   badge: string;
 }
 
+/** What an app shows on its Dock icon. deckd reads it for the apps it has keys for: the settings' apps and
+ * app:<name> keys. */
+export interface DockBadge {
+  running: boolean;
+  /** A count, "•", or "" for none. */
+  label: string;
+  /** The badge's number: 0 for none or a dot. */
+  count: number;
+}
+
 /** A browser tab deckd sees. */
 export interface Tab {
   /** As deckd's settings name it: Dia, Google Chrome... */
@@ -260,6 +275,8 @@ export interface Deck {
   call: Call;
   granola: GranolaApp;
   slack: SlackApp;
+  /** The Dock badges of the apps the deck has keys for, by the app's name. */
+  badges: Record<string, DockBadge>;
   tabs: Tab[];
   meetings: Meeting[];
   mac: Mac;
@@ -305,8 +322,9 @@ export type PageLayout = (Key | Place | null)[][];
 /** Home's layout: three rows of five of deckd's home keys, this extension's tiles, named(...), and null for a key
  * left empty. */
 export type HomeLayout = (Place | Tile | null)[][];
-/** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time. */
-export declare function tile(name: string, draw: (deck: Deck) => Key): Tile;
+/** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time.
+ * options.more lists the tile on MORE too, after MORE's own keys: a key that needs no spot on home. */
+export declare function tile(name: string, draw: (deck: Deck) => Key, options?: { more?: boolean }): Tile;
 /** Makes a page; what it returns is what a key's opens takes. draw gets the arguments it was opened with. */
 export declare function page(name: string, draw: (deck: Deck, args: Record<string, string | number | boolean>) => Page,
   options?: { layout?: PageLayout }): Opening;
@@ -329,7 +347,7 @@ export declare function png(width: number, height: number, pixels: ArrayLike<num
 export declare class Extension {
   readonly settings: Record<string, unknown>;
   readonly name: string;
-  tile(name: string, draw: (deck: Deck) => Key): Tile;
+  tile(name: string, draw: (deck: Deck) => Key, options?: { more?: boolean }): Tile;
   page(name: string, draw: (deck: Deck, args: Record<string, string | number | boolean>) => Page, options?: { layout?: PageLayout }): Opening;
   home(rows: HomeLayout): void;
   onStart(fn: () => void): void;

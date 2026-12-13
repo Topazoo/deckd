@@ -74,6 +74,7 @@ func init() {
 	Register("sso", Handler{Effect: Go, Run: ssoLogin})
 	Register("start", Handler{Effect: Go, Run: startSession})
 	Register("newchat", Handler{Effect: Go, Run: newChat})
+	Register("launch", Handler{Effect: Go, Run: launchFixed})
 	Register("resume", Handler{Effect: Go, Run: resumeChat})
 	Register("handoff", Handler{Effect: Go, Run: handoff})
 	Register("gate", Handler{Effect: Do, Run: runGate})
@@ -483,6 +484,29 @@ func startSession(ctx context.Context, e *Env, a layout.Action) Result {
 		return Result{Word: "NO FOLDER"}
 	}
 	line, ok := startLine(l.Dir, l.Prompt, a.URL)
+	if !ok {
+		return Result{Word: "BAD PROMPT"}
+	}
+	return inTerminal(ctx, e, line, "STARTED")
+}
+
+// launchFixed opens a new Terminal window in a fixed launcher's folder running Claude Code with its prompt as it is.
+// The launcher comes from the settings by its name; a launcher with a match only starts from a copied link.
+func launchFixed(ctx context.Context, e *Env, a layout.Action) Result {
+	l := e.Cfg.LauncherNamed(a.ID)
+	if l == nil || !l.Fixed() {
+		return Result{Word: "NO LAUNCHER"}
+	}
+	if strings.Contains(l.Prompt, "{link}") { // no match to take a link from: doctor says so too
+		return Result{Word: "BAD PROMPT"}
+	}
+	if !folderOK(l.Dir) {
+		return Result{Word: "NO FOLDER"}
+	}
+	if l.Prompt == "" {
+		return inTerminal(ctx, e, "cd "+shellQuote(l.Dir)+" && claude", "STARTED")
+	}
+	line, ok := startLine(l.Dir, l.Prompt, "")
 	if !ok {
 		return Result{Word: "BAD PROMPT"}
 	}

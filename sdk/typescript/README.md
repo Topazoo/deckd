@@ -20,8 +20,9 @@ tile("hello", (deck) => ({                   // on home, where the grid names it
 run();
 ```
 
-Put `deckd.mjs` next to your file, then name your file in deckd's settings (`~/.config/deckd/config.json`) and its
-key in the grid:
+Put `deckd.mjs` next to your file (take it from the release your deckd is, as `deckd doctor`'s version line says: a
+newer library may ask for what an older deckd does not have), then name your file in deckd's settings
+(`~/.config/deckd/config.json`) and its key in the grid:
 
 ```json
 {
@@ -42,6 +43,8 @@ and BROWSER IS OFF, and a tap on one opens your settings ([settings.md](../../do
 
 The Stream Deck app starts deckd with a short PATH, so name `node` by its full path: `which node` prints it. A
 change to the settings starts deckd again, with your file. `deckd doctor` says whether it started and what it adds.
+A key that needs no spot on home can live on MORE: `tile("radar", draw, { more: true })` lists it there, after
+MORE's own keys.
 Once `run()` runs, `console.log` writes to deckd's log (`~/.deckd/deckd.log`).
 
 ## A page
@@ -71,7 +74,8 @@ A tap on the COUNTED key opens the page: BACK, COUNTER with its line, ADD ONE an
 
 ![The example's COUNTER page: BACK, its title with how many chats wait, ADD ONE, and RESET on a hold](../../docs/media/sdk-page.png)
 
-More keys than fit get NEXT. A page for one of many things takes arguments: a key with
+More keys than fit get NEXT. A page goes home a minute after the last press; `stay: true` in what the page's
+function returns keeps it on show until a press leaves it, for a dashboard or a timer. A page for one of many things takes arguments: a key with
 `opens: week.with({ city: "north" })` opens the week page, and the page's function gets them as its second
 argument: `page("week", (deck, args) => ({ title: args.city.toUpperCase(), keys: [...] }))`.
 
@@ -180,6 +184,7 @@ across those keys. `colors` gives a gauge colours of its own, from empty to full
 | `levels`, `segments`, `peaks` | a `"levels"` key's bars from 0 to 1, left to right; drawn as blocks, as an LED meter's; with a cap at each bar's recent highest |
 | `opens` | a tap opens one of your pages: what `page(...)` returns |
 | `link`, `copy` | a tap opens an https address, or puts text on the clipboard |
+| `chat` | a tap brings a chat's Terminal tab forward: a chat from `deck.chats`, or its `id` |
 | `onPress` | a tap runs it; it may return a word for the key, or a promise of one, shown unless the press changed the key itself (then the change is the answer) |
 | `onHold` | a one-second hold runs it: for anything that changes something. deckd refuses it on a tap, whatever your code says |
 | `onDoubleTap` | two taps in a row run it, in place of `onPress` twice; it may return a word. deckd waits a moment after a tap on a key with one, so its `onPress` runs that much later |
@@ -187,7 +192,7 @@ across those keys. `colors` gives a gauge colours of its own, from empty to full
 | `refresh` | draw the key again every so many seconds, for a key that shows time passing |
 | `id` | what the key is about, unique on its page; made from the title when not given |
 
-A tap does one thing: `opens`, `link`, `copy` or `onPress`. A name that is not in the table makes the key show TILE
+A tap does one thing: `opens`, `link`, `copy`, `chat` or `onPress`. A name that is not in the table makes the key show TILE
 FAILED, and deckd's log names the ones that are. `png(width, height, pixels)` makes PNG bytes from RGBA pixels,
 enough to draw a picture in plain JavaScript.
 
@@ -226,6 +231,7 @@ In a Meet call with the mic off and Granola recording, with the key in the middl
 | `call` | `app`, `inCall`, `link`, `mic`, `camera`, `hand`, `sharing`, `canLeave`, `since`, `problem` |
 | `granola` | `installed`, `canTell`, `recording`, `since` |
 | `slack` | `running`, `badge` |
+| `badges` | the Dock badges of the apps the deck has keys for, by the app's name: `running`, `label`, `count` |
 | `tabs` | `browser`, `id`, `title`, `link`, `front`, `pinned` |
 | `meetings` | the next day's meetings: `title`, `start`, `end`, `link` |
 | `mac` | `micKnown`, `micMuted`, `awakeUntil` |

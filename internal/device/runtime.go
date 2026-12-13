@@ -881,9 +881,13 @@ func (r *Runtime) frame() {
 	r.askProfile(r.cfg.Now())
 	r.handBack(r.cfg.Now())
 	snap := r.cfg.Snap()
+	// A page that stays still goes home in a call: muting has to be one press from home (home.go), and a call's keys
+	// are on home, so the deck's own keys cannot say a call is on while such a page is up.
+	call := r.cfg.Apps != nil && layout.InCall(layout.Input{Apps: r.cfg.Apps()})
 	r.mu.Lock()
 	now := r.cfg.Now()
-	if r.view.Name != "home" && now.Sub(r.view.Entered) > layout.ViewTimeout && now.Sub(r.lastPress) > layout.ViewTimeout && !r.anyPress() {
+	stays := layout.Stays(r.view, r.cfg.Cfg) && !call
+	if r.view.Name != "home" && !stays && now.Sub(r.view.Entered) > layout.ViewTimeout && now.Sub(r.lastPress) > layout.ViewTimeout && !r.anyPress() {
 		r.view, r.stack = layout.View{Name: "home", Entered: now}, nil
 		r.timedHome = now
 	}

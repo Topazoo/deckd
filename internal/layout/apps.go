@@ -336,7 +336,7 @@ func awsPage(in Input) (string, string, []Key) {
 		items = append(items, urlKey("key", "AWS PORTAL", "ALL ACCOUNTS", in.Cfg.AWSPortal, "aws:portal"))
 	}
 	for _, l := range in.Cfg.AWS.Links {
-		items = append(items, urlKey(l.Icon, l.Name, l.State, l.URL, "aws:link:"+l.URL))
+		items = append(items, linkKey(l, "aws:link:"))
 	}
 	checked := map[string]apps.Role{}
 	for _, r := range in.Apps.AWS.Roles {

@@ -16,6 +16,8 @@ import (
 	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/auto"
 	"github.com/topazoo/deckd/internal/calendar"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/topazoo/deckd/internal/config"
@@ -35,7 +37,7 @@ const (
 const (
 	GateHold    = 1000 * time.Millisecond // a merge or an apply: one second too, as its key says
 	DoHold      = 1000 * time.Millisecond // anything else that acts: one second, as its key says
-	ViewTimeout = 60 * time.Second        // a page returns home after this without a press
+	ViewTimeout = 60 * time.Second        // a page returns home after this without a press, unless it Stays
 	HoldGuard   = 1500 * time.Millisecond // a key whose content changed this recently ignores holds
 	TapGuard    = 400 * time.Millisecond  // ...and taps: a quick extra press after BACK lands on home's top chat
 	HomeGuard   = 2 * time.Second         // after a page went home on its own, a press meant for the page lands on home
@@ -152,3 +154,29 @@ func Layout(in Input) [N]Key {
 }
 
 func blank() Key { return Key{Face: face.Key{Kind: face.Blank}} }
+
+// staying are the extensions' pages that stay on show (SetStays), by view name.
+var staying sync.Map
+
+// SetStays says whether an extension's page ("<extension>:<page>") stays on show until a press leaves it.
+func SetStays(view string, stay bool) {
+	if stay {
+		staying.Store(view, true)
+	} else {
+		staying.Delete(view)
+	}
+}
+
+// Stays says whether the page a view shows stays on show until a press leaves it, where any other goes home
+// ViewTimeout after the last press: the gallery, a page of the settings that says stay, an extension's page that does
+// (customization review, S4).
+func Stays(view View, cfg *config.Config) bool {
+	switch {
+	case view.Name == "gallery":
+		return true
+	case strings.HasPrefix(view.Name, "page:"):
+		return cfg != nil && cfg.Pages[strings.TrimPrefix(view.Name, "page:")].Stay
+	}
+	_, ok := staying.Load(view.Name)
+	return ok
+}

@@ -99,9 +99,10 @@ answer is the manifest:
 | `protocol` | the version it speaks: 1. deckd stops an extension that speaks another |
 | `version` | its own version, for `deckd doctor` |
 | `tiles`, `pages` | its tiles and pages, each named once: lower-case letters, digits and dashes, at most 32 |
+| `more` | those of its tiles MORE lists after its own keys, for a key that needs no spot on home: the tile's first key, unless the grid puts the tile on home |
 | `actions` | its kinds of action, named the same way, each with its `effect`: `go` for one that opens, brings forward or copies, which a tap may run; `do` for one that changes something, which only a completed hold runs |
 | `layouts` | screens laid out in its code: `"home"`, as rows of tile names (its own as `<name>:<tile>`), and its pages by their own names, as rows of `back`, `title`, the page's keys by name (the part of a key's `id` after `<page>/`, or the whole `id`), `blank` for a key left empty, and `""` for a spot its other keys fill in reading order; each 3 rows of 5. The settings' `layouts` for a screen win |
-| `subscribe` | what it wants of deckd's state, any of: `chats`, `pullRequests`, `commands`, `usage`, `aws`, `call`, `granola`, `slack`, `tabs`, `meetings`, `mac` (see [state](#state)) |
+| `subscribe` | what it wants of deckd's state, any of: `chats`, `pullRequests`, `commands`, `usage`, `aws`, `call`, `granola`, `slack`, `badges`, `tabs`, `meetings`, `mac` (see [state](#state)) |
 
 Then deckd sends `initialized`, and the extension's keys show. Send keys only after the answer: deckd does not yet
 know the extension's tiles before it, so it drops any keys that come earlier and counts each toward the 100 lines that
@@ -166,7 +167,8 @@ An action:
 | --- | --- | --- |
 | `open` | `link`, an https address | opens it in the browser your settings name |
 | `copy` | `text` | puts it on the clipboard |
-| `page` | `page`, and `id` for a page that shows one of many things | opens one of its pages by its name, or one of deckd's (`home`, `more`) |
+| `chat` | `id`, a chat's `id` from the state | brings the chat's Terminal tab forward; deckd finds the tab itself, and a chat it does not see, or one with no tab, says so |
+| `page` | `page`, and `id` for a page that shows one of many things | opens one of its pages by its name, or one of deckd's: `home`, `more`, `chats`, `prs`, `plans`, `commands`, `newchat`, `docs`, `sites`, `artifacts`, `gallery`, or one of the settings' pages as `page:<name>` |
 | one of its own | `id` and `text`, for the action to read | deckd sends it `action/run`, with them |
 
 Each may have a `label`: a few words for deckd's log of what it did. A key whose action is any other kind loses that
@@ -216,7 +218,8 @@ path next to your script and send it in full. The libraries export these sizes (
 ### page/open and page/close
 
 When one of its pages comes on show, deckd sends `page/open`; answer with `page/set` for that page and id. Until then
-the page shows LOADING.
+the page shows LOADING. A page goes home a minute after the last press; `"stay": true` in its `page/set` keeps it on
+show until a press leaves it, for a dashboard or a timer.
 
 ```json
 {"jsonrpc":"2.0","method":"page/open","params":{"page":"count"}}
@@ -305,6 +308,11 @@ subscribed to it. Times are RFC 3339, and one that is not known is left out.
 | --- | --- |
 | `running` | it is open |
 | `badge` | its Dock badge: a count, `•`, or `""` for none |
+
+| `badges` | the Dock badges of the apps the deck has keys for (the settings' `apps`, which `app:<name>` keys join), by the app's name |
+| --- | --- |
+| `running` | it is open |
+| `label` | its badge: a count, `•`, or `""` for none |
 
 | A tab (`tabs`) | |
 | --- | --- |
