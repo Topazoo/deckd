@@ -47,6 +47,9 @@ func fake(mode string) int {
 	if mode == "badproto" {
 		manifest["protocol"] = 2
 	}
+	if mode == "more" { // its tile on MORE, and a name that is not one of its tiles
+		manifest["more"] = []string{"now", "nope"}
+	}
 	if mode == "layouts" { // its detail page laid out in its code
 		manifest["layouts"] = map[string]any{"detail": [][]string{{"back", "title", "", "", ""}, {"", "", "", "", ""}, {"", "", "", "", "reset"}}}
 	}
@@ -443,11 +446,17 @@ func TestAManifestIsChecked(t *testing.T) {
 		{Protocol: 1, Tiles: []string{"Now"}},
 		{Protocol: 1, Pages: []string{"a", "a"}},
 		{Protocol: 1, Actions: []ActionSpec{{Kind: "x:y"}}},
-		{Protocol: 1, Subscribe: []string{"calendar"}},
+		{Protocol: 1, Actions: []ActionSpec{{Kind: "chat", Effect: wire.Go}}}, // deckd's own: its keys' chat is deckd's
+		{Protocol: 1, Actions: []ActionSpec{{Kind: "open", Effect: wire.Go}}},
 	} {
 		if bad.check() == nil {
 			t.Errorf("took %+v", bad)
 		}
+	}
+	// A part of the state this deckd does not have is left out, not refused: a newer library asks for more.
+	newer := Manifest{Protocol: 1, Subscribe: []string{"chats", "calendar"}}
+	if err := newer.check(); err != nil || !slices.Equal(newer.unknownSubscriptions(), []string{"calendar"}) {
+		t.Fatalf("a newer library's subscription: %v, unknown %v", err, newer.unknownSubscriptions())
 	}
 }
 
@@ -458,7 +467,7 @@ func TestAnExtensionHearsOnlyWhatItSubscribedTo(t *testing.T) {
 	all := wire.State{Page: "home", Chats: []wire.Chat{{ID: "a"}}, PullRequests: []wire.PullRequest{{Number: 1}},
 		Commands: []wire.Command{{ID: "c"}}, Usage: &wire.Usage{FiveHour: &five}, AWS: &wire.AWS{SignedIn: true},
 		Call: &wire.Call{App: "zoom", InCall: true}, Granola: &wire.Granola{Installed: true}, Slack: &wire.Slack{Badge: "1"},
-		Tabs: []wire.Tab{{ID: "Dia/w1/t1"}}, Meetings: []wire.Meeting{{Title: "x"}}, Mac: &wire.Mac{MicKnown: true}}
+		Badges: map[string]wire.Badge{"Mail": {Running: true, Label: "4"}}, Tabs: []wire.Tab{{ID: "Dia/w1/t1"}}, Meetings: []wire.Meeting{{Title: "x"}}, Mac: &wire.Mac{MicKnown: true}}
 	x := &ext{man: Manifest{Subscribe: []string{"call", "tabs"}}}
 	x.seeLocked(all)
 	v := x.view
@@ -466,7 +475,7 @@ func TestAnExtensionHearsOnlyWhatItSubscribedTo(t *testing.T) {
 		t.Fatalf("what it subscribed to: %+v", v)
 	}
 	if v.Chats != nil || v.PullRequests != nil || v.Commands != nil || v.Usage != nil || v.AWS != nil || v.Granola != nil ||
-		v.Slack != nil || v.Meetings != nil || v.Mac != nil {
+		v.Slack != nil || v.Badges != nil || v.Meetings != nil || v.Mac != nil {
 		t.Fatalf("more than it subscribed to: %+v", v)
 	}
 	for _, name := range wire.Subscriptions { // each name reaches its own part
@@ -646,5 +655,33 @@ func TestWarningsStopAtTheirCap(t *testing.T) {
 	}
 	if len(lines) != maxWarned+1 || !strings.Contains(lines[maxWarned], "no more are logged") {
 		t.Fatalf("%d lines; the last: %q", len(lines), lines[len(lines)-1])
+	}
+}
+
+// An extension may list its tiles on MORE: MORE shows the tile's key after its own, unless home has it. A name that is
+// not one of its tiles is logged and left out (customization review, S6).
+func TestAnExtensionListsItsTileOnMore(t *testing.T) {
+	cfg := settings(t, "fake-more", "more")
+	cfg.Grid[0][0] = "blank"
+	t.Cleanup(func() { layout.SetMoreTiles("fake-more", nil) })
+	l := &logs{}
+	run(t, cfg, l)
+	onMore := func() bool {
+		for p := range 4 {
+			for _, k := range draw(cfg, layout.View{Name: "more", Page: p}, live.Snapshot{}) {
+				if k.Face.Name == "SKY" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	waitFor(t, "the tile on MORE", onMore)
+	if l.count(`more names "nope", which is not one of its tiles`) != 1 {
+		t.Errorf("the name that is not a tile was not logged once: %q", l.lines)
+	}
+	cfg.Grid[0][0] = "fake-more:now"
+	if onMore() {
+		t.Fatal("MORE lists the tile while home has it")
 	}
 }

@@ -34,6 +34,7 @@ func TestFrameViewNamesAnExtensionsPage(t *testing.T) {
 		"pr:acme/sky#3":          {"pr", "acme/sky#3"},
 		"counter:count":          {"counter:count", ""},
 		"counter:detail:north:1": {"counter:detail", "north:1"},
+		"page:tools":             {"page:tools", ""}, // a page of the settings, by its whole name
 	} {
 		if v := frameView(view, cfg); v.Name != want[0] || v.ID != want[1] {
 			t.Errorf("%s: %q %q, want %q %q", view, v.Name, v.ID, want[0], want[1])

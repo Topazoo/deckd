@@ -129,7 +129,7 @@ test("a counter declared as keys and a page", async (t) => {
   const r = rig(ext, t);
   assert.deepEqual(await r.start({ start: 5 }), { protocol: 1, version: "1.0", tiles: ["count"], pages: ["counter"],
     actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }, { kind: "doubletap", effect: "go" }],
-    subscribe: ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "tabs", "meetings", "mac"] });
+    subscribe: ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "badges", "tabs", "meetings", "mac"] });
   assert.deepEqual((await r.expect("tiles/set")).params, { tile: "count", keys: [{
     face: { kind: "count", words: "5", state: "COUNTED", mark: "page" }, id: "count", tap: { kind: "page", page: "counter" } }] });
   assert.deepEqual(started, [{ start: 5 }]);
@@ -412,4 +412,60 @@ run();`;
   assert.equal(lines[0], "before run goes to stdout, as it would");
   for (const line of lines.slice(1)) JSON.parse(line);
   assert.match(done.stderr, /a stray log/);
+});
+
+test("a page that stays says so", async (t) => {
+  const ext = new Extension();
+  ext.page("board", () => ({ title: "BOARD", stay: true, keys: [{ title: "UP" }] }));
+  ext.page("tools", () => ({ keys: [{ title: "GO" }] }));
+  const r = rig(ext, t);
+  await r.start();
+  r.send("page/open", { page: "board" });
+  assert.equal((await r.expect("page/set")).params.stay, true);
+  r.send("page/open", { page: "tools" });
+  assert.equal((await r.expect("page/set")).params.stay, undefined);
+});
+
+test("a tile on MORE", async (t) => {
+  const ext = new Extension();
+  ext.tile("radar", () => ({ title: "RADAR" }), { more: true });
+  ext.tile("now", () => ({ title: "NOW" }));
+  const r = rig(ext, t);
+  const manifest = await r.start();
+  assert.deepEqual(manifest.more, ["radar"]);
+  assert.deepEqual(manifest.tiles, ["radar", "now"]);
+});
+
+test("Dock badges in the deck's state", async (t) => {
+  const ext = new Extension();
+  ext.tile("mail", (deck) => ({ title: `${(deck.badges.Mail || { count: 0 }).count} MAIL`,
+    subtitle: `${(deck.badges.Messages || { count: 9 }).count} ${deck.badges.Messages ? deck.badges.Messages.label : ""}` }));
+  const r = rig(ext, t);
+  await r.start();
+  await r.expect("tiles/set");
+  r.send("state", { page: "home", badges: { Mail: { running: true, label: "4" }, Messages: { running: true, label: "•" } } });
+  const face = (await r.expect("tiles/set")).params.keys[0].face;
+  assert.equal(face.words, "4 MAIL");
+  assert.equal(face.state, "0 •");
+});
+
+test("a key brings a chat forward", async (t) => {
+  const ext = new Extension();
+  ext.tile("first", (deck) => ({ title: "FIRST", chat: deck.chats[0] }));
+  ext.tile("by-id", () => ({ title: "BY ID", chat: "abc" }));
+  ext.tile("both", () => ({ title: "BOTH", chat: "abc", link: "https://example.com" }));
+  const r = rig(ext, t);
+  await r.start();
+  const got = {};
+  for (let i = 0; i < 3; i++) {
+    const m = (await r.expect("tiles/set")).params;
+    got[m.tile] = m.keys[0];
+  }
+  assert.equal(got.both.face.words, "TILE FAILED", "a tap does one thing");
+  r.send("state", { page: "home", chats: [{ id: "s1", name: "api", lane: "turn" }] });
+  const m = (await r.expect("tiles/set")).params; // only the key that changed comes again
+  got[m.tile] = m.keys[0];
+  assert.deepEqual(got.first.tap, { kind: "chat", id: "s1" });
+  assert.equal(got.first.face.mark, "out");
+  assert.deepEqual(got["by-id"].tap, { kind: "chat", id: "abc" });
 });

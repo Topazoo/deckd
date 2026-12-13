@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"github.com/topazoo/deckd/internal/config"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,8 @@ func scriptKey(in Input, name string) Key {
 	switch {
 	case !configured:
 		return Key{Face: face.Key{Kind: face.Text, Lines: []string{"no script", name}, Lane: face.Stall}, Ident: ident}
+	case sc.HoldOnly():
+		return holdOnlyKey(name, sc)
 	case !ran:
 		return Key{Face: face.Key{Kind: face.Object, Head: strings.ToUpper(name), Name: "starting", Lane: face.Quiet}, Ident: ident}
 	case r.Good.IsZero():
@@ -60,6 +63,18 @@ func scriptKey(in Input, name string) Key {
 		}
 	}
 	return k
+}
+
+// holdOnlyKey is a script with a hold and no command: a button, always armed, whose hold runs the settings' command,
+// with its title and icon from the settings. A tap says to hold.
+func holdOnlyKey(name string, sc config.Script) Key {
+	ms := max(sc.Hold.Ms, int(DoHold/time.Millisecond))
+	label := firstNonEmpty(sc.Hold.Label, name)
+	return Key{Face: face.Key{Kind: face.Tile, Icon: firstNonEmpty(sc.Icon, "terminal"), Name: firstNonEmpty(sc.Title, strings.ToUpper(name)),
+		State: "HOLD " + holdWords(ms), Lane: face.Quiet},
+		Tap:    &Action{Kind: "say", Lines: []string{"HOLD FOR", holdWords(ms), "TO RUN " + strings.ToUpper(label)}},
+		Hold:   &Action{Kind: "run", Text: name, Label: label},
+		HoldMs: ms, Ident: "script:" + name + "|armed"}
 }
 
 // holdWords says how long to hold: 1 SECOND, 2.5 SECONDS.

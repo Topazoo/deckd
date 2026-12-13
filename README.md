@@ -236,7 +236,9 @@ Home is a grid of tile names, a row for each row of keys. A tile is a named make
 A tile named more than once (`chats`) fills each of its places, in reading order. With no `grid` in the settings, the
 keys of a tool that is off leave the default grid: the keys after them move up, MORE stays last, and the places left
 over are blank ([a new deck](#a-new-deck) is the default grid with every tool off). `deckd doctor` lists every tile;
-`link:<name>` puts one of your `links` on home, and `script:<name>` one of your `scripts`.
+`link:<name>` puts one of your `links` on home, `script:<name>` one of your `scripts`, `app:<name>` a key that brings
+that app forward, and `page:<name>` a key that opens one of your `pages`: a page of any of these keys, made in the
+settings alone, so home keeps its places for deckd's own.
 
 ### A key from any program
 
@@ -308,7 +310,8 @@ the calendar.
 - `deckd preview` draws the deck in a browser page on 127.0.0.1: click for a tap, press and hold for a hold. Presses
   run nothing (they are written to the log as dry runs) unless you start it with `-live`.
 - `deckd frame -view commands -out deck.png` draws one page, as your Mac would show it now, as a picture (`-view` takes
-  `home`, `chats`, `prs`, `commands`, `more`, `pr:<owner/repo#n>` and the other pages).
+  `home`, `chats`, `prs`, `commands`, `more`, `pr:<owner/repo#n>`, a page of your settings as `page:<name>` and the
+  other pages).
 - `deckd snap -json` prints everything the deck has read (chats, pull requests, sources) as JSON.
 - `deckd doctor` checks the setup and says what is missing.
 - `go run ./cmd/deckd-media` draws this page's pictures again, from the invented scenes in `internal/media`. To show

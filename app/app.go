@@ -210,7 +210,7 @@ func frame(args []string) int {
 	fs := flag.NewFlagSet("frame", flag.ExitOnError)
 	wait := fs.Duration("wait", 12*time.Second, "how long to watch before drawing (GitHub's first read takes a few seconds)")
 	out := fs.String("out", "deck.png", "where to write the picture")
-	view := fs.String("view", "home", "a page: home, chats, closed, prs, plans, commands, newchat, docs, sites, artifacts, more; or pr:<owner/repo#n>, plan:<command>; an extension's page as <extension>:<page>[:<id>]")
+	view := fs.String("view", "home", "a page: home, chats, closed, prs, plans, commands, newchat, docs, sites, artifacts, more; or pr:<owner/repo#n>, plan:<command>; an extension's page as <extension>:<page>[:<id>]; a page of your settings as page:<name>")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
 	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
 	cfg := setup(logf)
@@ -888,6 +888,8 @@ func doctor() int {
 	}
 	fmt.Printf("     %-16s %s\n", "actions", strings.Join(actions.Kinds(), ", "))
 	fmt.Printf("     %-16s %s\n", "tiles", strings.Join(layout.Tiles(), ", "))
+	render.UserIcons = userIcons()
+	fmt.Printf("     %-16s %s (yours go in %s, one path on a 256 grid each)\n", "icons", strings.Join(render.Icons(), ", "), userIcons())
 	if bad > 0 {
 		return 1
 	}
@@ -1361,7 +1363,7 @@ func runInChatWord(cfg *config.Config) string {
 func frameView(view string, cfg *config.Config) layout.View {
 	v := layout.View{Name: view, Entered: time.Now()}
 	name, rest, ok := strings.Cut(view, ":")
-	if !ok {
+	if !ok || name == "page" { // page:<name> is a page of the settings, by its whole name
 		return v
 	}
 	if _, isExt := cfg.Extensions[name]; isExt {
@@ -1400,7 +1402,16 @@ func pictureStore(cfg *config.Config, ready func(), logf func(string, ...any)) *
 	}
 	s.Sequence(addrs)
 	render.SetPictures(s.Part)
+	render.UserIcons = userIcons()
 	return s
+}
+
+// userIcons is the folder of your own icons, beside the settings file: ~/.config/deckd/icons.
+func userIcons() string {
+	if p := config.Path(); filepath.IsAbs(p) {
+		return filepath.Join(filepath.Dir(p), "icons")
+	}
+	return ""
 }
 
 // loadPictures loads the pictures the faces show, waiting up to d for them, and sets each picture key at its first

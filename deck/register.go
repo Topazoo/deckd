@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,24 @@ import (
 	"time"
 
 	"github.com/topazoo/deckd/internal/wire"
+)
+
+// OnMore lists tiles on MORE, after MORE's own keys, in place of a spot in the grid: deck.OnMore("weather"). A tile the
+// grid puts on home is not listed again.
+func OnMore(names ...string) {
+	moreMu.Lock()
+	defer moreMu.Unlock()
+	for _, n := range names {
+		if !slices.Contains(more, n) {
+			more = append(more, n)
+		}
+	}
+	wire.SetMoreTiles(more)
+}
+
+var (
+	moreMu sync.Mutex
+	more   []string
 )
 
 // Tile puts a key on home, in the place deckd's settings grid names name, or Home's layout puts what Tile returns.
@@ -49,6 +68,7 @@ func NewPage(name string, draw func(d Deck, args Args) Page, layout ...Layout) O
 	}
 	wire.RegisterPage(name, func(s wire.State) (string, string, []wire.Key) {
 		p := draw(deckOf(s), argsOf(s.ID))
+		wire.SetStays(name, p.Stay)
 		title := p.Title
 		if title == "" {
 			title = strings.ToUpper(name)
@@ -226,6 +246,9 @@ func toWire(k Key, id, action string) wire.Key {
 		w.Face.Mark = wire.MarkOut
 	case k.Copy != "":
 		w.Tap = wire.Copy(k.Copy, k.Title)
+	case k.Chat != "":
+		w.Tap = wire.RaiseChat(k.Chat, k.Title)
+		w.Face.Mark = wire.MarkOut
 	case k.OnPress != nil:
 		w.Tap = wire.Run(pressKind, action, "", k.Title)
 	}
@@ -325,6 +348,12 @@ func deckOf(s wire.State) Deck {
 	}
 	if sl := s.Slack; sl != nil {
 		d.Slack = SlackApp(*sl)
+	}
+	for app, b := range s.Badges {
+		if d.Badges == nil {
+			d.Badges = map[string]DockBadge{}
+		}
+		d.Badges[app] = DockBadge(b)
 	}
 	for _, t := range s.Tabs {
 		d.Tabs = append(d.Tabs, Tab(t))

@@ -2,6 +2,7 @@ package layout
 
 import (
 	"fmt"
+	"github.com/topazoo/deckd/internal/config"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,11 +54,11 @@ func RegisterTile(name string, t Tile) {
 
 // RegisterTileFamily adds every tile named prefix:name: tile makes the tile for the name after the colon. It is how
 // an extension's tiles are named in the grid ("weather:now"), as script and link keys are. Like a tile, a prefix is
-// registered once, from init; it has no colon, and script and link are deckd's own.
+// registered once, from init; it has no colon, and script, link, app and page are deckd's own.
 func RegisterTileFamily(prefix string, tile func(name string) Tile) {
 	tileMu.Lock()
 	defer tileMu.Unlock()
-	if prefix == "" || strings.Contains(prefix, ":") || prefix == "script" || prefix == "link" {
+	if prefix == "" || strings.Contains(prefix, ":") || config.ReservedName(prefix) {
 		panic("layout: " + strconv.Quote(prefix) + " cannot name a family of tiles")
 	}
 	if _, dup := families[prefix]; dup {
@@ -78,7 +79,7 @@ func Tiles() []string {
 		out = append(out, p+":<name>")
 	}
 	sort.Strings(out)
-	return append(out, "link:<name>", "script:<name>")
+	return append(out, "app:<name>", "folder:<name>", "launcher:<name>", "link:<name>", "page:<name>", "script:<name>")
 }
 
 func tile(name string) (Tile, bool) {
@@ -87,6 +88,18 @@ func tile(name string) (Tile, bool) {
 	}
 	if link, ok := strings.CutPrefix(name, "link:"); ok && link != "" {
 		return linkTile(link), true
+	}
+	if app, ok := strings.CutPrefix(name, "app:"); ok && app != "" {
+		return appTile(app), true
+	}
+	if pg, ok := strings.CutPrefix(name, "page:"); ok && pg != "" {
+		return pageTile(pg), true
+	}
+	if l, ok := strings.CutPrefix(name, "launcher:"); ok && l != "" {
+		return launcherTile(l), true
+	}
+	if f, ok := strings.CutPrefix(name, "folder:"); ok && f != "" {
+		return folderTile(f), true
 	}
 	tileMu.RLock()
 	defer tileMu.RUnlock()
@@ -368,6 +381,17 @@ func init() {
 	RegisterTile("sites", one(sitesKey))
 	RegisterTile("artifacts", one(artifactsKey))
 	RegisterTile("more", one(moreKey))
+	// MORE's own keys, which a grid may put on home too; MORE then leaves them out (customization review, S3).
+	RegisterTile("awake", one(awakeKey))
+	for name, k := range map[string]func(Input) (Key, bool){"gallery": galleryKey, "meetings": meetingsKey, "log": logKey,
+		"settings": settingsKey, "autoapprove": autoKey} {
+		RegisterTile(name, one(func(in Input) Key {
+			if key, ok := k(in); ok {
+				return key
+			}
+			return blank()
+		}))
+	}
 }
 
 // one makes a single-key tile.
@@ -678,8 +702,9 @@ func linkTile(name string) Tile {
 		if !ok {
 			return blank()
 		}
-		return Key{Face: face.Key{Kind: face.Tile, Icon: l.Icon, Name: l.Name, State: l.State, Mark: face.MarkOut, Lane: face.Quiet},
-			Tap: &Action{Kind: "url", URL: l.URL, Label: l.Name}, Ident: "link:" + name}
+		k := linkKey(l, "")
+		k.Ident = "link:" + name
+		return k
 	})
 }
 
