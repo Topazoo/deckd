@@ -1,7 +1,7 @@
 // Types for deckd.mjs: keys for deckd, the Stream Deck program, declared the way the deck shows them.
 
 /** A key's layout. */
-export type Style = "button" | "number" | "note" | "picture" | "meter" | "dial" | "levels";
+export type Style = "button" | "number" | "note" | "picture" | "meter" | "dial" | "levels" | "logo";
 
 /** A gauge's progress while it cannot tell how far along it is: a stretch slides along the bar or arc, or travels
  * round a button's edge. */

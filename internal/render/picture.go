@@ -40,7 +40,7 @@ func (d *drawer) picture(k face.Key) {
 		draw.Draw(d.c.img, d.c.img.Bounds(), part, part.Bounds().Min, draw.Src)
 		return
 	}
-	if k.Col != k.Span/2 || k.Row != k.Span/2 { // the middle key speaks for the block
+	if wide, tall := blockOfKey(k); k.Col != wide/2 || k.Row != tall/2 { // the middle key speaks for the block
 		return
 	}
 	if why == "" {
@@ -49,4 +49,13 @@ func (d *drawer) picture(k face.Key) {
 	}
 	d.center("CAN'T SHOW IT", 66, 20, tRedInk, fontLabel, wordsW, "picture")
 	d.center(strings.ToUpper(why), 92, 15, colInk2, fontLabel, wordsW, "picture why")
+}
+
+// blockOfKey is the block of keys a Picture key's image stands across: Wide x Tall when it has them, else the
+// gallery's Span square (pictures.BlockOf, which render does not import).
+func blockOfKey(k face.Key) (wide, tall int) {
+	if k.Wide > 0 || k.Tall > 0 {
+		return max(k.Wide, 1), max(k.Tall, 1)
+	}
+	return max(k.Span, 1), max(k.Span, 1)
 }

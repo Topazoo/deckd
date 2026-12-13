@@ -413,6 +413,15 @@ run();`;
   assert.match(done.stderr, /a stray log/);
 });
 
+test("a logo key", async (t) => {
+  const ext = new Extension();
+  ext.tile("brand", () => ({ style: "logo", title: "LEDGERLY", image: "~/art/logo.png" }));
+  const r = rig(ext, t);
+  await r.start();
+  const face = (await r.expect("tiles/set")).params.keys[0].face;
+  assert.deepEqual([face.kind, face.words, face.image], ["logo", "LEDGERLY", "~/art/logo.png"]);
+});
+
 test("picture paths, SVG markup and sizes", async (t) => {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#f5b94a"/></svg>';
   const looks = { near: "logo.png", url: new URL("file:///opt/art/logo.png"), home: "~/art/logo.png", web: "https://example.com/logo.png", svg };

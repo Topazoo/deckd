@@ -315,6 +315,21 @@ class ExtensionTest(unittest.TestCase):
         deck.stop()
 
 
+    def test_a_logo_key(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.tile
+        class Brand(deckd.Key):
+            style = "logo"
+            title = "LEDGERLY"
+            image = "~/art/logo.png"
+
+        deck = Deck(ext)
+        deck.start()
+        face = deck.expect("tiles/set")["params"]["keys"][0]["face"]
+        deck.stop()
+        self.assertEqual((face["kind"], face["words"], face["image"]), ("logo", "LEDGERLY", "~/art/logo.png"))
+
     def test_picture_paths_svg_and_sizes(self) -> None:
         import pathlib
         ext = deckd.Extension()

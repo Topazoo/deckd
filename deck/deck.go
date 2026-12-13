@@ -90,6 +90,9 @@ const (
 	// Levels is vertical bars on black (Levels): in one key, or across a block of keys when a layout names the key
 	// over a rectangle of places (an equalizer, a tall volume bar).
 	Levels Style = "levels"
+	// Logo is a button whose picture (Image) or Icon is the point: drawn large, about 96 px, with the title as one
+	// line under it, on the key's own background, so its colour still means its state.
+	Logo Style = "logo"
 )
 
 // Bar is one row of a Meter: what it measures, how full it is from 0 to 1, the words in place of its percent, and its
