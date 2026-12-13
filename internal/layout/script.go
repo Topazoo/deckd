@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"github.com/topazoo/deckd/internal/config"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,12 @@ func scriptKey(in Input, name string) Key {
 	}
 	o := r.Out
 	f := face.Key{Kind: face.Object, Head: firstNonEmpty(o.Head, strings.ToUpper(name)), Name: o.Name, State: o.State, HeadRight: o.Right, Lane: face.Quiet}
+	if o.Icon != "" || scriptPicture(o.Image) { // a button with its picture: the name its words, the state its line
+		f = face.Key{Kind: face.Tile, Icon: o.Icon, Name: firstNonEmpty(o.Name, o.Head, strings.ToUpper(name)), State: o.State, Lane: face.Quiet}
+		if scriptPicture(o.Image) {
+			f.Image, f.Icon = o.Image, ""
+		}
+	}
 	if l, ok := scriptLanes[o.Lane]; ok {
 		f.Lane = l
 	}
@@ -68,4 +75,18 @@ func holdWords(ms int) string {
 		return "1 SECOND"
 	}
 	return strconv.FormatFloat(float64(ms)/1000, 'f', -1, 64) + " SECONDS"
+}
+
+// scriptPicture says whether a script's image is a picture address deckd reads: a full path, ~/, an https address or
+// a data:image address, as an extension's key takes.
+func scriptPicture(a string) bool {
+	switch {
+	case a == "":
+		return false
+	case strings.HasPrefix(a, "https://"):
+		return config.WebURL(a)
+	case strings.HasPrefix(a, "data:"):
+		return strings.HasPrefix(a, "data:image/") && strings.Contains(a, ";base64,")
+	}
+	return strings.HasPrefix(a, "/") || strings.HasPrefix(a, "~/")
 }

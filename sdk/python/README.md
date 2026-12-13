@@ -232,7 +232,7 @@ Each is a value, or a method (taking `self`, and `deck` when it reads what deckd
 | `image` | a picture where the icon would go: a path, an https address, PNG bytes or a Pillow image. An animated GIF plays at its own speed |
 | `animation` | `deckd.Animation(frames, fps=12)`: pictures shown in turn, which deckd plays, so they are smooth however slow Python is |
 | `answer` | what a press that worked shows where the icon was, in place of deckd's check, with `on_press`'s word under it: a picture, or a `deckd.Animation` deckd plays from its first frame |
-| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)) |
+| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)); `"logo"` (the picture or icon large, about 96 px, the title as one line under it) |
 | `status` | the key's colour, which means a state: `"idle"` (the default), `"your-turn"`, `"decide"`, `"busy"`, `"stuck"`, `"done"`, `"alert"`, `"warning"` |
 | `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
 | `progress` | a gauge, from 0 to 1, or `deckd.LOADING`: a `"meter"` or `"dial"` fills to it, a `"button"` draws it round its edge |

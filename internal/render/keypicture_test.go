@@ -100,3 +100,59 @@ func TestATilesPictureKeepsItsShapeAndItsPixels(t *testing.T) {
 		t.Fatal("the picture was stretched to the square's height")
 	}
 }
+
+// While a picture across a block of keys loads, the key in the middle of the block says so and the others stay black:
+// on a block 3 wide and 2 tall that is the key in column 1, row 1.
+func TestTheMiddleOfABlockSpeaksWhileItLoads(t *testing.T) {
+	SetPictures(func(face.Key) (image.Image, bool, string) { return nil, false, "" })
+	defer SetPictures(nil)
+	lit := func(c, r int) int {
+		img := drawn(t, face.Key{Kind: face.Picture, Image: "x", Wide: 3, Tall: 2, Col: c, Row: r})
+		n := 0
+		for y := 0; y < keySize; y++ {
+			for x := 0; x < keySize; x++ {
+				if r, g, b, _ := img.At(x, y).RGBA(); r+g+b > 0 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if lit(1, 1) == 0 {
+		t.Error("the middle key of the block shows nothing while the picture loads")
+	}
+	for _, at := range [][2]int{{0, 0}, {2, 0}, {1, 0}, {0, 1}} {
+		if n := lit(at[0], at[1]); n > 0 {
+			t.Errorf("key %v of the block: %d lit pixels while the picture loads", at, n)
+		}
+	}
+}
+
+// A logo key draws its picture large, 96 px square, with its words as one line under it, on the key's own
+// background: an amber key keeps its fill. Words too long for one line are reported, as everywhere.
+func TestALogoKeyDrawsItsPictureLarge(t *testing.T) {
+	logo := image.NewRGBA(image.Rect(0, 0, 192, 192))
+	for i := range logo.Pix {
+		logo.Pix[i] = 0xff
+	}
+	SetPictures(func(face.Key) (image.Image, bool, string) { return logo, true, "" })
+	defer SetPictures(nil)
+	img := drawn(t, face.Key{Kind: face.Tile, Image: "x", Name: "LEDGERLY", Logo: true, Lane: face.Turn})
+	white := 0
+	for y := 0; y < keySize; y++ {
+		for x := 0; x < keySize; x++ {
+			if r, g, b, _ := img.At(x, y).RGBA(); r>>8 == 0xff && g>>8 == 0xff && b>>8 == 0xff {
+				white++
+			}
+		}
+	}
+	if white < 90*90 || white > 100*100 {
+		t.Errorf("%d white pixels, want the picture about 96 x 96", white)
+	}
+	if r, g, _, _ := img.At(4, 140).RGBA(); r>>8 < 0xc0 || g>>8 < 0x80 {
+		t.Errorf("an amber logo key lost its fill: corner %v", img.At(4, 140))
+	}
+	if _, of := Draw(face.Key{Kind: face.Tile, Icon: "cloud", Name: "A NAME FAR TOO LONG FOR ONE LINE", Logo: true}); len(of) == 0 {
+		t.Error("words too long for one line were not reported")
+	}
+}

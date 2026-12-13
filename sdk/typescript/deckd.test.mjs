@@ -413,3 +413,12 @@ run();`;
   for (const line of lines.slice(1)) JSON.parse(line);
   assert.match(done.stderr, /a stray log/);
 });
+
+test("a logo key", async (t) => {
+  const ext = new Extension();
+  ext.tile("brand", () => ({ style: "logo", title: "LEDGERLY", image: "~/art/logo.png" }));
+  const r = rig(ext, t);
+  await r.start();
+  const face = (await r.expect("tiles/set")).params.keys[0].face;
+  assert.deepEqual([face.kind, face.words, face.image], ["logo", "LEDGERLY", "~/art/logo.png"]);
+});

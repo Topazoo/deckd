@@ -94,3 +94,25 @@ func TestEveryPartOfABlockHasItsOwnIdent(t *testing.T) {
 		seen[p.Ident] = true
 	}
 }
+
+// A picture key named over a rectangle stands across it too, as a gallery's picture does across its square: each place
+// shows its part of one picture.
+func TestAPictureKeyStandsAcrossItsBlock(t *testing.T) {
+	pic := Key{Face: face.Key{Kind: face.Picture, Image: "~/art/banner.png"}, Ident: "show/banner"}
+	rows := [][]string{
+		{"back", "title", "", "", ""},
+		{"banner", "banner", "banner", "", ""},
+		{"banner", "banner", "banner", "", ""},
+	}
+	k := laidOutPage(Input{}, "SHOW", "", []Key{pic}, rows)
+	for i := 5; i < 13; i++ {
+		c, r := i%Cols, i/Cols-1
+		if c > 2 {
+			continue
+		}
+		f := k[i].Face
+		if f.Kind != face.Picture || f.Image != "~/art/banner.png" || f.Wide != 3 || f.Tall != 2 || f.Col != c || f.Row != r {
+			t.Fatalf("place %d: %+v", i, f)
+		}
+	}
+}

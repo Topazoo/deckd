@@ -31,7 +31,7 @@ import { createInterface } from "node:readline";
 import { deflateSync } from "node:zlib";
 
 const PROTOCOL = 1;
-const STYLES = { button: "", number: "count", note: "label", picture: "picture", meter: "meter", dial: "dial", levels: "levels" };
+const STYLES = { button: "", number: "count", note: "label", picture: "picture", meter: "meter", dial: "dial", levels: "levels", logo: "logo" };
 const STATUSES = { idle: "", "your-turn": "turn", decide: "decide", busy: "work", stuck: "stall", done: "ok", alert: "notice", warning: "warn" };
 const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "opens", "link",
   "copy", "onPress", "onHold", "onDoubleTap", "holdFor", "refresh", "id", "progress", "reading", "bars", "warnAt", "alertAt",

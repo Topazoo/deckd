@@ -42,9 +42,10 @@ const (
 	Count // Name is the number, Lines (or State) what it counts; Dim when it is zero
 	Meter // a gauge: Name its title, Reading (or Pct's percent) set large over a bar, or Bars in rows; State the bottom line
 	Flat  // information, not a button: Name or Lines on black, State small, Icon optional
-	// Picture is one key's part of an image (a gallery's): Image is its address, Span the side of the square of keys it
-	// fills, Col and Row this key's place in that square. The image is drawn across the gaps between keys, which hide
-	// what falls under them, as on the device.
+	// Picture is one key's part of an image: Image is its address, Span the side of the square of keys it fills (a
+	// gallery's), or Wide and Tall the block it stands across (a picture key named over a rectangle), Col and Row this
+	// key's place in it. The image is drawn across the gaps between keys, which hide what falls under them, as on the
+	// device.
 	Picture
 	// Dial is a gauge drawn as an arc round three quarters of a circle: Pct (or Loading) along it, Reading (or Pct's
 	// percent) in its middle, Name in the gap under it.
@@ -151,6 +152,7 @@ type Key struct {
 	Age   string // Chat: how long it has been in its state ("1H", "9M"), drawn at the top
 	Badge string // Chat: a small icon in place of the spark (a plus for a new chat)
 	Quote bool   // Tile: Name is a title, drawn in quotes on up to 3 lines
+	Logo  bool   // a Tile's picture (or icon) large, about 96 px, with Name as one line under it; no State
 	Title bool   // Flat: the page's title, drawn as a heading: large words with a rule under them, no icon
 	// Subject is what the key acts on, shown under a passing word (MERGED, API SPEC #640); empty: the key's Name.
 	Subject string
