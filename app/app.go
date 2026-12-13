@@ -5,7 +5,7 @@
 //	deckd snap [-wait 3s] [-json]                            watch the live sessions briefly and print the picture
 //	deckd frame [-wait 12s] [-out deck.png] [-view home]     draw the live deck to a picture, no Stream Deck needed
 //	deckd doctor                                             check the settings and what the deck needs
-//	deckd preview [-port 0] [-live]                          the deck in a browser page on 127.0.0.1 (dry runs unless -live)
+//	deckd preview [-port 0] [-live] [-live-extensions]       the deck in a browser page on 127.0.0.1 (dry runs unless -live)
 //	deckd bundle [-out dist] [-native]                       build the plugin folder and the profile
 //	deckd install [-yes] [-from dist/...]                    copy the plugin into the Stream Deck app (built here if need be)
 //	deckd statusline                                         Claude Code's statusLine command: keep the usage figures for the deck
@@ -20,6 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -283,6 +284,7 @@ func previewCmd(args []string) int {
 	fs := flag.NewFlagSet("preview", flag.ExitOnError)
 	port := fs.Int("port", 0, "port on 127.0.0.1 (0 picks a free one)")
 	live_ := fs.Bool("live", false, "let presses really run actions (merges, applies, launchers)")
+	liveExt := fs.Bool("live-extensions", false, "let presses run your extensions' and Go keys' own actions for real; deckd's own stay dry runs")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
 	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
 	cfg := setup(logf)
@@ -327,7 +329,7 @@ func previewCmd(args []string) int {
 	meetings := calendar.New(calendar.KeychainFeed, cfg.CalendarEmail, kick)
 	env := &actions.Env{Cfg: cfg, Receipts: receipts, Hub: hub, Snap: hub.Snapshot,
 		Fetch: actions.Fetcher(github.Run), Exec: actions.Exec,
-		FetchRun: actions.RunFetcher(github.Run), Reviews: actions.ReviewFetcher(github.Run), Run: actions.SystemRunner(), DryRun: !*live_,
+		FetchRun: actions.RunFetcher(github.Run), Reviews: actions.ReviewFetcher(github.Run), Run: actions.SystemRunner(), DryRun: !*live_, LiveExtensions: *liveExt,
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	scriptRunner := scripts.New(cfg, kick)
 	extSources := sources.Start(ctx, kick)
@@ -400,8 +402,11 @@ func previewCmd(args []string) int {
 	}
 	go r.Run(ctx)
 	mode := "dry runs: presses run nothing (start with -live to change that)"
-	if *live_ {
+	switch {
+	case *live_:
 		mode = "LIVE: holds run real merges, applies and launchers"
+	case *liveExt:
+		mode = "dry runs, but your extensions' and Go keys' own actions run for real (-live-extensions)"
 	}
 	fmt.Printf("%s\n%s\nopen the address above in your browser; it carries this run's token. Ctrl-C stops.\n", url, mode)
 	<-ctx.Done()
@@ -816,6 +821,17 @@ func doctor() int {
 		say(len(problems) == 0, "layout", screen+": from "+layout.LayoutSource(cfg, screen))
 		for _, p := range problems {
 			say(false, "layout", p)
+		}
+	}
+	if len(cfg.Place) > 0 { // keys the settings put in the spot of deckd's own
+		problems := layout.CheckPlace(cfg)
+		var placed []string
+		for _, t := range slices.Sorted(maps.Keys(cfg.Place)) {
+			placed = append(placed, t+" in place of "+cfg.Place[t])
+		}
+		say(len(problems) == 0, "place", strings.Join(placed, ", "))
+		for _, p := range problems {
+			say(false, "place", p)
 		}
 	}
 	if len(cfg.Gates) == 0 {
@@ -1422,7 +1438,7 @@ func extensionLine(r host.Report) string {
 	line := fmt.Sprintf("%s: protocol %d, version %s; tiles %s; pages %s; actions %s", r.Name, m.Protocol, orNone(m.Version),
 		orNone(strings.Join(m.Tiles, ", ")), orNone(strings.Join(m.Pages, ", ")), orNone(strings.Join(kinds, ", ")))
 	if len(r.Missing) > 0 {
-		line += "; the grid names " + strings.Join(r.Missing, ", ") + ", which it does not have"
+		line += "; the grid or place names " + strings.Join(r.Missing, ", ") + ", which it does not have"
 	}
 	return line
 }

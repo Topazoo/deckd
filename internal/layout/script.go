@@ -10,7 +10,11 @@ import (
 	"github.com/topazoo/deckd/internal/scripts"
 )
 
-var scriptLanes = map[string]face.Lane{"decide": face.Decide, "stall": face.Stall, "turn": face.Turn, "work": face.Work, "ok": face.OK, "quiet": face.Quiet}
+// scriptLanes are the colours a script's output names: the protocol's lanes, and the names keys take in the libraries
+// (your-turn, busy, stuck, done, alert, warning, idle), so either works (customization review, E8).
+var scriptLanes = map[string]face.Lane{"decide": face.Decide, "stall": face.Stall, "turn": face.Turn, "work": face.Work, "ok": face.OK,
+	"quiet": face.Quiet, "notice": face.Notice, "warn": face.Warn, "your-turn": face.Turn, "busy": face.Work, "stuck": face.Stall,
+	"done": face.OK, "alert": face.Notice, "warning": face.Warn, "idle": face.Quiet}
 
 // scriptKeys draws a script tile ("script:<name>" in the grid) from the script's last output.
 func scriptKeys(name string) Tile {

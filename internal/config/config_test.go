@@ -312,3 +312,33 @@ func TestALinkPictureIsAPathOrHTTPS(t *testing.T) {
 		t.Fatalf("the data: picture was kept: %q", c.Links["wiki"].Image)
 	}
 }
+
+// Program finds a program named with no folder where the Stream Deck app's short PATH would not: the first folder
+// that has it as a file wins; a name with a slash, or one found nowhere, is as it is.
+func TestProgramIsFoundWhereThePathWouldNot(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	for _, f := range []string{filepath.Join(first, "both"), filepath.Join(second, "both"), filepath.Join(second, "tool")} {
+		if err := os.WriteFile(f, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(first, "tool"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := programDirs
+	programDirs = []string{first, second}
+	t.Cleanup(func() { programDirs = old })
+	if p := Program("both"); p != filepath.Join(first, "both") {
+		t.Fatalf("the first folder wins: %q", p)
+	}
+	if p := Program("tool"); p != filepath.Join(second, "tool") {
+		t.Fatalf("a folder is no program: %q", p)
+	}
+	if p := Program("no-such-program-here"); p != "no-such-program-here" {
+		t.Fatalf("a missing program: %q", p)
+	}
+	c := &Config{Extensions: map[string]Extension{"hello": {Command: []string{"both", "~/deck/hello.mjs"}}}}
+	if got := strings.Join(c.Check(), "\n"); strings.Contains(got, `extension "hello"`) {
+		t.Fatalf("a bare program deckd finds is not a problem:\n%s", got)
+	}
+}

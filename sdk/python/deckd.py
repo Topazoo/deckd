@@ -38,8 +38,8 @@ import traceback
 import zlib
 from typing import Any, Callable, Optional
 
-__all__ = ["Key", "Page", "Animation", "Bar", "Deck", "Chat", "PullRequest", "tile", "page", "on_start", "run",
-           "refresh", "settings", "log", "png", "LOADING", "SPECTRUM"]
+__all__ = ["Key", "Page", "Animation", "Bar", "Deck", "Chat", "PullRequest", "tile", "page", "on_start", "every", "home",
+           "run", "refresh", "settings", "log", "png", "Named", "LOADING", "SPECTRUM", "ICONS"]
 
 PROTOCOL = 1
 
@@ -68,6 +68,19 @@ def block(wide: int, tall: int) -> tuple:
 _COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 STATUSES = {"idle": "", "your-turn": "turn", "decide": "decide", "busy": "work", "stuck": "stall", "done": "ok",
             "alert": "notice", "warning": "warn"}
+# deckd's own icons by name (internal/render/icons; a test keeps the two the same). A key's icon may also be one of
+# your own in ~/.config/deckd/icons, so a name not here is drawn if deckd finds it, and logged once with the nearest.
+ICONS = (
+    "app-window", "arrow-left", "arrow-square-out", "arrow-up-right", "book-open-text", "browsers",
+    "caret-double-left", "caret-double-right", "caret-right", "chat-circle", "chat-circle-dots", "chat-circle-text",
+    "chats-circle", "check-circle", "circle-notch", "clock-counter-clockwise", "cloud", "coffee", "copy",
+    "dots-three-outline", "file-text", "folder-simple", "gear", "git-branch", "git-merge", "git-pull-request",
+    "github-logo", "globe", "hand-grabbing", "hand-palm", "hash", "hourglass-medium", "key", "lifebuoy", "link",
+    "list-checks", "lock-key", "microphone", "microphone-slash", "monitor-arrow-up", "notebook", "phone-x",
+    "plus-circle", "question", "receipt", "robot", "shield-check", "slack-logo", "sparkle", "stack", "terminal",
+    "terminal-window", "ticket", "users", "video-camera", "video-camera-slash", "warning", "x-circle",
+)
+_STATUS_OF = {lane: status for status, lane in STATUSES.items() if lane}  # the protocol's lane -> a key's status
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _INLINE = 48 << 10  # a picture this small goes in the message; a bigger one goes in a file
 _PICTURE_FILE = re.compile(r"^[0-9a-f]{24}\.(png|gif|jpeg|svg)(\.\d+\.part)?$")  # what _picture writes, and nothing else
@@ -80,11 +93,22 @@ def log(*parts: Any) -> None:
     print(*parts, file=sys.stderr, flush=True)
 
 
+_loop: Optional[asyncio.AbstractEventLoop] = None
+_loop_lock = threading.Lock()
+
+
 def _settle(got: Any) -> Any:
-    """What a press, a hold or a start gave back, awaited when it is async def: deckd waits for it to finish."""
-    if inspect.iscoroutine(got):
-        return asyncio.run(got)
-    return got
+    """What a press, a hold, a start or an every gave back, awaited when it is async def: deckd waits for it to finish.
+    Every coroutine runs on one event loop of the extension's own, so a client made in an async on_start still works
+    in a press; asyncio.run made a loop each time, and closed it (customization review, E2)."""
+    if not inspect.iscoroutine(got):
+        return got
+    global _loop
+    with _loop_lock:
+        if _loop is None:
+            _loop = asyncio.new_event_loop()
+            threading.Thread(target=_loop.run_forever, name="deckd-async", daemon=True).start()
+    return asyncio.run_coroutine_threadsafe(got, _loop).result()
 
 
 _ASYNC_OK = ("on_press", "on_hold", "on_double_tap")
@@ -224,8 +248,12 @@ class Page:
 
 
 def _check_attr(owner: str, name: str, allowed: tuple) -> None:
-    if name not in allowed:
-        raise AttributeError(f"{owner}.{name}: not something it has. It may have {', '.join(allowed)}")
+    if name in allowed:
+        return
+    import difflib
+    near = difflib.get_close_matches(name, allowed, n=1, cutoff=0.75)
+    hint = f" Did you mean {near[0]}?" if near else f" Your own attributes and methods start with an underscore: _{name}."
+    raise AttributeError(f"{owner}.{name}: not something it has.{hint} It may have {', '.join(allowed)}")
 
 
 # Layouts
@@ -277,6 +305,9 @@ class Chat:
         self.name: str = d.get("name", "")
         self.state: str = d.get("state", "")  # what it waits for or does: ANSWER?, YOUR TURN, WORKING...
         self.lane: str = d.get("lane", "")
+        # status is the lane in the names keys take (your-turn, decide, busy, stuck, done, alert, warning, idle), so
+        # a key can say status = chat.status; lane keeps the protocol's own.
+        self.status: str = _STATUS_OF.get(self.lane, "idle")
         self.waiting: bool = self.lane in ("turn", "decide")  # it waits on you
         self.since: Optional[datetime.datetime] = _time(d.get("since"))
         self.folder: str = d.get("folder", "")
@@ -481,10 +512,14 @@ class Extension:
     def __init__(self) -> None:
         self.tiles: dict = {}  # name -> Key class
         self._more: list = []  # the tiles MORE lists
+        self._replaces: dict = {}  # tile -> the home key whose spot it takes
         self.pages: dict = {}  # name -> Page class
         self.settings: dict = {}  # this extension's settings, from deckd's settings file
         self.name = ""  # its name in deckd's settings: the prefix of its tiles in the grid
         self._starts: list = []
+        self._every: list = []  # (seconds, function) from every()
+        self._icons_noted: set = set()  # icon names not deckd's, logged once each
+        self._page_keys: dict = {}  # (page, its id) -> its key classes' instances, kept while the page is open
         self._lock = threading.RLock()
         self._out: Any = sys.stdout
         self._version = ""
@@ -501,10 +536,16 @@ class Extension:
 
     # Declaring
 
-    def tile(self, cls: Any = None, *, name: str = "", more: bool = False) -> Any:
+    def tile(self, cls: Any = None, *, name: str = "", more: bool = False,
+             replaces: Optional["Place"] = None) -> Any:
         """Makes a Key class a tile: a key on home, where deckd's settings grid names it "<extension>:<name>". Its
         name is the class's, in lower case with dashes (FocusTimer is focus-timer), unless name says.
-        @deckd.tile(more=True) lists it on MORE too, after MORE's own keys: a key that needs no spot on home."""
+        @deckd.tile(more=True) lists it on MORE too, after MORE's own keys: a key that needs no spot on home.
+        @deckd.tile(replaces=deckd.Plans) puts it in the spot of one of deckd's keys on the home deckd lays out, with
+        no grid in your settings (deckd.Blank: the first empty spot)."""
+        if replaces is not None and not (isinstance(replaces, Place) and replaces.on in ("home", "both")):
+            raise TypeError("replaces is one of deckd's home keys, such as deckd.Plans, or deckd.Blank")
+
         def add(c: Any) -> Any:
             if not (isinstance(c, type) and issubclass(c, Key)):
                 raise TypeError("@tile goes on a class made from deckd.Key")
@@ -512,6 +553,8 @@ class Extension:
             self.tiles[n] = c
             if more:
                 self._more.append(n)
+            if replaces is not None:
+                self._replaces[n] = replaces.name
             return c
         return add(cls) if cls is not None else add
 
@@ -582,6 +625,28 @@ class Extension:
         self._starts.append(fn)
         return fn
 
+    def every(self, seconds: float) -> Callable:
+        """@deckd.every(60) runs the function on a thread of its own every 60 seconds from when deckd starts the
+        extension, then draws the keys again: for data from elsewhere, kept for the looks to return. It may be async
+        def. One that fails is logged, and runs again at its next time."""
+        if not isinstance(seconds, (int, float)) or seconds < 1:
+            raise ValueError(f"every({seconds!r}): once a second at most")
+
+        def add(fn: Callable) -> Callable:
+            self._every.append((float(seconds), fn))
+            return fn
+        return add
+
+    def _run_every(self, seconds: float, fn: Callable) -> None:
+        while True:
+            try:
+                _settle(fn())
+            except Exception:
+                log(f"every {getattr(fn, '__name__', fn)} failed:\n{traceback.format_exc()}")
+            self.refresh()
+            if self._stopped.wait(seconds):
+                return
+
     def _new_name(self, raw: str, taken: dict) -> str:
         n = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", raw).replace("_", "-").lower()
         if not _NAME.match(n):
@@ -595,6 +660,9 @@ class Extension:
     def run(self, *, version: str = "", stdin: Any = None, stdout: Any = None) -> None:
         """Runs the extension until deckd stops it. Standard output is deckd's alone from here: print() writes to
         standard error, which deckd keeps in its log."""
+        if stdin is None and "DECKD_PROTOCOL" not in os.environ:  # run by hand: say what it is, and how deckd runs it
+            print(self._by_hand(), file=sys.stderr)
+            return
         if stdout is None:
             stdout, sys.stdout = sys.stdout, sys.stderr
         self._out, self._version = stdout, version
@@ -609,6 +677,26 @@ class Extension:
                 self._handle(msg)
         self._running = False
         self._stopped.set()
+
+    def _note_icon(self, key_id: str, icon: Any) -> None:
+        """Logs an icon name that is not deckd's, once, with the nearest of deckd's: it may be one of yours."""
+        if not icon or icon in ICONS or icon in self._icons_noted:
+            return
+        self._icons_noted.add(icon)
+        import difflib
+        near = difflib.get_close_matches(str(icon), ICONS, n=1, cutoff=0.6)
+        hint = f" Did you mean {near[0]}?" if near else ""
+        log(f"{key_id}: icon {icon!r} is not one of deckd's; it shows if it is one of yours in ~/.config/deckd/icons.{hint}")
+
+    def _by_hand(self) -> str:
+        script = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else "your-file.py"
+        name = _extension_name(os.path.splitext(os.path.basename(script))[0])
+        tiles = ", ".join(f"{name}:{t}" for t in self.tiles) or "none"
+        pages = ", ".join(self.pages) or "none"
+        command = json.dumps({"command": [_stable_program(sys.executable, "python3"), script]})
+        return (f"{os.path.basename(script)} is a deckd extension; deckd runs it. In ~/.config/deckd/config.json:\n"
+                f'  "extensions": {{"{name}": {command}}}\n'
+                f"Tiles: {tiles}. Pages: {pages}.")
 
     def refresh(self) -> None:
         """Draws every tile and every page on show again now: call it from a thread of your own when your data
@@ -627,7 +715,8 @@ class Extension:
             _tidy_pictures(self._cache)
             self._tidied = time.time()
             self._reply(mid, _drop({"protocol": PROTOCOL, "version": self._version, "tiles": list(self.tiles),
-                                    "more": self._more, "pages": list(self.pages),
+                                    "more": self._more, "replaces": self._replaces,
+                                    "pages": list(self.pages),
                                     "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"},
                                                 {"kind": "doubletap", "effect": "go"}],
                                     "subscribe": _SUBSCRIBE, "layouts": self._layouts()}))
@@ -640,6 +729,8 @@ class Extension:
                         log(f"on_start {getattr(fn, '__name__', fn)} failed:\n{traceback.format_exc()}")
                 self._running = True
                 self._draw_all()
+            for seconds, fn in self._every:
+                threading.Thread(target=self._run_every, args=(seconds, fn), daemon=True).start()
         elif method == "state":
             with self._lock:
                 self._deck = Deck(params)
@@ -673,7 +764,7 @@ class Extension:
             self._reply(mid, {"ok": False, "word": "GONE"})  # the key changed under the press
             return
         try:
-            got = _settle(fn())
+            got = _settle(_call(fn, self._deck))  # with deck when the handler asks for it, as looks are
             self._reply(mid, _drop({"ok": True, "word": got if isinstance(got, str) else ""}, keep=("ok",)))
         except Exception:
             log(f"{key_id}: the press failed:\n{traceback.format_exc()}")
@@ -723,17 +814,30 @@ class Extension:
         try:
             pg = cls(**(json.loads(page_id) if page_id else {}))
             keys = []
+            made = self._page_keys.setdefault((name, page_id), {})  # kept, as a tile is, till the page closes
             for member in vars(cls).values():
                 if isinstance(member, type) and issubclass(member, Key):
-                    k = member()
+                    k = made.get(member)
+                    if k is None:
+                        k = made[member] = member()
                     k.page = pg
                     keys.append((k, f"{name}/{self._new_name(member.__name__, {})}"))
             extra = _call(getattr(pg, "keys"), self._deck) if hasattr(pg, "keys") else []
-            for i, k in enumerate(extra or []):
+            used = {key_id for _, key_id in keys}  # the page's own keys' ids, and each one given since
+            for k in extra or []:
                 if not isinstance(k, Key):
                     raise TypeError(f"{name}.keys() returned {type(k).__name__}: keys are made with deckd.Key(...)")
                 k.page = pg
-                keys.append((k, f"{name}/{_value(k, 'id', self._deck) or i}"))
+                # Named by its id, else its title, as TypeScript and Go name them: by place, "merges/0" became another
+                # PR's key when the list changed, and a hold there ran that PR's handler (customization review, E1).
+                # A name taken, by the page's own key or an earlier one, gets -2, -3: never another key's handlers.
+                base = f"{name}/{str(_value(k, 'id', self._deck) or '') or _slug(_value(k, 'title', self._deck))}"
+                key_id, n = base, 1
+                while key_id in used:
+                    n += 1
+                    key_id = f"{base}-{n}"
+                used.add(key_id)
+                keys.append((k, key_id))
             params = _drop({"page": name, "id": page_id, "title": _text(pg, "title", self._deck) or name.upper(),
                             "state": _text(pg, "subtitle", self._deck),
                             "stay": bool(_value(pg, "stay", self._deck)) or None})
@@ -761,6 +865,7 @@ class Extension:
         if not 0 <= hold_for <= 5:
             raise ValueError(f"{key_id}: hold_for {hold_for}: 0 to 5 seconds")
         on_press, on_hold, on_double = _handler(k, "on_press"), _handler(k, "on_hold"), _handler(k, "on_double_tap")
+        self._note_icon(key_id, look["icon"])
         face = _drop({"kind": STYLES[style], "icon": look["icon"] or "", "words": _str(look["title"]),
                       "state": _str(look["subtitle"]), "lane": STATUSES[status], "dim": bool(look["dim"]),
                       "spin": bool(look["spin"])})
@@ -883,6 +988,7 @@ class Extension:
         where = ("page", name, page_id)
         self._sent.pop(where, None)
         self._due.pop(where, None)
+        self._page_keys.pop((name, page_id), None)
         if not any(p == name for p, _ in self._open):
             prefix = name + "/"
             for key_id in [k for k in self._handlers if k.startswith(prefix)]:
@@ -911,6 +1017,11 @@ def _tidy_pictures(folder: str) -> None:
             pass
 
 
+def _slug(title: Any) -> str:
+    """A key's name from its title, as TypeScript makes it: lower case, a dash for each run of other characters."""
+    return re.sub(r"[^a-z0-9]+", "-", str(title or "").lower()).strip("-") or "key"
+
+
 def _handler(k: Key, name: str) -> Optional[Callable]:
     fn = getattr(k, name, None)
     return fn if callable(fn) else None
@@ -921,6 +1032,8 @@ def _value(k: Any, name: str, deck: Deck) -> Any:
     v = getattr(k, name, None)
     if inspect.ismethod(v):
         return _call(v, deck)
+    if callable(v) and name in LOOKS and name in vars(k) and not isinstance(v, (type, Animation)):
+        return _call(v, deck)  # Key(title=lambda deck: ...): called as a method is, with deck when it takes it
     return v
 
 
@@ -932,13 +1045,47 @@ def _str(v: Any) -> str:
     return "" if v is None else str(v)
 
 
-def _call(fn: Callable, deck: Deck) -> Any:
+# Names deckd keeps for its own keys, which no extension may take (config.ReservedName).
+_RESERVED = ("script", "link", "app", "page", "launcher", "folder", "deck")
+
+
+def _extension_name(stem: str) -> str:
+    """A name deckd takes for an extension, from a file's name: lower-case letters, digits and dashes, starting with a
+    letter, at most 32, and not one deckd keeps for itself (deck.py is deck-ext)."""
+    name = re.sub(r"[^a-z0-9-]+", "-", stem.lower()).strip("-")
+    if not name[:1].isalpha():
+        name = "ext-" + name if name else "mine"
+    name = name[:32].rstrip("-")
+    return name + "-ext" if name in _RESERVED else name
+
+
+def _stable_program(path: str, name: str) -> str:
+    """The program's lasting path: Homebrew's own link (/opt/homebrew/bin/python3) when it is the same file as path,
+    which is often a versioned folder an upgrade removes; else path as it is."""
     try:
-        params = [p for p in inspect.signature(fn).parameters.values()
-                  if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+        real = os.path.realpath(path)
+        for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"):
+            p = os.path.join(d, name)
+            if os.path.isfile(p):
+                return p if os.path.realpath(p) == real else path
+    except OSError:
+        pass
+    return path
+
+
+def _call(fn: Callable, deck: Deck) -> Any:
+    """fn called with deck when it asks for it: a parameter named deck (with a default too, def title(self,
+    deck=None)), or any other with no default. One with a default and another name keeps it: lambda n=n: ..."""
+    try:
+        params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
-        params = []
-    return fn(deck) if params else fn()
+        return fn()
+    named = params.get("deck")
+    if named is not None and named.kind != named.POSITIONAL_ONLY:
+        return fn(deck=deck)
+    if any(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and p.default is p.empty for p in params.values()):
+        return fn(deck)
+    return fn()
 
 
 def _gauge(look: dict, key_id: str) -> dict:
@@ -1009,6 +1156,7 @@ _default = Extension()
 tile = _default.tile
 page = _default.page
 on_start = _default.on_start
+every = _default.every
 home = _default.home
 run = _default.run
 refresh = _default.refresh

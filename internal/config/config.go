@@ -67,6 +67,10 @@ type Config struct {
 	// and "" for a spot the page's other keys fill in order. A screen laid out here is laid out so whatever the
 	// extension's own code says.
 	Layouts map[string][][]string `json:"layouts,omitempty"`
+	// Place puts a key in the spot of one of deckd's on the home deckd lays out, with no grid of your own:
+	// {"hello:hello": "plans"}; "blank" is the first empty spot. With a grid of your own, write the name in it
+	// (customization review, E14).
+	Place map[string]string `json:"place,omitempty"`
 	// Scripts are keys made by your own commands: put "script:<name>" in the grid. See package scripts.
 	Scripts map[string]Script `json:"scripts,omitempty"`
 	// Extensions are programs in any language that add keys, pages and actions, which deckd runs for as long as it
@@ -256,6 +260,25 @@ func (s Script) Interval() time.Duration {
 		return 5 * time.Second
 	}
 	return d
+}
+
+// programDirs are where Program looks: Homebrew on Apple silicon and on Intel, then the system's own.
+var programDirs = []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}
+
+// Program is the full path of a program named with no folder ("node", "python3"): the Stream Deck app starts deckd
+// with a short PATH, so deckd looks in /opt/homebrew/bin, /usr/local/bin, /usr/bin and /bin, in that order. A name
+// with a slash, or one found in none of them, is as it is.
+func Program(name string) string {
+	if strings.Contains(name, "/") {
+		return name
+	}
+	for _, dir := range programDirs {
+		p := filepath.Join(dir, name)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			return p
+		}
+	}
+	return name
 }
 
 // Expand turns a leading ~/ into your home folder.
@@ -590,7 +613,7 @@ func (c *Config) Check() []string {
 		case len(x.Command) == 0:
 			out = append(out, fmt.Sprintf("extension %q: no command", name))
 		default:
-			if _, err := exec.LookPath(Expand(x.Command[0])); err != nil {
+			if _, err := exec.LookPath(Program(Expand(x.Command[0]))); err != nil {
 				out = append(out, fmt.Sprintf("extension %q: %s not found", name, x.Command[0]))
 			}
 		}

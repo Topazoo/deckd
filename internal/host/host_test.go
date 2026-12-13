@@ -50,6 +50,9 @@ func fake(mode string) int {
 	if mode == "more" { // its tile on MORE, and a name that is not one of its tiles
 		manifest["more"] = []string{"now", "nope"}
 	}
+	if mode == "replaces" { // its tile in the spot of PLANS, and a name that is not one of its tiles
+		manifest["replaces"] = map[string]string{"now": "plans", "nope": "usage"}
+	}
 	if mode == "layouts" { // its detail page laid out in its code
 		manifest["layouts"] = map[string]any{"detail": [][]string{{"back", "title", "", "", ""}, {"", "", "", "", ""}, {"", "", "", "", "reset"}}}
 	}
@@ -164,7 +167,8 @@ func fake(mode string) int {
 
 // fast is the timing for tests.
 var fast = timing{backoff: 20 * time.Millisecond, maxBackoff: 80 * time.Millisecond, initialize: 2 * time.Second,
-	action: 300 * time.Millisecond, shutdown: 300 * time.Millisecond, state: 20 * time.Millisecond, pageGone: 100 * time.Millisecond}
+	action: 300 * time.Millisecond, shutdown: 300 * time.Millisecond, state: 20 * time.Millisecond, pageGone: 100 * time.Millisecond,
+	settle: 30 * time.Millisecond}
 
 type logs struct {
 	mu    sync.Mutex
@@ -309,26 +313,102 @@ func TestAnExtensionShowsItsKeysAndRunsItsActions(t *testing.T) {
 	}
 }
 
-// An extension that exits shows STOPPED, starts again, and after five stops in five minutes stays stopped.
+// An extension that exits shows STOPPED, starts again, and after five stops in five minutes stays stopped, until a
+// file its command names changes: saving a fix brings it back (customization review, E13).
 func TestAnExtensionThatKeepsStoppingIsLeftStopped(t *testing.T) {
 	l := &logs{}
 	cfg := settings(t, "fake-crash", "crash")
+	script := filepath.Join(t.TempDir(), "fix.py")
+	if err := os.WriteFile(script, []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	xc := cfg.Extensions["fake-crash"]
+	xc.Command = append(xc.Command, script)
+	cfg.Extensions["fake-crash"] = xc
+	run(t, cfg, l)
+	waitFor(t, "the line for giving up", func() bool { return l.count("stopped 5 times in 5m0s") == 1 })
+	time.Sleep(10 * fast.maxBackoff) // left stopped: no more runs
+	if n := l.count("fake-crash stopped: it exited: exit status 3; starting it again"); n != crashes-1 {
+		t.Fatalf("%d restarts logged, want %d: %q", n, crashes-1, l.lines)
+	}
+	if k := draw(cfg, layout.View{}, live.Snapshot{})[0]; k.Face.Name != "FAKE-CRASH" || k.Face.State != "STOPPED" {
+		t.Fatalf("its tile: %+v", k.Face)
+	}
+	if err := os.WriteFile(script, []byte("two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a second round after the save", func() bool { return l.count("stopped 5 times in 5m0s") == 2 })
+	if l.count("fake-crash: a file in its command changed; starting it again") != 1 {
+		t.Fatalf("the save was not logged once: %q", l.lines)
+	}
+}
+
+// An extension that names no file of its own in its command stays stopped for good after five stops, as nothing could
+// bring it back but a restart of deckd: supervise returns.
+func TestAnExtensionWithNoFilesIsLeftStoppedForGood(t *testing.T) {
+	l := &logs{}
+	cfg := settings(t, "fake-false", "plain")
+	xc := cfg.Extensions["fake-false"]
+	xc.Command = []string{"/usr/bin/false"} // a program of the system's: not watched
+	cfg.Extensions["fake-false"] = xc
 	h, _ := run(t, cfg, l)
 	done := make(chan struct{})
 	go func() { h.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		t.Fatal("still starting it again")
+		t.Fatal("still waiting on it")
 	}
-	if n := l.count("fake-crash stopped: it exited: exit status 3; starting it again"); n != crashes-1 {
-		t.Fatalf("%d restarts logged, want %d: %q", n, crashes-1, l.lines)
+	if l.count("deckd starts it again when deckd starts again") != 1 || l.count("or when a file") != 0 {
+		t.Fatal("the line for giving up is not the one for good")
 	}
-	if l.count("stopped 5 times in 5m0s") != 1 {
-		t.Fatalf("no line for giving up: %q", l.lines)
+}
+
+// The files a command names that deckd watches: your script and a program you built, never a data file it is handed
+// or a program of the system's or a package manager's.
+func TestTheFilesDeckdWatches(t *testing.T) {
+	dir := t.TempDir()
+	script, data, built := filepath.Join(dir, "hello.py"), filepath.Join(dir, "notes.json"), filepath.Join(dir, "mydeck")
+	for f, mode := range map[string]os.FileMode{script: 0o600, data: 0o600, built: 0o700} {
+		if err := os.WriteFile(f, []byte("x"), mode); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if k := draw(cfg, layout.View{}, live.Snapshot{})[0]; k.Face.Name != "FAKE-CRASH" || k.Face.State != "STOPPED" {
-		t.Fatalf("its tile: %+v", k.Face)
+	got := commandFiles([]string{"/usr/bin/python3", script, data, "-v", "", "no-such-file"})
+	if !got[script] || got[data] || got["/usr/bin/python3"] {
+		t.Fatalf("watched %v", got)
+	}
+	if got := commandFiles([]string{built}); !got[built] {
+		t.Fatalf("a program you built is not watched: %v", got)
+	}
+}
+
+// An extension starts again when a file its command names changes, at once and without counting as a stop: six saves
+// in a row never make deckd give up on it.
+func TestAnExtensionStartsAgainWhenItsFileChanges(t *testing.T) {
+	l := &logs{}
+	cfg := settings(t, "fake-edit", "plain")
+	script := filepath.Join(t.TempDir(), "hello.py")
+	if err := os.WriteFile(script, []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	xc := cfg.Extensions["fake-edit"]
+	xc.Command = append(xc.Command, script)
+	cfg.Extensions["fake-edit"] = xc
+	run(t, cfg, l)
+	sky := func() bool { return draw(cfg, layout.View{}, live.Snapshot{})[0].Face.Name == "SKY" }
+	waitFor(t, "the first run", sky)
+	for i := 1; i <= crashes+1; i++ {
+		if err := os.WriteFile(script, []byte(strconv.Itoa(i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "a run after the save", func() bool {
+			return l.count("fake-edit: a file in its command changed; starting it again") == i
+		})
+		waitFor(t, "its key again", sky)
+	}
+	if l.count("stopped") != 0 {
+		t.Fatalf("a save counted as a stop: %q", l.lines)
 	}
 }
 
@@ -683,5 +763,82 @@ func TestAnExtensionListsItsTileOnMore(t *testing.T) {
 	cfg.Grid[0][0] = "fake-more:now"
 	if onMore() {
 		t.Fatal("MORE lists the tile while home has it")
+	}
+}
+
+// An extension's tile may take the spot of one of deckd's keys on the home deckd lays out; a name that is not one of
+// its tiles is logged and left out (customization review, E14).
+func TestAnExtensionTileReplacesAKey(t *testing.T) {
+	cfg := settings(t, "fake-swap", "replaces")
+	cfg.Grid = nil // the home deckd lays out
+	t.Cleanup(func() { layout.SetReplaces("fake-swap", nil) })
+	l := &logs{}
+	run(t, cfg, l)
+	waitFor(t, "the tile on home (where PLANS was, or the first empty spot while its tool is off)", func() bool {
+		for _, k := range draw(cfg, layout.View{}, live.Snapshot{}) {
+			if k.Face.Name == "SKY" {
+				return true
+			}
+		}
+		return false
+	})
+	if l.count(`replaces names "nope", which is not one of its tiles`) != 1 {
+		t.Errorf("the name that is not a tile was not logged once: %q", l.lines)
+	}
+}
+
+// A data file the command hands an extension is not watched, so writing it never starts the extension again; a watched
+// file that keeps changing, more than maxChanges times a minute, is let go, so nothing restarts it forever.
+func TestDataFilesAndBusyFilesDoNotLoop(t *testing.T) {
+	l := &logs{}
+	cfg := settings(t, "fake-busy", "plain")
+	dir := t.TempDir()
+	data, script := filepath.Join(dir, "notes.json"), filepath.Join(dir, "busy.py")
+	for _, f := range []string{data, script} {
+		if err := os.WriteFile(f, []byte("0"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	xc := cfg.Extensions["fake-busy"]
+	xc.Command = append(xc.Command, data, script)
+	cfg.Extensions["fake-busy"] = xc
+	run(t, cfg, l)
+	waitFor(t, "the first run", func() bool { return draw(cfg, layout.View{}, live.Snapshot{})[0].Face.Name == "SKY" })
+	for i := range 5 {
+		if err := os.WriteFile(data, []byte(strconv.Itoa(i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(3 * fast.settle)
+	}
+	if n := l.count("a file in its command changed"); n != 0 {
+		t.Fatalf("writing the data file started it again %d times", n)
+	}
+	for i := 1; i <= maxChanges+1; i++ {
+		if err := os.WriteFile(script, []byte(strconv.Itoa(i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if i <= maxChanges {
+			waitFor(t, "a run after the change", func() bool { return l.count("a file in its command changed; starting it again") == i })
+		}
+	}
+	waitFor(t, "letting the busy file go", func() bool { return l.count("deckd stops watching them") == 1 })
+	if err := os.WriteFile(script, []byte("more"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * fast.settle)
+	if n := l.count("a file in its command changed; starting it again"); n != maxChanges {
+		t.Fatalf("%d restarts, want %d: it is still watched", n, maxChanges)
+	}
+}
+
+// deckd doctor's check names a tile the settings' place gives an extension that its manifest does not have, as it
+// does one the grid names: the deck would show NO TILE there.
+func TestCheckNamesAPlacedTileTheExtensionLacks(t *testing.T) {
+	cfg := settings(t, "fake-placed", "plain")
+	cfg.Grid = nil
+	cfg.Place = map[string]string{"fake-placed:now": "plans", "fake-placed:noww": "usage", "other:x": "prs"}
+	r := Check(context.Background(), cfg)
+	if len(r) != 1 || r[0].Err != nil || !slices.Equal(r[0].Missing, []string{"noww"}) {
+		t.Fatalf("check: %+v", r)
 	}
 }

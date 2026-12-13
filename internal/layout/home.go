@@ -2,14 +2,16 @@ package layout
 
 import (
 	"fmt"
-	"github.com/topazoo/deckd/internal/config"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/face"
@@ -144,9 +146,9 @@ func gridOf(in Input) [][]string {
 		return g
 	}
 	if _, g, ok := DeclaredHome(); ok && fits(g) {
-		return g
+		return withPlaced(g, in.Cfg)
 	}
-	return defaultGrid(in.Cfg)
+	return withPlaced(defaultGrid(in.Cfg), in.Cfg)
 }
 
 // fits is whether a grid has the device's shape: Rows rows of Cols names.
@@ -830,4 +832,117 @@ func fitWords(px float64, options ...string) string {
 		}
 	}
 	return ""
+}
+
+// replacing are the tiles code puts in the spot of one of deckd's keys (an extension's manifest "replaces", Go's
+// deck.Replaces), by who asked: tile -> the key it replaces.
+var (
+	replacingMu sync.RWMutex
+	replacing   = map[string]map[string]string{}
+)
+
+// SetReplaces says which tiles of owner's take the spot of which of deckd's keys on the home deckd lays out, in place
+// of all owner said before (customization review, E14).
+func SetReplaces(owner string, tiles map[string]string) {
+	replacingMu.Lock()
+	defer replacingMu.Unlock()
+	if len(tiles) == 0 {
+		delete(replacing, owner)
+		return
+	}
+	replacing[owner] = maps.Clone(tiles)
+}
+
+// withPlaced is the grid with each key the settings place (config "place"), then each tile code puts in place of one of
+// deckd's (SetReplaces), in the spot of the key it replaces: every spot of it, as chats has three. "blank" is the
+// first empty spot, as is a key's spot that is not on this home (its tool is off) or that another took first. A tile
+// already on this home stays where it is. The settings win over code.
+func withPlaced(g [][]string, c *config.Config) [][]string {
+	type move struct{ tile, target string }
+	var moves []move
+	for _, t := range slices.Sorted(maps.Keys(c.Place)) {
+		moves = append(moves, move{t, c.Place[t]})
+	}
+	replacingMu.RLock()
+	for _, owner := range slices.Sorted(maps.Keys(replacing)) {
+		for _, t := range slices.Sorted(maps.Keys(replacing[owner])) {
+			if _, mine := c.Place[t]; !mine {
+				moves = append(moves, move{t, replacing[owner][t]})
+			}
+		}
+	}
+	replacingMu.RUnlock()
+	if len(moves) == 0 {
+		return g
+	}
+	out := make([][]string, len(g))
+	for r := range g {
+		out[r] = slices.Clone(g[r])
+	}
+	put := func(target, tile string, all bool) bool {
+		done := false
+		for r := range out {
+			for col := range out[r] {
+				if out[r][col] == target && (all || !done) {
+					out[r][col], done = tile, true
+				}
+			}
+		}
+		return done
+	}
+	for _, m := range moves {
+		if onGrid(out, m.tile) {
+			continue
+		}
+		if m.target == "blank" || !put(m.target, m.tile, true) {
+			put("blank", m.tile, false)
+		}
+	}
+	return out
+}
+
+// onGrid says whether a grid has the named tile.
+func onGrid(g [][]string, name string) bool {
+	for _, row := range g {
+		if slices.Contains(row, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckPlace reports what is wrong with the settings' "place": a key deckd does not have, a spot that is not one of
+// the default home's keys or "blank", a key that found no spot, or a grid of your own, which place does not change.
+func CheckPlace(c *config.Config) []string {
+	if len(c.Place) == 0 {
+		return nil
+	}
+	var out []string
+	if fits(c.HomeGrid()) {
+		out = append(out, "place: your grid lays out home, so place changes nothing there; write the names in the grid")
+	}
+	spots := map[string]bool{"blank": true}
+	for _, row := range DefaultGrid {
+		for _, n := range row {
+			spots[n] = true
+		}
+	}
+	for _, t := range slices.Sorted(maps.Keys(c.Place)) {
+		if _, ok := tile(t); !ok {
+			out = append(out, fmt.Sprintf("place: no tile named %q", t))
+		}
+		if target := c.Place[t]; !spots[target] {
+			out = append(out, fmt.Sprintf("place: %q takes the spot of %q, which is not on deckd's home (use one of %v, or blank)",
+				t, target, slices.Sorted(maps.Keys(spots))))
+		}
+	}
+	if !fits(c.HomeGrid()) {
+		g := withPlaced(defaultGrid(c), c)
+		for _, t := range slices.Sorted(maps.Keys(c.Place)) {
+			if !onGrid(g, t) {
+				out = append(out, fmt.Sprintf("place: %q found no spot: %q is not on home, and home has no empty spot", t, c.Place[t]))
+			}
+		}
+	}
+	return out
 }

@@ -44,6 +44,9 @@ func (e Effect) String() string { return [...]string{"look", "go", "do"}[e] }
 type Handler struct {
 	Effect Effect
 	Run    func(ctx context.Context, env *Env, a layout.Action) Result
+	// Yours marks an action your own code registered (an extension's, or a Go key's): deckd preview
+	// -live-extensions runs it for real while deckd's own stay dry runs.
+	Yours bool
 }
 
 // Result is what a handler did: the word for the key and the details for the receipt.
@@ -110,7 +113,10 @@ type Env struct {
 	Reviews  func(ctx context.Context, repo string, id int64) ([]github.Review, error)
 	Run      Runner // starts outside programs; replaced in tests
 	DryRun   bool   // write receipts and say what would run, run nothing
-	Now      func() time.Time
+	// LiveExtensions runs the actions your own code registered (Handler.Yours) for real in a dry run: deckd preview
+	// -live-extensions, for working on an extension while deckd's own actions stay dry.
+	LiveExtensions bool
+	Now            func() time.Time
 	// AwakePath is where the deck writes down the caffeinate KEEP AWAKE started, so a restart can still stop it.
 	AwakePath string
 	// ClaudeDir is Claude Code's settings folder, read for keybindings.json before a hold types into a chat; "" is
@@ -136,13 +142,14 @@ func (e *Env) Perform(ctx context.Context, a layout.Action, hold bool) layout.Ou
 		return layout.Outcome{Word: "HOLD IT"} // a tap never changes anything (safety rule 1)
 	}
 	now := e.now()
+	dry := e.DryRunFor(h)
 	if h.Effect != Look {
 		// The receipt comes first. A Do whose receipt cannot be written does not run (SECURITY.md, check 4). A Go
 		// (bring forward, open, mute) runs anyway: on a full disk every chat, tab and mute key said NO RECEIPT and
 		// did nothing (audit 2026-12-08, lifecycle 7).
 		err := errNoReceipts
 		if e.Receipts != nil {
-			err = e.Receipts.Write(Receipt{At: now, Phase: "start", Kind: a.Kind, Effect: h.Effect.String(), Label: a.Label, Session: a.Session, Hold: hold, Target: target(a), DryRun: e.DryRun})
+			err = e.Receipts.Write(Receipt{At: now, Phase: "start", Kind: a.Kind, Effect: h.Effect.String(), Label: a.Label, Session: a.Session, Hold: hold, Target: target(a), DryRun: dry})
 		}
 		if err != nil && h.Effect == Do {
 			return layout.Outcome{Word: "NO RECEIPT"}
@@ -153,10 +160,14 @@ func (e *Env) Perform(ctx context.Context, a layout.Action, hold bool) layout.Ou
 	if h.Effect != Look && e.Receipts != nil {
 		ok := r.OK
 		// The start receipt already says what ran; an end receipt that cannot be written cannot undo it.
-		_ = e.Receipts.Write(Receipt{At: e.now(), Phase: "end", Kind: a.Kind, Label: a.Label, Session: a.Session, Cmd: r.Cmd, Checks: r.Checks, OK: &ok, Word: r.Word, Out: firstLine(r.Out), DryRun: e.DryRun})
+		_ = e.Receipts.Write(Receipt{At: e.now(), Phase: "end", Kind: a.Kind, Label: a.Label, Session: a.Session, Cmd: r.Cmd, Checks: r.Checks, OK: &ok, Word: r.Word, Out: firstLine(r.Out), DryRun: dry})
 	}
 	return layout.Outcome{OK: r.OK, Word: r.Word, Pending: r.Pending, Lines: r.Lines}
 }
+
+// DryRunFor says whether the handler's action is a dry run here: every action in a dry run, except your own code's
+// with LiveExtensions.
+func (e *Env) DryRunFor(h Handler) bool { return e.DryRun && !(h.Yours && e.LiveExtensions) }
 
 // errNoReceipts is an Env with no receipts log.
 var errNoReceipts = errors.New("no receipts log")

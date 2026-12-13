@@ -18,7 +18,7 @@ func TestDoctorsExtensionLine(t *testing.T) {
 	}
 	r.Manifest = host.Manifest{Protocol: 1}
 	r.Missing = []string{"later"}
-	if got, want := extensionLine(r), "counter: protocol 1, version (none); tiles (none); pages (none); actions (none); the grid names later, which it does not have"; got != want {
+	if got, want := extensionLine(r), "counter: protocol 1, version (none); tiles (none); pages (none); actions (none); the grid or place names later, which it does not have"; got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}
 	if got := extensionLine(host.Report{Name: "x", Err: errors.New("initialize: no answer")}); got != "x: initialize: no answer" {

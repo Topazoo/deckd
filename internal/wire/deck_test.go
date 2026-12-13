@@ -198,24 +198,6 @@ func TestProgramsAndProblems(t *testing.T) {
 	if p := Program("../bin/sh"); p != "../bin/sh" {
 		t.Fatalf("a path: %q", p)
 	}
-	first, second := t.TempDir(), t.TempDir()
-	for _, f := range []string{filepath.Join(first, "both"), filepath.Join(second, "both"), filepath.Join(second, "tool")} {
-		if err := os.WriteFile(f, []byte("#!/bin/sh\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Mkdir(filepath.Join(first, "tool"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	old := programDirs
-	programDirs = []string{first, second}
-	t.Cleanup(func() { programDirs = old })
-	if p := Program("both"); p != filepath.Join(first, "both") {
-		t.Fatalf("the first folder wins: %q", p)
-	}
-	if p := Program("tool"); p != filepath.Join(second, "tool") {
-		t.Fatalf("a folder is no program: %q", p)
-	}
 	out, err := RunProgram(context.Background(), "/bin/echo", "clear", "sky")
 	if err != nil || strings.TrimSpace(string(out)) != "clear sky" {
 		t.Fatalf("run: %q %v", out, err)

@@ -56,3 +56,16 @@ func TestAScriptKeyShowsItsIconOrPicture(t *testing.T) {
 		t.Fatalf("no icon or picture: as before, %+v", k.Face)
 	}
 }
+
+// A script may name its colour as the protocol does or as the libraries do: turn or your-turn, stall or stuck.
+func TestAScriptNamesItsColourEitherWay(t *testing.T) {
+	now := time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)
+	cfg := &config.Config{Scripts: map[string]config.Script{"deploy": {Command: []string{"/bin/echo"}}}}
+	for lane, want := range map[string]face.Lane{"turn": face.Turn, "your-turn": face.Turn, "stuck": face.Stall, "done": face.OK,
+		"warning": face.Warn, "notice": face.Notice, "idle": face.Quiet} {
+		in := Input{Now: now, Cfg: cfg, Ext: map[string]any{"script:deploy": scripts.Result{Out: scripts.Output{Name: "x", Lane: lane}, OK: true, At: now, Good: now}}}
+		if got := scriptKey(in, "deploy").Face.Lane; got != want {
+			t.Errorf("%s: %q, want %q", lane, got, want)
+		}
+	}
+}

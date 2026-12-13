@@ -309,3 +309,24 @@ func TestAKeyBringsAChatForward(t *testing.T) {
 		t.Fatalf("problems %q", p)
 	}
 }
+
+// Replaces puts a Go tile in the spot of one of deckd's keys on the home deckd lays out.
+func TestATileReplacesAKey(t *testing.T) {
+	Tile("test-swap", func(d Deck) Key { return Key{Title: "SWAP"} })
+	Replaces("test-swap", Commands)
+	t.Cleanup(func() { wire.SetReplaces(nil) })
+	cfg, err := config.Parse([]byte(`{"tools": ["github", "aws", "atlantis", "slack", "browser", "calls"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := layout.Layout(layout.Input{Now: time.Now(), Cfg: cfg, Mem: layout.NewMemory()})
+	found := -1
+	for i, k := range home {
+		if k.Face.Name == "SWAP" {
+			found = i
+		}
+	}
+	if found < 0 {
+		t.Fatalf("SWAP is not on home: %+v", home)
+	}
+}

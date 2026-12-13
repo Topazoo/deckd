@@ -41,8 +41,12 @@ and BROWSER IS OFF, and a tap on one opens your settings ([settings.md](../../do
 
 ![Home with the example's HELLO key in the middle, saying how many chats wait on you](../../docs/media/sdk-key.png)
 
-The Stream Deck app starts deckd with a short PATH, so name `node` by its full path: `which node` prints it. A
-change to the settings starts deckd again, with your file. `deckd doctor` says whether it started and what it adds.
+The Stream Deck app starts deckd with a short PATH, so when that has no `node`, deckd looks in /opt/homebrew/bin,
+/usr/local/bin, /usr/bin and /bin; name it by its full path if it is somewhere else (`which node` prints it). A
+change to the settings starts deckd again, with your file, and saving your file starts your extension again with it.
+`deckd doctor` says whether it started and what it adds. One key needs no grid of your own:
+`"place": {"hello:hello": "plans"}` in the settings puts it where PLANS is on the home deckd lays out (`"blank"`: the
+first empty spot), and `tile("hello", draw, { replaces: Plans })` asks for that spot from your code.
 A key that needs no spot on home can live on MORE: `tile("radar", draw, { more: true })` lists it there, after
 MORE's own keys.
 Once `run()` runs, `console.log` writes to deckd's log (`~/.deckd/deckd.log`).
@@ -77,7 +81,9 @@ A tap on the COUNTED key opens the page: BACK, COUNTER with its line, ADD ONE an
 More keys than fit get NEXT. A page goes home a minute after the last press; `stay: true` in what the page's
 function returns keeps it on show until a press leaves it, for a dashboard or a timer. A page for one of many things takes arguments: a key with
 `opens: week.with({ city: "north" })` opens the week page, and the page's function gets them as its second
-argument: `page("week", (deck, args) => ({ title: args.city.toUpperCase(), keys: [...] }))`.
+argument: `page<{ city: string }>("week", (deck, args) => ({ title: (args.city ?? "north").toUpperCase(), keys:
+[...] }))`. The type in angle brackets is what `.with` takes; `args` holds what the key gave, so a key that opens the
+page as it is (`opens: week`) gives none, and TypeScript makes you say what then.
 
 ## A layout
 
@@ -190,7 +196,7 @@ across those keys. `colors` gives a gauge colours of its own, from empty to full
 | `onDoubleTap` | two taps in a row run it, in place of `onPress` twice; it may return a word. deckd waits a moment after a tap on a key with one, so its `onPress` runs that much later |
 | `holdFor` | how long the hold takes, in seconds: 1 when not given, 5 at most |
 | `refresh` | draw the key again every so many seconds, for a key that shows time passing |
-| `id` | what the key is about, unique on its page; made from the title when not given |
+| `id` | what the key is about, unique on its page: a tile's is its name, and a page key's is made from its title when not given (`MERGE #12` is `merge-12`). Give `id` to a key whose words change but whose subject does not, or the other way round: deckd ignores taps on a place for a moment when its key's id changes |
 
 A tap does one thing: `opens`, `link`, `copy`, `chat` or `onPress`. A name that is not in the table makes the key show TILE
 FAILED, and deckd's log names the ones that are. `png(width, height, pixels)` makes PNG bytes from RGBA pixels,
@@ -243,7 +249,12 @@ Times are `Date`s, or `null`. [The protocol](../../docs/protocol.md#state) says 
 
 Every key is drawn again when deckd's state changes, after any press, every `refresh` seconds for a key that has it,
 and when you call `refresh()`; only keys that changed go to deckd. `onStart(fn)` runs `fn` once `settings` holds
-your settings, before the first keys. In `deckd preview` a press runs none of your code: the key says DRY RUN. A key
+your settings, before the first keys, and waits for it when it is async. `every(60_000, fn)` runs `fn` every 60 seconds
+from then on, then draws the keys again: the place to fetch data from elsewhere. A draw cannot be async, as it is read
+on every draw: one that is fails when the tile or page is made. `ICONS` lists deckd's icons, and a key's `icon` is
+typed to them; a name not there is drawn when it is one of yours in `~/.config/deckd/icons`, and logged once with the
+nearest of deckd's. In `deckd preview` a press runs none of your code (the key says DRY RUN), unless it was started
+with `-live` or `-live-extensions`. A key
 whose code throws shows TILE FAILED (a page, PAGE FAILED), and the error goes to deckd's log.
 
 ## TypeScript
@@ -259,6 +270,32 @@ tile("hello", () => hello);
 
 Name it `hello.mts` and Node 22 or 24 runs it directly (checked with 22.23 and 24.22), so the settings can name
 `hello.mts`. Node 20 cannot: there, compile it with `tsc` first and name the `.mjs` file it writes.
+
+## Testing your extension
+
+`testing.mjs`, next to `deckd.mjs`, runs your file in your own tests without deckd: it loads the file (its `run()`
+returns at once), starts it with your settings, draws a key for a deck you describe, and presses it.
+
+```js
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { load } from "./testing.mjs";
+
+test("hello", async () => {
+  const ext = await load("./hello.mjs", { settings: { city: "north" } });
+  const key = ext.tile("hello", { chats: [{ id: "a", name: "api", lane: "turn" }] });
+  assert.equal(key.title, "HELLO");
+  assert.equal(await ext.press(key), "HI NORTH");
+  const week = ext.page("week", undefined, { city: "east" }); // a page, with the arguments .with gives it
+  assert.equal(await ext.press(week.key("TUESDAY")), "TUESDAY IN EAST");
+  ext.close();
+});
+```
+
+A deck is the state as deckd sends it ([protocol](../../docs/protocol.md#state)), by its JSON names. A drawn key has
+`title`, `subtitle`, `icon`, `image`, `style`, `status`, and its `tap`, `hold` and `doubleTap`; `failed` is true when
+your code threw. `ext.press(key, { hold: true })` holds it; a press your code failed throws. Functions given to
+`every()` run when you call `ext.tick()`, not on a clock. `testing.d.mts` has the types.
 
 ## Examples
 

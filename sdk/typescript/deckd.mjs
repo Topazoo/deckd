@@ -24,7 +24,7 @@
 // package deck in Go use the same names.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,8 +32,8 @@ import { createInterface } from "node:readline";
 import { deflateSync } from "node:zlib";
 
 const PROTOCOL = 1;
-const STYLES = { button: "", number: "count", note: "label", picture: "picture", meter: "meter", dial: "dial", levels: "levels", logo: "logo" };
-const STATUSES = { idle: "", "your-turn": "turn", decide: "decide", busy: "work", stuck: "stall", done: "ok", alert: "notice", warning: "warn" };
+export const STYLES = { button: "", number: "count", note: "label", picture: "picture", meter: "meter", dial: "dial", levels: "levels", logo: "logo" };
+export const STATUSES = { idle: "", "your-turn": "turn", decide: "decide", busy: "work", stuck: "stall", done: "ok", alert: "notice", warning: "warn" };
 const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "opens", "link",
   "copy", "chat", "onPress", "onHold", "onDoubleTap", "holdFor", "refresh", "id", "progress", "reading", "bars", "warnAt", "alertAt",
   "colors", "levels", "segments", "peaks"];
@@ -53,6 +53,19 @@ export const KEY = 144, ICON = 58, ICON_WITH_LINE = 46, GAP = 18;
 export function block(wide, tall) {
   return { width: wide * KEY + (wide - 1) * GAP, height: tall * KEY + (tall - 1) * GAP };
 }
+
+/** deckd's own icons by name (internal/render/icons; a test keeps the two the same). A key's icon may also be one of
+ * your own in ~/.config/deckd/icons, so a name not here is sent, and logged once with the nearest. */
+export const ICONS = Object.freeze([
+  "app-window", "arrow-left", "arrow-square-out", "arrow-up-right", "book-open-text", "browsers", "caret-double-left",
+  "caret-double-right", "caret-right", "chat-circle", "chat-circle-dots", "chat-circle-text", "chats-circle",
+  "check-circle", "circle-notch", "clock-counter-clockwise", "cloud", "coffee", "copy", "dots-three-outline",
+  "file-text", "folder-simple", "gear", "git-branch", "git-merge", "git-pull-request", "github-logo", "globe",
+  "hand-grabbing", "hand-palm", "hash", "hourglass-medium", "key", "lifebuoy", "link", "list-checks", "lock-key",
+  "microphone", "microphone-slash", "monitor-arrow-up", "notebook", "phone-x", "plus-circle", "question", "receipt",
+  "robot", "shield-check", "slack-logo", "sparkle", "stack", "terminal", "terminal-window", "ticket", "users",
+  "video-camera", "video-camera-slash", "warning", "x-circle"
+]);
 
 const OVER = 1.05; // the most a share may be over 1 and still be taken as 1
 
@@ -154,10 +167,14 @@ export class Extension {
   constructor() {
     this.tiles = new Map(); // name -> draw
     this._more = []; // the tiles MORE lists
+    this._replaces = {}; // tile -> the home key whose spot it takes
     this.pages = new Map(); // name -> draw
     this.settings = {}; // this extension's settings, from deckd's settings file
     this.name = ""; // its name in deckd's settings: the prefix of its tiles in the grid
     this._starts = [];
+    this._every = []; // [ms, fn] from every()
+    this._timers = []; // each every()'s next run, cleared when deckd stops the extension
+    this._closed = false; // deckd stopped it: nothing more starts
     this._out = process.stdout;
     this._version = "";
     this._deck = deckOf({});
@@ -176,16 +193,47 @@ export class Extension {
   /** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time.
    * What it returns stands for the tile in home(...). */
   tile(name, draw, options = {}) {
+    notAsync(draw, `tile ${name}`);
+    const { replaces } = options;
+    if (replaces !== undefined && !(replaces instanceof Place && (replaces.on === "home" || replaces.on === "both"))) {
+      throw new Error(`tile ${name}: replaces is one of deckd's home keys, such as Plans, or Blank`);
+    }
     const n = this._newName(name, this.tiles);
     this.tiles.set(n, draw);
+    if (replaces) this._replaces[n] = replaces.name; // its spot on the home deckd lays out
     if (options.more) this._more.push(n); // MORE lists it too, after MORE's own keys
     return new Tile(n);
+  }
+
+  /** Logs an icon name that is not deckd's, once, with the nearest of deckd's: it may be one of yours. */
+  _noteIcon(keyId, icon) {
+    if (!icon || ICONS.includes(icon) || (this._iconsNoted ??= new Set()).has(icon)) return;
+    this._iconsNoted.add(icon);
+    let best = "", bestD = Infinity;
+    for (const n of ICONS) {
+      const d = editDistance(String(icon), n);
+      if (d < bestD) [best, bestD] = [n, d];
+    }
+    const hint = bestD <= Math.max(2, String(icon).length / 3) ? ` Did you mean ${best}?` : "";
+    log(`${keyId}: icon ${JSON.stringify(icon)} is not one of deckd's; it shows if it is one of yours in ~/.config/deckd/icons.${hint}`);
+  }
+
+  _byHand() {
+    const script = process.argv[1] ? resolveScript(process.argv[1]) : "your-file.mjs";
+    const base = script.split("/").pop();
+    const name = extensionName(base.replace(/\.[^.]*$/, ""));
+    const tiles = [...this.tiles.keys()].map((t) => `${name}:${t}`).join(", ") || "none";
+    const pages = [...this.pages.keys()].join(", ") || "none";
+    return `${base} is a deckd extension; deckd runs it. In ~/.config/deckd/config.json:\n` +
+      `  "extensions": {"${name}": ${JSON.stringify({ command: [stableProgram(process.execPath, "node"), script] })}}\n` +
+      `Tiles: ${tiles}. Pages: ${pages}.`;
   }
 
   /** Makes a page; what it returns is what a key's opens takes, and .with({...}) opens it for one of many things.
    * options.layout, three rows of five as the deck shows them, puts keys where you want them: the key objects the
    * page draws, Back, Title, Blank for a key left empty, and null for a spot its other keys fill in order. */
   page(name, draw, { layout } = {}) {
+    notAsync(draw, `page ${name}`);
     const n = this._newName(name, this.pages);
     if (layout !== undefined) this._pageLayouts.set(n, pageLayout(n, layout));
     this.pages.set(n, draw);
@@ -216,6 +264,34 @@ export class Extension {
   }
 
   /** Runs fn once deckd has started the extension and its settings are known, before any key is drawn. */
+  /** Runs fn every ms milliseconds from when deckd starts the extension, then draws the keys again: for data from
+   * elsewhere, kept for the draws to return. fn may be async; one that fails is logged, and runs again at its next
+   * time. */
+  every(ms, fn) {
+    if (!(typeof ms === "number" && ms >= 1000)) throw new Error(`every(${ms}): once a second at most`);
+    if (ms > 2147483647) throw new Error(`every(${ms}): at most 2147483647 ms (24.8 days), the longest timer Node keeps`);
+    this._every.push([ms, fn]);
+  }
+
+  /** Runs fn, then again ms after that run ends, until deckd stops the extension: runs never overlap, as a slow fetch
+   * would otherwise start another each time. */
+  _loopEvery(i, ms, fn) {
+    const next = async () => {
+      await this._runEvery(fn);
+      if (!this._closed) this._timers[i] = setTimeout(next, ms);
+    };
+    next();
+  }
+
+  async _runEvery(fn) {
+    try {
+      await fn();
+    } catch (e) {
+      log(`every failed: ${e && e.stack || e}`);
+    }
+    this.refresh();
+  }
+
   onStart(fn) {
     this._starts.push(fn);
   }
@@ -229,6 +305,10 @@ export class Extension {
   /** Runs the extension until deckd stops it. Standard output is deckd's alone from here: console.log writes to
    * standard error, which deckd keeps in its log. */
   run({ version = "", input = process.stdin, output = null } = {}) {
+    if (input === process.stdin && !process.env.DECKD_PROTOCOL) { // run by hand: say what it is, and how deckd runs it
+      process.stderr.write(this._byHand() + "\n");
+      return Promise.resolve();
+    }
     if (output === null) {
       output = process.stdout;
       console.log = (...a) => log(...a);
@@ -251,7 +331,9 @@ export class Extension {
     });
     return new Promise((resolve) => lines.on("close", () => {
       this._running = false;
+      this._closed = true;
       clearInterval(this._timer);
+      for (const t of this._timers) clearTimeout(t);
       resolve();
     }));
   }
@@ -271,29 +353,35 @@ export class Extension {
         this._cache = join(homedir(), ".deckd", "extensions", this.name || "extension");
         tidyPictures(this._cache);
         this._tidied = Date.now();
-        this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], more: this._more, pages: [...this.pages.keys()],
+        this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], replaces: Object.keys(this._replaces).length ? this._replaces : undefined, more: this._more, pages: [...this.pages.keys()],
           actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }, { kind: "doubletap", effect: "go" }],
           subscribe: SUBSCRIBE, layouts: this._layouts() }));
         break;
       case "initialized":
-        for (const fn of this._starts) {
-          try {
-            fn();
-          } catch (e) {
-            log(`onStart failed: ${e && e.stack || e}`);
+        // onStart is awaited before the first draw: a client it connects is there when the keys are drawn, where
+        // the first draw ran before an async onStart ended (customization review, E2).
+        (async () => {
+          for (const fn of this._starts) {
+            try {
+              await fn();
+            } catch (e) {
+              log(`onStart failed: ${e && e.stack || e}`);
+            }
           }
-        }
-        this._running = true;
-        this._drawAll();
+          if (this._closed) return; // deckd stopped it while onStart ran
+          this._running = true;
+          this._drawAll();
+          this._every.forEach(([ms, fn], i) => this._loopEvery(i, ms, fn));
+        })();
         break;
-      case "state":
+      case "state": // deckd sends it while an async onStart may still run: the first draw, after it, takes it
         this._deck = deckOf(params);
-        this._drawAll();
+        if (this._running) this._drawAll();
         break;
       case "page/open": {
         const where = `${params.page || ""}\u0000${params.id || ""}`;
         this._open.add(where);
-        this._drawPage(params.page || "", params.id || "", true);
+        if (this._running) this._drawPage(params.page || "", params.id || "", true); // else the first draw draws it
         break;
       }
       case "page/close": {
@@ -307,6 +395,7 @@ export class Extension {
         break;
       case "shutdown":
         this._running = false;
+        this._closed = true;
         this._reply(msg.id, null);
         break;
     }
@@ -397,6 +486,7 @@ export class Extension {
     if (holdFor < 0 || holdFor > 5) throw new Error(`${keyId}: holdFor ${holdFor}: 0 to 5 seconds`);
     const taps = ["opens", "link", "copy", "chat", "onPress"].filter((n) => k[n]);
     if (taps.length > 1) throw new Error(`${keyId}: a tap does one thing, but it has ${taps.join(" and ")}`);
+    this._noteIcon(keyId, k.icon);
     const face = { ...drop({ kind: STYLES[style], icon: k.icon, words: str(k.title), state: str(k.subtitle), lane: STATUSES[status],
       dim: !!k.dim, spin: !!k.spin }), ...gauge(k, keyId) };
     if (k.animation) {
@@ -528,6 +618,32 @@ export class Opening {
   }
 }
 
+/** A draw is called on every draw and must return a key at once: an async one drew an empty key, with no word. */
+function notAsync(draw, owner) {
+  if (typeof draw === "function" && draw.constructor && draw.constructor.name === "AsyncFunction") {
+    throw new Error(`${owner}: a draw cannot be async: fetch in onStart or every(), keep the value, return it here`);
+  }
+}
+
+/** How many letters to change, add or drop to turn a into b. */
+function editDistance(a, b) {
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const here = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = here;
+    }
+  }
+  return row[b.length];
+}
+
+function resolveScript(p) {
+  return p.startsWith("/") ? p : `${process.cwd()}/${p}`;
+}
+
 function check(obj, allowed, owner) {
   for (const name of Object.keys(obj)) {
     if (!allowed.includes(name)) throw new Error(`${owner}: ${name} is not something it has. It may have ${allowed.join(", ")}`);
@@ -608,13 +724,42 @@ function pageLayout(page, rows) {
   }));
 }
 
+/** Names deckd keeps for its own keys, which no extension may take. */
+const RESERVED = new Set(["script", "link", "app", "page", "launcher", "folder", "deck"]);
+
+/** A name deckd takes for an extension, from a file's name: lower-case letters, digits and dashes, starting with a
+ * letter, at most 32, and not one deckd keeps for itself (deck.mjs is deck-ext). */
+function extensionName(stem) {
+  let name = stem.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  const first = name.charAt(0);
+  if (!(first >= "a" && first <= "z")) name = name ? `ext-${name}` : "mine";
+  name = name.slice(0, 32).replace(/-+$/, "");
+  return RESERVED.has(name) ? `${name}-ext` : name;
+}
+
+/** The program's lasting path: Homebrew's own link (/opt/homebrew/bin/node) when it is the same file as path, which is
+ * often a versioned folder an upgrade removes; else path as it is. */
+function stableProgram(path, name) {
+  try {
+    const real = realpathSync(path);
+    for (const dir of ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]) {
+      const p = join(dir, name);
+      if (existsSync(p) && statSync(p).isFile()) return realpathSync(p) === real ? p : path;
+    }
+  } catch {
+    // a path that cannot be read stays as it is
+  }
+  return path;
+}
+
 function keyIds(page, keys) {
-  const seen = new Map();
+  const used = new Set(); // every id given so far: a "-2" made for one key may be another's own name
   return keys.map((k) => {
-    let id = (k && k.id) || `${page}/${str(k && k.title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "key"}`;
-    const n = (seen.get(id) || 0) + 1;
-    seen.set(id, n);
-    return n > 1 ? `${id}-${n}` : id;
+    const base = (k && k.id) || `${page}/${str(k && k.title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "key"}`;
+    let id = base;
+    for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
+    used.add(id);
+    return id;
   });
 }
 
@@ -709,11 +854,25 @@ function deckOf(d) {
   };
 }
 
-const extension = new Extension();
+let extension = new Extension();
 export const tile = (name, draw, options) => extension.tile(name, draw, options);
 export const page = (name, draw, options) => extension.page(name, draw, options);
 export const onStart = (fn) => extension.onStart(fn);
+export const every = (ms, fn) => extension.every(ms, fn);
 export const home = (rows) => extension.home(rows);
 export const run = (options) => extension.run(options);
 export const refresh = () => extension.refresh();
-export const settings = extension.settings;
+export let settings = extension.settings;
+
+/** For testing.mjs: the module's own functions (tile, page, run...) and settings go to ext until the function it
+ * returns is called, as they go to this module's extension when deckd runs your file. Your extension needs none of
+ * it. */
+export function _useExtension(ext) {
+  const was = extension;
+  extension = ext;
+  settings = ext.settings;
+  return () => {
+    extension = was;
+    settings = was.settings;
+  };
+}
