@@ -47,6 +47,8 @@ const (
 	// keys fire at once.
 	DoubleWait = 250 * time.Millisecond
 	AsideFor   = 1500 * time.Millisecond // SET ASIDE, where the chat was, after the finger lifts
+	// BackLook is how long after a PREVIOUS PROFILE hold deckd looks whether the deck left its profile.
+	BackLook = 2 * time.Second
 )
 
 // Outcome is what an action did (layout.Outcome, kept here under its old name).
@@ -275,6 +277,7 @@ type Runtime struct {
 	askedOn   map[string]bool      // devices asked for deckd's profile this run
 	gone      map[string]bool      // devices that disconnected while showing deckd's keys
 	backAt    map[string]time.Time // ...and connected again then, waiting for the app to hand the keys back (HandBack)
+	backTry   *profileTry          // a PREVIOUS PROFILE hold, waiting to see whether the deck left (checkProfileBack)
 	waitSaid  bool                 // the line that a start again waits for an action is written
 	again     bool                 // a start again was asked for
 	dirty     chan struct{}
@@ -325,6 +328,42 @@ func New(cfg Config) *Runtime {
 		cfg.Log("keys: the last run left %d Stream Deck(s) on another profile; deckd does not ask for its own on them", len(cfg.LeaveAlone))
 	}
 	return r
+}
+
+// profileTry is a PREVIOUS PROFILE hold: the deck it asked for, the key it came from, and when to look.
+type profileTry struct {
+	dev, ident string
+	key        int
+	at         time.Time
+}
+
+// checkProfileBack looks, BackLook after a PREVIOUS PROFILE hold, whether the deck left deckd's profile. One whose
+// keys still show stayed: the app had no profile on record before deckd's (seen 3 of 3 holds on 2026-12-12, on a deck
+// whose own profile is deckd's), and a plugin may switch only to the profiles it ships, never to yours (Elgato's
+// SDK). So the key says so, and the Stream Deck app comes forward, where you pick one.
+func (r *Runtime) checkProfileBack(now time.Time) {
+	r.mu.Lock()
+	t := r.backTry
+	if t == nil || now.Before(t.at) {
+		r.mu.Unlock()
+		return
+	}
+	r.backTry = nil
+	stayed := false
+	for _, d := range r.ctxDev {
+		stayed = stayed || d == t.dev
+	}
+	if stayed {
+		r.says[t.key] = sayFace{f: sayOf([]string{"NO PROFILE", "TO GO BACK TO:", "OPENING THE APP"}), until: now.Add(SayFor),
+			ident: t.ident, on: r.view.Entered}
+	}
+	r.mu.Unlock()
+	if !stayed {
+		return
+	}
+	r.cfg.Log("keys: the deck stayed on deckd's profile, with no profile on record before it; bringing the Stream Deck app forward")
+	go r.perform(context.Background(), layout.Action{Kind: "streamdeckApp", Label: "open the Stream Deck app to pick a profile"}, true)
+	r.Kick()
 }
 
 // OnOtherProfiles is the connected devices that show none of deckd's keys: on a profile the person or a Smart Profile
@@ -880,6 +919,7 @@ func (r *Runtime) askProfile(now time.Time) {
 func (r *Runtime) frame() {
 	r.askProfile(r.cfg.Now())
 	r.handBack(r.cfg.Now())
+	r.checkProfileBack(r.cfg.Now())
 	snap := r.cfg.Snap()
 	// A page that stays still goes home in a call: muting has to be one press from home (home.go), and a call's keys
 	// are on home, so the deck's own keys cannot say a call is on while such a page is up.
@@ -1476,6 +1516,9 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 			return
 		}
 		r.cfg.Log("keys: asked the Stream Deck app for the profile before deckd's on %s", dev)
+		r.mu.Lock()
+		r.backTry = &profileTry{dev: dev, key: i, ident: key.Ident, at: now.Add(BackLook)}
+		r.mu.Unlock()
 		return
 	case "home":
 		r.mu.Lock()

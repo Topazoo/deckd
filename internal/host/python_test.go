@@ -119,6 +119,12 @@ func TestTheCounters(t *testing.T) {
 				t.Fatalf("ADD ONE: %+v (log %q)", o, l.lines)
 			}
 			waitFor(t, "the count", func() bool { return draw(cfg, layout.View{}, snap)[0].Face.Name == "6" })
+			// The page again, as the deck draws it before a press on it: drawn only on home while the count came, it may
+			// have closed (pageGone), and a closed page's keys answer GONE (seen once in CI, on #73).
+			waitFor(t, "its page again", func() bool {
+				page = draw(cfg, view, snap)
+				return page[3].Hold != nil
+			})
 			if o := env.Perform(ctx, *page[3].Hold, false); o.Word != "HOLD IT" {
 				t.Fatalf("RESET from a tap: %+v", o)
 			}
