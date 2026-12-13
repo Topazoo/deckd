@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -39,13 +40,20 @@ func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 // Conn is the plugin's WebSocket to the Stream Deck app on 127.0.0.1. One goroutine writes, so messages keep their
 // order; Send never blocks the caller.
 type Conn struct {
-	c    *websocket.Conn
-	out  chan []byte
-	done chan struct{}
-	err  error
+	c       *websocket.Conn
+	out     chan []byte
+	done    chan struct{}
+	mu      sync.Mutex
+	stalled error // the write the app did not take in time, which closed the socket (Stalled)
 }
 
 var ErrFull = errors.New("send queue full")
+
+// writeTimeout is how long one write may wait for the app to take it before the socket is closed.
+var writeTimeout = 5 * time.Second
+
+// WriteTimeout is how long one write may wait for the app to take it, for the log.
+func WriteTimeout() time.Duration { return writeTimeout }
 
 // Dial connects and registers the plugin.
 func Dial(ctx context.Context, port int, registerEvent, uuid string) (*Conn, error) {
@@ -76,16 +84,28 @@ func (k *Conn) writer(ctx context.Context) {
 		case <-k.done:
 			return
 		case b := <-k.out:
-			wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			wctx, cancel := context.WithTimeout(ctx, writeTimeout)
 			err := k.c.Write(wctx, websocket.MessageText, b)
 			cancel()
 			if err != nil {
-				k.err = err
+				if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil { // not a socket the app closed
+					k.mu.Lock()
+					k.stalled = err
+					k.mu.Unlock()
+				}
 				_ = k.c.CloseNow()
 				return
 			}
 		}
 	}
+}
+
+// Stalled is the write the app did not take within writeTimeout, which closed the socket, if one did. A socket the
+// app closed itself, as it does when it quits or stops the plugin, is not a stall.
+func (k *Conn) Stalled() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.stalled
 }
 
 // Backlog is how many messages still wait to be written to the app: a moving key's frame is dropped rather than

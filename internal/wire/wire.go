@@ -9,7 +9,7 @@ import (
 // maxHold is the longest hold a key may ask for.
 const maxHold = 5 * time.Second
 
-var kindNames = map[Kind]string{Tile: "tile", Count: "count", Label: "label", Picture: "picture", Meter: "meter", Dial: "dial", Levels: "levels"}
+var kindNames = map[Kind]string{Tile: "tile", Count: "count", Label: "label", Picture: "picture", Meter: "meter", Dial: "dial", Levels: "levels", Logo: "logo"}
 
 // MarshalJSON writes a share as a number, and Loading as "loading".
 func (p Progress) MarshalJSON() ([]byte, error) {
@@ -54,7 +54,7 @@ func (k *Kind) UnmarshalText(b []byte) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("deck: %q is not a kind (tile, count, label, picture, meter, dial or levels)", b)
+	return fmt.Errorf("deck: %q is not a kind (tile, count, label, picture, meter, dial, levels or logo)", b)
 }
 
 // MarshalText writes an effect as go or do.

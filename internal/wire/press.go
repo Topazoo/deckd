@@ -22,7 +22,7 @@ func Press(ctx context.Context, k Key, held bool, env Env, receipts string) Outc
 		return Outcome{Word: "NOTHING"}
 	}
 	switch a.Kind {
-	case kindOpen, kindCopy, kindPage:
+	case kindOpen, kindCopy, kindPage, kindChat:
 		return Outcome{OK: true}
 	}
 	run := env.Run

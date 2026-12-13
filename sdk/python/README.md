@@ -21,8 +21,9 @@ class Hello(deckd.Key):
 deckd.run()
 ```
 
-Put `deckd.py` next to your file, then name your file in deckd's settings (`~/.config/deckd/config.json`) and its
-key in the grid:
+Put `deckd.py` next to your file (take it from the release your deckd is, as `deckd doctor`'s version line says: a
+newer library may ask for what an older deckd does not have), then name your file in deckd's settings
+(`~/.config/deckd/config.json`) and its key in the grid:
 
 ```json
 {
@@ -45,6 +46,7 @@ A change to the settings starts deckd again, with your file, and saving your fil
 it. `deckd doctor` says whether it started and what it adds. One key needs no grid of your own:
 `"place": {"hello:hello": "plans"}` in the settings puts it where PLANS is on the home deckd lays out (`"blank"`: the
 first empty spot), and `@deckd.tile(replaces=deckd.Plans)` asks for that spot from your code.
+A key that needs no spot on home can live on MORE: `@deckd.tile(more=True)` lists it there, after MORE's own keys.
 Once `deckd.run()` runs, `print()` writes to deckd's log (`~/.deckd/deckd.log`).
 
 ## A page
@@ -91,7 +93,8 @@ A tap on the COUNTED key opens the page: BACK, COUNTER with its line, ADD ONE an
 
 ![The example's COUNTER page: BACK, its title with how many chats wait, ADD ONE, and RESET on a hold](../../docs/media/sdk-page.png)
 
-More keys than fit get NEXT. A page for one of many things is the page called with arguments: a key with
+More keys than fit get NEXT. A page goes home a minute after the last press; `stay = True` on the page keeps it on
+show until a press leaves it, for a dashboard or a timer. A page for one of many things is the page called with arguments: a key with
 `opens = Week(city="north")` opens the Week page, whose methods read `self.city`. A page's `keys(self, deck)` method
 may return keys made in code, `deckd.Key(title=..., on_press=...)`, after the ones declared inside it.
 
@@ -233,10 +236,10 @@ Each is a value, or a method (taking `self`, and `deck` when it reads what deckd
 | `title`, `subtitle` | its words (two lines at most; deckd picks the size and never cuts a word) and its bottom line |
 | `id` | what the key is about, unique on its page: a tile's is its name, and a page key's is made from its title when not given (`MERGE #12` is `merge-12`). Give `id` to a key whose words change but whose subject does not, or the other way round: deckd ignores taps on a place for a moment when its key's id changes, so a press meant for one key never runs another's |
 | `icon` | one of deckd's icons by name, such as `plus-circle` (the files in `internal/render/icons`) |
-| `image` | a picture where the icon would go: a path, an https address, PNG bytes or a Pillow image. An animated GIF plays at its own speed |
+| `image` | a picture where the icon would go: a path (one that is not full, or `~/`, is next to your script), a `pathlib.Path`, an https address, SVG markup, PNG bytes or a Pillow image. An animated GIF plays at its own speed, and so does an animated Pillow image, sent as a GIF (256 colours; `deckd.Animation` keeps them all) |
 | `animation` | `deckd.Animation(frames, fps=12)`: pictures shown in turn, which deckd plays, so they are smooth however slow Python is |
 | `answer` | what a press that worked shows where the icon was, in place of deckd's check, with `on_press`'s word under it: a picture, or a `deckd.Animation` deckd plays from its first frame |
-| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)) |
+| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)); `"logo"` (the picture or icon large, about 96 px, the title as one line under it) |
 | `status` | the key's colour, which means a state: `"idle"` (the default), `"your-turn"`, `"decide"`, `"busy"`, `"stuck"`, `"done"`, `"alert"`, `"warning"` |
 | `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
 | `progress` | a gauge, from 0 to 1, or `deckd.LOADING`: a `"meter"` or `"dial"` fills to it, a `"button"` draws it round its edge |
@@ -246,6 +249,7 @@ Each is a value, or a method (taking `self`, and `deck` when it reads what deckd
 | `levels`, `segments`, `peaks` | a `"levels"` key's bars from 0 to 1, left to right; drawn as blocks, as an LED meter's; with a cap at each bar's recent highest |
 | `opens` | a tap opens one of your pages |
 | `link`, `copy` | a tap opens an https address, or puts text on the clipboard |
+| `chat` | a tap brings a chat's Terminal tab forward: a chat from `deck.chats`, or its `id` |
 | `on_press` | a tap runs it; it may return a word for the key, shown unless the press changed the key itself (then the change is the answer). It may be `async def`: deckd waits for it |
 | `on_hold` | a one-second hold runs it: for anything that changes something. deckd refuses it on a tap, whatever your code says. It may be `async def` too |
 | `on_double_tap` | two taps in a row run it, in place of `on_press` twice; it may return a word. deckd waits a moment after a tap on a key with one, so its `on_press` runs that much later |
@@ -262,9 +266,15 @@ nearest one it does. `deckd.ICONS` lists deckd's icons; a name not there is draw
 `~/.config/deckd/icons`, and logged once with the nearest of deckd's. A chat's `status` is in the names keys take
 (`chat.status == "your-turn"`); `lane` keeps the protocol's.
 
-A tap does one thing: `opens`, `link`, `copy` or `on_press`. A name that is not in the table fails as the class is
+A tap does one thing: `opens`, `link`, `copy`, `chat` or `on_press`. A name that is not in the table fails as the class is
 defined, naming the ones that are. `deckd.png(width, height, pixels)` makes PNG bytes from RGBA pixels, enough to
 draw a picture in plain Python.
+
+Draw pictures at deckd's sizes: `deckd.KEY` (144) square for a whole key, `deckd.ICON` (58) for a button's picture, or
+`deckd.ICON_WITH_LINE` (46) when it has a bottom line, and `deckd.block(wide, tall)` for one across several keys and
+the gaps between them, (468, 468) for 3 x 3. A Stream Deck MK.2 shows a key at half those sizes, so keep lines at
+least 2 px wide. Pillow is not part of the Python macOS ships at `/usr/bin/python3`: to draw with it, name a Python
+that has it in your extension's command.
 
 ## What a key reads
 
@@ -300,6 +310,7 @@ In a Meet call with the mic off and Granola recording, with the key in the middl
 | `call` | `app`, `in_call`, `link`, `mic`, `camera`, `hand`, `sharing`, `can_leave`, `since`, `problem` |
 | `granola` | `installed`, `can_tell`, `recording`, `since` |
 | `slack` | `running`, `badge` |
+| `badges` | the Dock badges of the apps the deck has keys for, by the app's name: `running`, `label`, `count` |
 | `tabs` | `browser`, `id`, `title`, `link`, `front`, `pinned` |
 | `meetings` | the next day's meetings: `title`, `start`, `end`, `link` |
 | `mac` | `mic_known`, `mic_muted`, `awake_until` |

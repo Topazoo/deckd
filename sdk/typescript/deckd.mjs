@@ -26,15 +26,16 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { deflateSync } from "node:zlib";
 
 const PROTOCOL = 1;
-export const STYLES = { button: "", number: "count", note: "label", picture: "picture", meter: "meter", dial: "dial", levels: "levels" };
+export const STYLES = { button: "", number: "count", note: "label", picture: "picture", meter: "meter", dial: "dial", levels: "levels", logo: "logo" };
 export const STATUSES = { idle: "", "your-turn": "turn", decide: "decide", busy: "work", stuck: "stall", done: "ok", alert: "notice", warning: "warn" };
 const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "opens", "link",
-  "copy", "onPress", "onHold", "onDoubleTap", "holdFor", "refresh", "id", "progress", "reading", "bars", "warnAt", "alertAt",
+  "copy", "chat", "onPress", "onHold", "onDoubleTap", "holdFor", "refresh", "id", "progress", "reading", "bars", "warnAt", "alertAt",
   "colors", "levels", "segments", "peaks"];
 const BAR_FIELDS = ["label", "progress", "reading", "status"];
 const COLOR = /^#[0-9a-fA-F]{6}$/;
@@ -44,6 +45,14 @@ const COLOR = /^#[0-9a-fA-F]{6}$/;
 export const LOADING = "loading";
 /** An equalizer's colours from the bottom up, green to red, for a gauge's colors. */
 export const SPECTRUM = ["#22b83a", "#9ccc1e", "#f2c21c", "#f07a1a", "#e8321e"];
+
+/** Sizes to draw pictures at, in deckd's pixels: a key is KEY square (a Stream Deck MK.2 shows it at half that), the
+ * picture place on a button ICON square, or ICON_WITH_LINE with a bottom line, and keys stand GAP apart. */
+export const KEY = 144, ICON = 58, ICON_WITH_LINE = 46, GAP = 18;
+/** The size of a picture across wide x tall keys and the gaps between them, in pixels. */
+export function block(wide, tall) {
+  return { width: wide * KEY + (wide - 1) * GAP, height: tall * KEY + (tall - 1) * GAP };
+}
 
 /** deckd's own icons by name (internal/render/icons; a test keeps the two the same). A key's icon may also be one of
  * your own in ~/.config/deckd/icons, so a name not here is sent, and logged once with the nearest. */
@@ -101,11 +110,12 @@ function gauge(k, keyId) {
   }
   return { ...out, ...drop({ segments: !!k.segments, peaks: !!k.peaks }) };
 }
-const PAGE_FIELDS = ["title", "subtitle", "keys"];
+const PAGE_FIELDS = ["title", "subtitle", "keys", "stay"];
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const INLINE = 48 << 10; // a picture this small goes in the message; a bigger one goes in a file
-const PICTURE_FILE = /^[0-9a-f]{24}\.(png|gif|jpeg)(\.\d+\.part)?$/; // what _picture writes, and nothing else
-const PICTURE_KEEP = 7 * 24 * 3600 * 1000; // how long a picture file stays unused, in milliseconds
+const PICTURE_FILE = /^[0-9a-f]{24}\.(png|gif|jpeg|svg)(\.\d+\.part)?$/; // what _picture writes, and nothing else
+const HERE = dirname(resolvePath(process.argv[1] ?? ".")); // the extension's own folder
+const PICTURE_KEEP = 24 * 3600 * 1000; // how long a picture file stays unused, in milliseconds: one in use is touched when sent
 
 /** Writes a line to deckd's log (standard error, which deckd keeps). */
 export function log(...parts) {
@@ -156,6 +166,7 @@ export function png(width, height, pixels) {
 export class Extension {
   constructor() {
     this.tiles = new Map(); // name -> draw
+    this._more = []; // the tiles MORE lists
     this._replaces = {}; // tile -> the home key whose spot it takes
     this.pages = new Map(); // name -> draw
     this.settings = {}; // this extension's settings, from deckd's settings file
@@ -190,6 +201,7 @@ export class Extension {
     const n = this._newName(name, this.tiles);
     this.tiles.set(n, draw);
     if (replaces) this._replaces[n] = replaces.name; // its spot on the home deckd lays out
+    if (options.more) this._more.push(n); // MORE lists it too, after MORE's own keys
     return new Tile(n);
   }
 
@@ -340,7 +352,8 @@ export class Extension {
         Object.assign(this.settings, params.settings || {});
         this._cache = join(homedir(), ".deckd", "extensions", this.name || "extension");
         tidyPictures(this._cache);
-        this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], replaces: Object.keys(this._replaces).length ? this._replaces : undefined, pages: [...this.pages.keys()],
+        this._tidied = Date.now();
+        this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], replaces: Object.keys(this._replaces).length ? this._replaces : undefined, more: this._more, pages: [...this.pages.keys()],
           actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }, { kind: "doubletap", effect: "go" }],
           subscribe: SUBSCRIBE, layouts: this._layouts() }));
         break;
@@ -452,7 +465,7 @@ export class Extension {
       check(p, PAGE_FIELDS, `page ${name}`);
       const ids = keyIds(name, p.keys || []);
       this._drawn.set(where, ids);
-      params = drop({ page: name, id, title: str(p.title) || name.toUpperCase(), state: str(p.subtitle) });
+      params = drop({ page: name, id, title: str(p.title) || name.toUpperCase(), state: str(p.subtitle), stay: p.stay ? true : undefined });
       params.keys = (p.keys || []).map((k, i) => this._keyJSON(k, ids[i], where));
     } catch (e) {
       log(`page ${name} failed: ${e && e.stack || e}`);
@@ -471,7 +484,7 @@ export class Extension {
     if (!(status in STATUSES)) throw new Error(`${keyId}: status ${JSON.stringify(status)} is one of ${Object.keys(STATUSES).join(", ")}`);
     const holdFor = k.holdFor || 0;
     if (holdFor < 0 || holdFor > 5) throw new Error(`${keyId}: holdFor ${holdFor}: 0 to 5 seconds`);
-    const taps = ["opens", "link", "copy", "onPress"].filter((n) => k[n]);
+    const taps = ["opens", "link", "copy", "chat", "onPress"].filter((n) => k[n]);
     if (taps.length > 1) throw new Error(`${keyId}: a tap does one thing, but it has ${taps.join(" and ")}`);
     this._noteIcon(keyId, k.icon);
     const face = { ...drop({ kind: STYLES[style], icon: k.icon, words: str(k.title), state: str(k.subtitle), lane: STATUSES[status],
@@ -503,6 +516,9 @@ export class Extension {
       face.mark = "out";
     } else if (k.copy) {
       key.tap = { kind: "copy", text: String(k.copy) };
+    } else if (k.chat) { // a chat from deck.chats, or its id: deckd finds its tab
+      key.tap = { kind: "chat", id: typeof k.chat === "string" ? k.chat : String(k.chat.id) };
+      face.mark = "out";
     } else if (k.onPress) {
       key.tap = { kind: "press", id: keyId };
     }
@@ -538,17 +554,29 @@ export class Extension {
     this._out.write(JSON.stringify(msg) + "\n");
   }
 
-  /** The address deckd reads a picture from: a string as it is; bytes as a data: address when small and inline, else
+  /** The address deckd reads a picture from: a full path, ~/ or https:// as it is, and any other path next to the
+   * extension's script; a file: URL as its path; SVG markup and bytes as a data: address when small and inline, else
    * as a file in this extension's own folder, named by what is in it. */
   _picture(p, inline) {
-    if (typeof p === "string") return p;
-    if (!(p instanceof Uint8Array)) throw new Error(`a picture is a path, an address or bytes, not ${typeof p}`);
+    if (p instanceof URL && p.protocol === "file:") p = fileURLToPath(p);
+    if (typeof p === "string") {
+      const head = p.trimStart().slice(0, 512);
+      if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"))) p = new TextEncoder().encode(p.trim());
+      else if (p && !/^(\/|~|data:|frames:)/.test(p) && !p.includes("://")) return join(HERE, p);
+      else return p;
+    }
+    if (!(p instanceof Uint8Array)) throw new Error(`a picture is a path, an address, SVG markup or bytes, not ${typeof p}`);
     const data = Buffer.from(p.buffer, p.byteOffset, p.byteLength);
-    const kind = data.subarray(0, 4).toString("ascii") === "GIF8" ? "gif" : data[0] === 0xff && data[1] === 0xd8 ? "jpeg" : "png";
-    if (inline && data.length <= INLINE) return `data:image/${kind};base64,${data.toString("base64")}`;
+    const svg = data.subarray(0, 512).toString("utf8").trimStart().startsWith("<svg") || data.subarray(0, 5).toString("ascii") === "<?xml";
+    const kind = svg ? "svg" : data.subarray(0, 4).toString("ascii") === "GIF8" ? "gif" : data[0] === 0xff && data[1] === 0xd8 ? "jpeg" : "png";
+    if (inline && data.length <= INLINE) return `data:image/${svg ? "svg+xml" : kind};base64,${data.toString("base64")}`;
     mkdirSync(this._cache, { recursive: true, mode: 0o700 });
     const path = join(this._cache, `${createHash("sha256").update(data).digest("hex").slice(0, 24)}.${kind}`);
     if (!existsSync(path)) {
+      if (Date.now() - (this._tidied ?? 0) > 3600 * 1000) { // a long run that keeps drawing new frames tidies too
+        this._tidied = Date.now();
+        tidyPictures(this._cache);
+      }
       const tmp = `${path}.${process.pid}.part`;
       writeFileSync(tmp, data, { mode: 0o600 });
       renameSync(tmp, path);
@@ -761,6 +789,16 @@ function str(v) {
   return v === undefined || v === null ? "" : String(v);
 }
 
+/** A Dock badge's number, digit by digit: 0 for none or a dot. */
+function badgeCount(label) {
+  let n = 0;
+  for (const ch of label) {
+    if (ch < "0" || ch > "9") return 0;
+    n = n * 10 + (ch.charCodeAt(0) - 48);
+  }
+  return n;
+}
+
 /** o without its empty fields, which JSON leaves out. */
 function drop(o) {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => !(v === "" || v === null || v === undefined || v === false || v === 0 ||
@@ -770,7 +808,8 @@ function drop(o) {
 const LANES = Object.fromEntries(Object.entries(STATUSES).map(([s, l]) => [l, s]));
 
 /** What a deck subscribes to: everything deckd has. */
-const SUBSCRIBE = ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "tabs", "meetings", "mac"];
+const SUBSCRIBE = ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "badges", "tabs", "meetings",
+  "mac"];
 
 /** A time as deckd writes it (RFC 3339), or null for none or one that cannot be read. */
 function timeOf(v) {
@@ -806,6 +845,8 @@ function deckOf(d) {
       sharing: c.sharing || "", canLeave: !!c.canLeave, since: timeOf(c.since), problem: c.problem || "" },
     granola: { installed: !!g.installed, canTell: !!g.canTell, recording: !!g.recording, since: timeOf(g.since) },
     slack: { running: !!s.running, badge: s.badge || "" },
+    badges: Object.fromEntries(Object.entries(d.badges || {}).map(([app, b]) => [app, { running: !!b.running, label: b.label || "",
+      count: badgeCount(b.label || "") }])),
     tabs: (d.tabs || []).map((t) => ({ browser: t.browser || "", id: t.id || "", title: t.title || "", link: t.link || "",
       front: !!t.front, pinned: !!t.pinned })),
     meetings: (d.meetings || []).map((x) => ({ title: x.title || "", start: timeOf(x.start), end: timeOf(x.end), link: x.link || "" })),

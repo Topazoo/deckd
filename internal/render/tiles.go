@@ -241,6 +241,11 @@ func (d *drawer) tile(k face.Key) {
 	if answering {
 		hasState, state, stateCol = true, answerWord(k), answerInk(t, wordCol)
 	}
+	if k.Logo && (k.Icon != "" || k.Image != "") && !answering { // the picture large, one line of words under it
+		d.logoTile(k, words, iconCol, wordCol)
+		d.mark(k.Mark, wordCol)
+		return
+	}
 	if k.Icon == "" && k.Image == "" && k.HoldFill == 0 && (len(words) > 0 || len(given) > 0) {
 		d.wordsTile(words, given, k.State, hasState, wordCol, stateCol)
 		d.mark(k.Mark, wordCol)
@@ -991,4 +996,37 @@ func firstNonEmptyStr(vs ...string) string {
 		}
 	}
 	return ""
+}
+
+// logoSide is a logo key's picture: 96 px, two thirds of the key, and 48 device pixels on a Stream Deck MK.2.
+const logoSide = 96.0
+
+// logoTile draws a logo key: the picture (or icon) logoSide square near the top, the words as one line under it, on
+// the lane's own background, so an amber key still says it needs you. Words that do not fit one line are left out
+// and reported, as everywhere.
+func (d *drawer) logoTile(k face.Key, words []string, iconCol, wordCol color.NRGBA) {
+	x, y := (keySize-logoSide)/2, 10.0
+	if len(words) == 0 {
+		y = (keySize - logoSide) / 2
+	}
+	if k.Image != "" {
+		d.iconPicture(k, x, y, logoSide)
+	} else if !d.keyIcon(k, k.Icon, x, y, logoSide, iconCol) {
+		d.overflow("icon", k.Icon, 0, 0)
+	}
+	if len(words) == 0 {
+		return
+	}
+	one, sz := strings.Join(words, " "), 0.0
+	for _, s := range []float64{21, 19, 17} {
+		if Advance(one, s, fontLabel) <= wordsW {
+			sz = s
+			break
+		}
+	}
+	if sz == 0 {
+		d.overflow("words", one, 17, 0)
+		return
+	}
+	d.drawLines([]string{one}, []float64{keySize - 12 - 0.95*sz + 0.687*sz}, sz, wordCol, "words")
 }

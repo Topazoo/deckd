@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,24 @@ import (
 	"time"
 
 	"github.com/topazoo/deckd/internal/wire"
+)
+
+// OnMore lists tiles on MORE, after MORE's own keys, in place of a spot in the grid: deck.OnMore("weather"). A tile the
+// grid puts on home is not listed again.
+func OnMore(names ...string) {
+	moreMu.Lock()
+	defer moreMu.Unlock()
+	for _, n := range names {
+		if !slices.Contains(more, n) {
+			more = append(more, n)
+		}
+	}
+	wire.SetMoreTiles(more)
+}
+
+var (
+	moreMu sync.Mutex
+	more   []string
 )
 
 // Replaces puts a tile in the spot of one of deckd's keys on the home deckd lays out, when your settings lay out none:
@@ -67,6 +86,7 @@ func NewPage(name string, draw func(d Deck, args Args) Page, layout ...Layout) O
 	}
 	wire.RegisterPage(name, func(s wire.State) (string, string, []wire.Key) {
 		p := draw(deckOf(s), argsOf(s.ID))
+		wire.SetStays(name, p.Stay)
 		title := p.Title
 		if title == "" {
 			title = strings.ToUpper(name)
@@ -88,6 +108,20 @@ func Source(name string, run func(ctx context.Context, publish func(v any))) {
 // for the tab in front of its window, "true" when pinned, URL, title), or NOTRUNNING; focus runs with a window id and
 // a tab id as arguments, brings that tab forward and prints "ok". The settings' "browser" names the one deckd uses.
 func Browser(app, list, focus string) { wire.RegisterBrowser(app, list, focus) }
+
+// Sizes to draw pictures at, in deckd's pixels: a whole key is KeyPixels square (a Stream Deck MK.2 shows it at half
+// that), a button's picture place IconPixels, or IconWithLinePixels with a bottom line, and keys stand GapPixels apart.
+const (
+	KeyPixels          = 144
+	IconPixels         = 58
+	IconWithLinePixels = 46
+	GapPixels          = 18
+)
+
+// BlockPixels is the size of a picture across wide x tall keys and the gaps between them: 468 x 468 for 3 x 3.
+func BlockPixels(wide, tall int) (width, height int) {
+	return wide*KeyPixels + (wide-1)*GapPixels, tall*KeyPixels + (tall-1)*GapPixels
+}
 
 // ImageOf is a picture as an address a key's Image or an Animation's frame takes.
 func ImageOf(img image.Image) string {
@@ -208,7 +242,7 @@ func forgetOldPages() {
 
 var (
 	kinds = map[Style]wire.Kind{Button: wire.Tile, Number: wire.Count, Note: wire.Label, Picture: wire.Picture,
-		Meter: wire.Meter, Dial: wire.Dial, Levels: wire.Levels}
+		Meter: wire.Meter, Dial: wire.Dial, Levels: wire.Levels, Logo: wire.Logo}
 	lanes = map[Status]wire.Lane{Idle: wire.Quiet, YourTurn: wire.Turn, Decide: wire.Decide, Busy: wire.Work,
 		Stuck: wire.Stall, Done: wire.OK, Alert: wire.Notice, Warning: wire.Warn}
 )
@@ -244,6 +278,9 @@ func toWire(k Key, id, action string) wire.Key {
 		w.Face.Mark = wire.MarkOut
 	case k.Copy != "":
 		w.Tap = wire.Copy(k.Copy, k.Title)
+	case k.Chat != "":
+		w.Tap = wire.RaiseChat(k.Chat, k.Title)
+		w.Face.Mark = wire.MarkOut
 	case k.OnPress != nil:
 		w.Tap = wire.Run(pressKind, action, "", k.Title)
 	}
@@ -345,6 +382,12 @@ func deckOf(s wire.State) Deck {
 	}
 	if sl := s.Slack; sl != nil {
 		d.Slack = SlackApp(*sl)
+	}
+	for app, b := range s.Badges {
+		if d.Badges == nil {
+			d.Badges = map[string]DockBadge{}
+		}
+		d.Badges[app] = DockBadge(b)
 	}
 	for _, t := range s.Tabs {
 		d.Tabs = append(d.Tabs, Tab(t))

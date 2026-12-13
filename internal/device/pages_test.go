@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/face"
 	"github.com/topazoo/deckd/internal/layout"
 )
@@ -85,5 +86,38 @@ func TestTwoQuickTapsOnNextMoveTwoParts(t *testing.T) {
 	g.wait(200 * time.Millisecond)
 	if p := g.viewNow().Page; p != 2 {
 		t.Fatalf("two quick NEXT taps: part %d, want 2", p)
+	}
+}
+
+// A page that stays (a dashboard, a timer, the gallery) is still on show long after the last press; a press leaves it
+// as any other (customization review, S4).
+func TestAPageThatStaysDoesNotGoHome(t *testing.T) {
+	layout.SetStays("prs", true)
+	defer layout.SetStays("prs", false)
+	g := pagesRig(t)
+	g.tap(8)
+	g.wait(3 * layout.ViewTimeout)
+	if v := g.viewNow(); v.Name != "prs" {
+		t.Fatalf("view %q three minutes on, want prs: it stays", v.Name)
+	}
+	g.tap(0)
+	g.wait(200 * time.Millisecond)
+	if v := g.viewNow(); v.Name != "home" {
+		t.Fatalf("BACK left it on %q", v.Name)
+	}
+}
+
+// A page that stays goes home in a call, a minute after the last press, as any page does: muting is one press from home.
+func TestAPageThatStaysGoesHomeInACall(t *testing.T) {
+	layout.SetStays("prs", true)
+	defer layout.SetStays("prs", false)
+	g := pagesRig(t)
+	g.r.mu.Lock()
+	g.r.cfg.Apps = func() apps.State { return apps.State{Call: apps.Call{App: "zoom"}} }
+	g.r.mu.Unlock()
+	g.tap(8)
+	g.wait(3 * layout.ViewTimeout)
+	if v := g.viewNow(); v.Name != "home" {
+		t.Fatalf("view %q three minutes into a call, want home", v.Name)
 	}
 }

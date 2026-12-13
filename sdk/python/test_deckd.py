@@ -185,7 +185,7 @@ class ExtensionTest(unittest.TestCase):
                              "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"},
                                          {"kind": "doubletap", "effect": "go"}],
                              "subscribe": ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola",
-                                           "slack", "tabs", "meetings", "mac"]})
+                                           "slack", "badges", "tabs", "meetings", "mac"]})
         tile = deck.expect("tiles/set")["params"]
         self.assertEqual(started, [{"start": 5}])
         self.assertEqual(tile, {"tile": "count", "keys": [{
@@ -358,6 +358,168 @@ class ExtensionTest(unittest.TestCase):
         self.assertEqual(deck.expect("tiles/set", timeout=2)["params"]["keys"][0]["face"]["words"], "2", "refresh")
         deck.stop()
 
+
+    def test_a_logo_key(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.tile
+        class Brand(deckd.Key):
+            style = "logo"
+            title = "LEDGERLY"
+            image = "~/art/logo.png"
+
+        deck = Deck(ext)
+        deck.start()
+        face = deck.expect("tiles/set")["params"]["keys"][0]["face"]
+        deck.stop()
+        self.assertEqual((face["kind"], face["words"], face["image"]), ("logo", "LEDGERLY", "~/art/logo.png"))
+
+    def test_picture_paths_svg_and_sizes(self) -> None:
+        import pathlib
+        ext = deckd.Extension()
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#f5b94a"/></svg>'
+        looks = {"near": "logo.png", "path": pathlib.Path("/opt/art/logo.png"), "home": "~/art/logo.png",
+                 "web": "https://example.com/logo.png", "svg": svg}
+        for name, image in looks.items():
+            ext.tile(type(name.title(), (deckd.Key,), {"title": name.upper(), "image": image}))
+        deck = Deck(ext)
+        deck.start()
+        got = {}
+        for _ in looks:
+            p = deck.expect("tiles/set")["params"]
+            got[p["tile"]] = p["keys"][0]["face"]["image"]
+        deck.stop()
+        self.assertEqual(got["near"], os.path.join(deckd._HERE, "logo.png"), "a relative path is next to the script")
+        self.assertEqual(got["path"], "/opt/art/logo.png")
+        self.assertEqual(got["home"], "~/art/logo.png")
+        self.assertEqual(got["web"], "https://example.com/logo.png")
+        self.assertEqual(got["svg"], "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode())
+        self.assertEqual((deckd.KEY, deckd.block(3, 3), deckd.block(5, 2)), (144, (468, 468), (792, 306)))
+
+    def test_an_animated_pillow_image_plays(self) -> None:
+        try:
+            from PIL import Image, ImageSequence
+        except ImportError:
+            self.skipTest("no Pillow in this Python")
+        frames = [Image.new("RGB", (16, 16), c) for c in ((255, 0, 0), (0, 255, 0), (0, 0, 255))]
+        buf = io.BytesIO()
+        frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:], duration=100, loop=0)
+        buf.seek(0)
+        animated = Image.open(buf)
+        ext = deckd.Extension()
+
+        @ext.tile
+        class Busy(deckd.Key):
+            title = "BUSY"
+            image = animated
+
+        deck = Deck(ext)
+        deck.start()
+        addr = deck.expect("tiles/set")["params"]["keys"][0]["face"]["image"]
+        deck.stop()
+        if addr.startswith("data:"):
+            data = base64.b64decode(addr.split(",", 1)[1])
+        else:
+            with open(addr, "rb") as f:
+                data = f.read()
+        self.assertEqual(data[:4], b"GIF8", "an animated image goes as a GIF")
+        self.assertEqual(sum(1 for _ in ImageSequence.Iterator(Image.open(io.BytesIO(data)))), 3, "with all its frames")
+
+    def test_a_key_brings_a_chat_forward(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.tile
+        class First(deckd.Key):
+            title = "FIRST"
+
+            def chat(self, deck):
+                return deck.chats[0] if deck.chats else None
+
+        @ext.tile
+        class ById(deckd.Key):
+            title = "BY ID"
+            chat = "abc"
+
+        deck = Deck(ext)
+        deck.start()
+        got = {}
+        for _ in range(2):
+            m = deck.expect("tiles/set")["params"]
+            got[m["tile"]] = m["keys"][0]
+        deck.send("state", {"page": "home", "chats": [{"id": "s1", "name": "api", "lane": "turn"}]})
+        m = deck.expect("tiles/set")["params"]  # only the key that changed comes again
+        got[m["tile"]] = m["keys"][0]
+        deck.stop()
+        self.assertEqual(got["first"]["tap"], {"kind": "chat", "id": "s1"})
+        self.assertEqual(got["first"]["face"]["mark"], "out")
+        self.assertEqual(got["by-id"]["tap"], {"kind": "chat", "id": "abc"})
+        with self.assertRaises(TypeError):
+            class Both(deckd.Key):
+                chat = "abc"
+                link = "https://example.com"
+
+    def test_dock_badges(self) -> None:
+        d = deckd.Deck({"badges": {"Mail": {"running": True, "label": "4"}, "Messages": {"running": True, "label": "•"}}})
+        self.assertEqual((d.badges["Mail"].count, d.badges["Mail"].running, d.badges["Mail"].label), (4, True, "4"))
+        self.assertEqual(d.badges["Messages"].count, 0)
+        self.assertEqual(deckd.Deck({}).badges, {})
+
+    def test_a_tile_on_more(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.tile(more=True)
+        class Radar(deckd.Key):
+            title = "RADAR"
+
+        @ext.tile
+        class Now(deckd.Key):
+            title = "NOW"
+
+        deck = Deck(ext)
+        manifest = deck.start()
+        deck.stop()
+        self.assertEqual(manifest["more"], ["radar"])
+        self.assertEqual(manifest["tiles"], ["radar", "now"])
+
+    def test_a_page_that_stays(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.page
+        class Board(deckd.Page):
+            title = "BOARD"
+            stay = True
+
+            class Up(deckd.Key):
+                title = "UP"
+
+        @ext.page
+        class Tools(deckd.Page):
+            class Go(deckd.Key):
+                title = "GO"
+
+        deck = Deck(ext)
+        deck.start()
+        deck.send("page/open", {"page": "board"})
+        self.assertIs(deck.expect("page/set")["params"].get("stay"), True)
+        deck.send("page/open", {"page": "tools"})
+        self.assertNotIn("stay", deck.expect("page/set")["params"])
+        deck.stop()
+
+        ext2 = deckd.Extension()
+
+        @ext2.page
+        class Clock(deckd.Page):
+            def stay(self, deck):  # read as the other looks are, not taken as true for being a method
+                return False
+
+            class Now(deckd.Key):
+                title = "NOW"
+
+        deck2 = Deck(ext2)
+        deck2.start()
+        deck2.send("page/open", {"page": "clock"})
+        self.assertNotIn("stay", deck2.expect("page/set")["params"])
+        deck2.stop()
 
     def test_keys_made_in_code_are_named_by_their_title(self) -> None:
         prs = ["#11", "#12"]
@@ -651,9 +813,10 @@ class ExtensionTest(unittest.TestCase):
     def test_old_picture_files_are_tidied_and_closed_pages_forgotten(self) -> None:
         folder = os.path.join(self.home.name, ".deckd", "extensions", "sky")
         os.makedirs(folder)
-        week = 7 * 24 * 3600
-        files = {"aaaaaaaaaaaaaaaaaaaaaaaa.png": week + 60, "bbbbbbbbbbbbbbbbbbbbbbbb.gif": 60,
-                 "cccccccccccccccccccccccc.png.123.part": 7200, "notes.txt": week + 60}
+        day = 24 * 3600
+        files = {"aaaaaaaaaaaaaaaaaaaaaaaa.png": day + 60, "bbbbbbbbbbbbbbbbbbbbbbbb.gif": 60,
+                 "dddddddddddddddddddddddd.svg": day - 3600, "cccccccccccccccccccccccc.png.123.part": 7200,
+                 "notes.txt": day + 60}
         for name, age in files.items():
             path = os.path.join(folder, name)
             with open(path, "wb") as f:
@@ -664,7 +827,7 @@ class ExtensionTest(unittest.TestCase):
         deck = Deck(ext)
         deck.start()
         deck.expect("tiles/set")
-        self.assertEqual(sorted(os.listdir(folder)), ["bbbbbbbbbbbbbbbbbbbbbbbb.gif", "notes.txt"])
+        self.assertEqual(sorted(os.listdir(folder)), ["bbbbbbbbbbbbbbbbbbbbbbbb.gif", "dddddddddddddddddddddddd.svg", "notes.txt"])
         deck.send("page/open", {"page": "counter"})
         deck.expect("page/set")
         self.assertIn("counter/add-one", ext._handlers)

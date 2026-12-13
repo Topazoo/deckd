@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -503,6 +504,43 @@ func TestUsageKey(t *testing.T) {
 	}
 }
 
+// A used-up limit with extra usage on says EXTRA USAGE ON in amber in place of its row, once, and the bottom line still
+// says when the limit comes back. A gateway's spend limit is a BUDGET row first, with the dollars left. Each fits.
+func TestUsageKeyWithExtraUsageAndABudget(t *testing.T) {
+	week := time.Date(2026, 12, 8, 15, 0, 0, 0, time.Local)
+	five, used, over, limit := 40, 314.12, 520.0, 500.0
+	extraRow := face.Bar{Label: "EXTRA USAGE", Pct: 100, Warn: true, Reading: "ON"}
+	s := snapOf()
+	check := func(what string, u *live.Usage, rows []face.Bar, state string) {
+		t.Helper()
+		s.Usage = u
+		k := Layout(inp(t, s, NewMemory()))[9]
+		if !slices.Equal(k.Face.Bars, rows) || k.Face.State != state || k.Face.Lane != face.Quiet {
+			t.Errorf("%s: rows %+v, line %q", what, k.Face.Bars, k.Face.State)
+		}
+		if _, of := render.Draw(k.Face); len(of) > 0 {
+			t.Errorf("%s: words that do not fit: %+v", what, of)
+		}
+	}
+	check("week used up, extra usage on", &live.Usage{Pct: 100, ResetsAt: week, Extra: true},
+		[]face.Bar{extraRow}, "WEEK BACK TUE 3PM")
+	check("week used up, 5-hour not", &live.Usage{Pct: 100, ResetsAt: week, Five: &five, FiveResetsAt: t0.Add(2 * time.Hour), Extra: true},
+		[]face.Bar{{Label: "5H LIMIT", Pct: 40}, extraRow}, "WEEK BACK TUE 3PM")
+	full := 100
+	check("both used up: one row", &live.Usage{Pct: 100, ResetsAt: week, Five: &full, FiveResetsAt: t0.Add(2 * time.Hour), Extra: true},
+		[]face.Bar{extraRow}, "WEEK BACK TUE 3PM")
+	check("week used up, extra usage off", &live.Usage{Pct: 100, ResetsAt: week},
+		[]face.Bar{{Label: "WEEK LIMIT", Pct: 100, Warn: true}}, "WEEK BACK TUE 3PM")
+	thirty := 30
+	check("a budget, with the nearer limit", &live.Usage{Pct: 41, ResetsAt: week, Five: &thirty, FiveResetsAt: t0.Add(2 * time.Hour),
+		Spend: &live.Spend{Pct: 63, UsedUSD: &used, LimitUSD: &limit}},
+		[]face.Bar{{Label: "BUDGET", Pct: 63, Reading: "$185 LEFT"}, {Label: "WEEK LIMIT", Pct: 41}}, "")
+	check("a budget alone, gone over", &live.Usage{NoWeek: true, Spend: &live.Spend{Pct: 104, UsedUSD: &over, LimitUSD: &limit, ResetsAt: week}},
+		[]face.Bar{{Label: "BUDGET", Pct: 104, Warn: true, Reading: "$20 OVER"}}, "BUDGET RESETS TUE")
+	check("a budget before its dollars come", &live.Usage{NoWeek: true, Spend: &live.Spend{Pct: 12}},
+		[]face.Bar{{Label: "BUDGET", Pct: 12}}, "")
+}
+
 // A command a chat left is handed over: the line with "! " in front goes to the clipboard and the chat comes forward.
 func TestCommandsAreHandedToTheirChat(t *testing.T) {
 	s := snapOf(withGate(chat("aa01", "deploys", "decide", "RUN", time.Minute), "gh workflow run deploy-dev.yml --repo ledgerly/api -f ref=main", nil))
@@ -539,7 +577,7 @@ func TestAwayDisarmsEveryHold(t *testing.T) {
 var tapKinds = map[string]bool{"view": true, "back": true, "home": true, "page": true, "flash": true, "say": true, "clipstart": true,
 	"raise": true, "app": true, "url": true, "file": true, "copy": true, "handoff": true, "newchat": true, "resume": true, "sso": true, "refresh": true}
 var holdKinds = map[string]bool{"later": true, "leave": true, "gate": true, "awake": true, "awakeStop": true, "run": true, "runInChat": true,
-	"autoApprove": true, "autoApproveStop": true, "approveRun": true}
+	"autoApprove": true, "autoApproveStop": true, "approveRun": true, "profileBack": true}
 
 // Random snapshots on every page: layout never panics, every key draws without text that does not fit, a tap only
 // goes, opens or copies, and a hold is one of the three that change something, with its time.
@@ -898,5 +936,28 @@ func TestAWaitingChatKeyHoldsToSetItAside(t *testing.T) {
 				t.Fatalf("working chat has a hold: %+v", k.Hold)
 			}
 		}
+	}
+}
+
+// MORE ends with the way off deckd's profile: a hold, with a tap that says so.
+func TestMoreHasAWayBackToThePreviousProfile(t *testing.T) {
+	x := inp(t, snapOf(), NewMemory())
+	x.View = View{Name: "more"}
+	var found *Key
+	for p := 0; p < 4 && found == nil; p++ {
+		x.View.Page = p
+		for _, k := range Layout(x) {
+			if k.Ident == "more:profile:back" {
+				k := k
+				found = &k
+			}
+		}
+	}
+	if found == nil {
+		t.Fatal("no PREVIOUS PROFILE key on MORE")
+	}
+	if found.Face.Name != "PREVIOUS PROFILE" || found.Hold == nil || found.Hold.Kind != "profileBack" || found.HoldMs != int(DoHold.Milliseconds()) ||
+		found.Tap == nil || found.Tap.Kind != "say" {
+		t.Fatalf("PREVIOUS PROFILE: %+v", found)
 	}
 }

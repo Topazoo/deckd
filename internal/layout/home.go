@@ -3,6 +3,7 @@ package layout
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -56,11 +57,11 @@ func RegisterTile(name string, t Tile) {
 
 // RegisterTileFamily adds every tile named prefix:name: tile makes the tile for the name after the colon. It is how
 // an extension's tiles are named in the grid ("weather:now"), as script and link keys are. Like a tile, a prefix is
-// registered once, from init; it has no colon, and script and link are deckd's own.
+// registered once, from init; it has no colon, and script, link, app and page are deckd's own.
 func RegisterTileFamily(prefix string, tile func(name string) Tile) {
 	tileMu.Lock()
 	defer tileMu.Unlock()
-	if prefix == "" || strings.Contains(prefix, ":") || prefix == "script" || prefix == "link" {
+	if prefix == "" || strings.Contains(prefix, ":") || config.ReservedName(prefix) {
 		panic("layout: " + strconv.Quote(prefix) + " cannot name a family of tiles")
 	}
 	if _, dup := families[prefix]; dup {
@@ -81,7 +82,7 @@ func Tiles() []string {
 		out = append(out, p+":<name>")
 	}
 	sort.Strings(out)
-	return append(out, "link:<name>", "script:<name>")
+	return append(out, "app:<name>", "folder:<name>", "launcher:<name>", "link:<name>", "page:<name>", "script:<name>")
 }
 
 func tile(name string) (Tile, bool) {
@@ -90,6 +91,18 @@ func tile(name string) (Tile, bool) {
 	}
 	if link, ok := strings.CutPrefix(name, "link:"); ok && link != "" {
 		return linkTile(link), true
+	}
+	if app, ok := strings.CutPrefix(name, "app:"); ok && app != "" {
+		return appTile(app), true
+	}
+	if pg, ok := strings.CutPrefix(name, "page:"); ok && pg != "" {
+		return pageTile(pg), true
+	}
+	if l, ok := strings.CutPrefix(name, "launcher:"); ok && l != "" {
+		return launcherTile(l), true
+	}
+	if f, ok := strings.CutPrefix(name, "folder:"); ok && f != "" {
+		return folderTile(f), true
 	}
 	tileMu.RLock()
 	defer tileMu.RUnlock()
@@ -371,6 +384,17 @@ func init() {
 	RegisterTile("sites", one(sitesKey))
 	RegisterTile("artifacts", one(artifactsKey))
 	RegisterTile("more", one(moreKey))
+	// MORE's own keys, which a grid may put on home too; MORE then leaves them out (customization review, S3).
+	RegisterTile("awake", one(awakeKey))
+	for name, k := range map[string]func(Input) (Key, bool){"gallery": galleryKey, "meetings": meetingsKey, "log": logKey,
+		"settings": settingsKey, "autoapprove": autoKey} {
+		RegisterTile(name, one(func(in Input) Key {
+			if key, ok := k(in); ok {
+				return key
+			}
+			return blank()
+		}))
+	}
 }
 
 // one makes a single-key tile.
@@ -565,28 +589,57 @@ func usageKey(in Input) Key {
 	// A limit whose reset time has passed is left out until new figures come: the last ones can still say 100%, and
 	// the key said 5H BACK 9AM at 10 AM (audit 2026-12-08).
 	reset := func(at time.Time) bool { return !at.IsZero() && !in.Now.Before(at) }
-	fiveOn, weekOn := u.Five != nil && !reset(u.FiveResetsAt), !reset(u.ResetsAt)
-	if !fiveOn && !weekOn {
+	fiveOn, weekOn := u.Five != nil && !reset(u.FiveResetsAt), !u.NoWeek && !reset(u.ResetsAt)
+	spend := u.Spend
+	if spend != nil && reset(spend.ResetsAt) {
+		spend = nil
+	}
+	if !fiveOn && !weekOn && spend == nil {
 		k.Face = face.Key{Kind: face.Tile, Icon: "sparkle", Name: "CLAUDE USE", State: "LIMITS RESET", Mark: mark, Lane: face.Quiet}
 		return k
 	}
 	// Both limits, each in its own row and place, under CLAUDE USED: readers asked whether 36% was used or left,
 	// and read the switch from the weekly number to the 5-hour one as a jump. Near a limit its row turns amber
-	// (no fill: nothing to press; red stays for what a press fixes).
+	// (no fill: nothing to press; red stays for what a press fixes). A gateway's spend limit has a row of its own,
+	// first, with the nearer of the two limits under it.
 	var bars []face.Bar
+	if spend != nil {
+		bars = append(bars, spendBar(spend))
+		if fiveOn && weekOn {
+			fiveOn, weekOn = *u.Five > u.Pct, *u.Five <= u.Pct
+		}
+	}
+	// A limit used up while extra usage is on no longer stops Claude: it goes on at a cost. One amber row says
+	// EXTRA USAGE ON in place of the limits that are used up, and the bottom line still says when they come back.
+	extra := false
+	row := func(label string, pct int) {
+		if pct >= 100 && u.Extra {
+			if !extra {
+				bars = append(bars, face.Bar{Label: "EXTRA USAGE", Pct: 100, Warn: true, Reading: "ON"})
+			}
+			extra = true
+			return
+		}
+		bars = append(bars, face.Bar{Label: label, Pct: pct, Warn: pct >= UsageWarn})
+	}
 	if fiveOn {
-		bars = append(bars, face.Bar{Label: "5H LIMIT", Pct: *u.Five, Warn: *u.Five >= UsageWarn})
+		row("5H LIMIT", *u.Five)
 	}
 	if weekOn {
-		bars = append(bars, face.Bar{Label: "WEEK LIMIT", Pct: u.Pct, Warn: u.Pct >= UsageWarn})
+		row("WEEK LIMIT", u.Pct)
 	}
 	// The bottom line is about the limit nearer its end: when it resets, or when Claude is back.
 	pct, resets, which := u.Pct, u.ResetsAt, "WEEK"
 	if fiveOn && (!weekOn || *u.Five > u.Pct) {
 		pct, resets, which = *u.Five, u.FiveResetsAt, "5H"
 	}
+	if !fiveOn && !weekOn { // a spend limit alone
+		pct, resets, which = spend.Pct, spend.ResetsAt, "BUDGET"
+	}
 	line := ""
 	switch {
+	case which == "BUDGET" && pct >= UsageWarn: // a spend limit resets; whether Claude stops at it is the gateway's
+		line = fitWords(19, which+" "+resetWords(resets, in.Now), resetWords(resets, in.Now))
 	case pct >= 100:
 		line = fitWords(19, which+" "+backWords(resets, in.Now), backWords(resets, in.Now))
 	case pct >= UsageWarn:
@@ -599,6 +652,20 @@ func usageKey(in Input) Key {
 	}
 	k.Face = f
 	return k
+}
+
+// spendBar is a gateway spend limit's row, BUDGET: the dollars left (or over) when Claude Code has them, else the share
+// used.
+func spendBar(s *live.Spend) face.Bar {
+	b := face.Bar{Label: "BUDGET", Pct: s.Pct, Warn: s.Pct >= UsageWarn}
+	if s.UsedUSD != nil && s.LimitUSD != nil {
+		if left := *s.LimitUSD - *s.UsedUSD; left >= 0 {
+			b.Reading = fmt.Sprintf("$%d LEFT", int(left))
+		} else {
+			b.Reading = fmt.Sprintf("$%d OVER", int(math.Ceil(-left)))
+		}
+	}
+	return b
 }
 
 // UsageWarn is the share of a Claude limit at which CLAUDE USE shows amber words (no fill: nothing to press).
@@ -681,8 +748,9 @@ func linkTile(name string) Tile {
 		if !ok {
 			return blank()
 		}
-		return Key{Face: face.Key{Kind: face.Tile, Icon: l.Icon, Name: l.Name, State: l.State, Mark: face.MarkOut, Lane: face.Quiet},
-			Tap: &Action{Kind: "url", URL: l.URL, Label: l.Name}, Ident: "link:" + name}
+		k := linkKey(l, "")
+		k.Ident = "link:" + name
+		return k
 	})
 }
 

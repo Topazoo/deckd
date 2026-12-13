@@ -23,7 +23,7 @@ import (
 // twice stops deckd as it starts, naming it.
 func RegisterTile(name string, keys func(s State, n int) []Key) {
 	layout.RegisterTile(name, layout.TileFunc(func(in layout.Input, n int) []layout.Key {
-		return toKeys(keys(stateOf(in), n))
+		return toKeys(keys(stateOf(in), n), in)
 	}))
 }
 
@@ -33,9 +33,16 @@ func RegisterTile(name string, keys func(s State, n int) []Key) {
 // which deckd's own keys use; anything else stops deckd as it starts, naming it.
 func RegisterTiles(prefix string, keys func(name string, s State, n int) []Key) {
 	layout.RegisterTileFamily(prefix, func(name string) layout.Tile {
-		return layout.TileFunc(func(in layout.Input, n int) []layout.Key { return toKeys(keys(name, stateOf(in), n)) })
+		return layout.TileFunc(func(in layout.Input, n int) []layout.Key { return toKeys(keys(name, stateOf(in), n), in) })
 	})
 }
+
+// SetMoreTiles lists tiles of Go code on MORE (layout.SetMoreTiles), after MORE's own keys.
+func SetMoreTiles(names []string) { layout.SetMoreTiles("", names) }
+
+// SetStays says whether a page stays on show until a press leaves it, where a page goes home a minute after the last
+// press (layout.Stays).
+func SetStays(name string, stay bool) { layout.SetStays(name, stay) }
 
 // SetReplaces puts tiles of Go code in the spot of deckd's keys on the home deckd lays out (layout.SetReplaces).
 func SetReplaces(tiles map[string]string) { layout.SetReplaces("", tiles) }
@@ -45,7 +52,7 @@ func SetReplaces(tiles map[string]string) { layout.SetReplaces("", tiles) }
 func RegisterPage(name string, page func(s State) (title, state string, keys []Key)) {
 	layout.RegisterPage(name, func(in layout.Input) (string, string, []layout.Key) {
 		title, state, keys := page(stateOf(in))
-		return title, state, toKeys(keys)
+		return title, state, toKeys(keys, in)
 	})
 }
 
@@ -99,12 +106,32 @@ func runnerOf(env *actions.Env) func(ctx context.Context, name string, args ...s
 	}
 }
 
-func toKeys(keys []Key) []layout.Key {
+func toKeys(keys []Key, in layout.Input) []layout.Key {
 	out := make([]layout.Key, 0, len(keys))
 	for _, k := range keys {
-		out = append(out, toKey(k))
+		lk := toKey(k)
+		lk.Tap, lk.Hold, lk.DoubleTap = chatAction(lk.Tap, in), chatAction(lk.Hold, in), chatAction(lk.DoubleTap, in)
+		out = append(out, lk)
 	}
 	return out
+}
+
+// chatAction makes a chat action a raise of the chat's tab, which deckd finds by the chat's ID in what it sees, so
+// code that names a chat never names a terminal. A chat deckd does not see, or one with no tab, says so on a tap.
+func chatAction(a *layout.Action, in layout.Input) *layout.Action {
+	if a == nil || a.Kind != kindChat {
+		return a
+	}
+	for _, s := range in.Snap.Sessions {
+		if s.ID == a.ID && s.Tty != "" {
+			label := a.Label
+			if label == "" {
+				label = "raise " + s.Name
+			}
+			return &layout.Action{Kind: "raise", Tty: s.Tty, Session: s.ID, Label: label}
+		}
+	}
+	return &layout.Action{Kind: "say", Lines: []string{"THAT CHAT", "HAS NO TAB"}}
 }
 
 // toKey is a key as the deck runs it.
@@ -147,6 +174,8 @@ func toFace(f Face) face.Key {
 		k.Kind = face.Dial
 	case Levels:
 		k.Kind = face.Levels
+	case Logo: // a button whose picture is the point: drawn large, its words one line under it
+		k.Logo = true
 	}
 	gaugeOf(f, &k)
 	if k.Kind == face.Tile || k.Kind == face.Picture { // a count and a label show no picture
@@ -299,6 +328,12 @@ func stateOf(in layout.Input) State {
 	g := in.Apps.Granola
 	s.Granola = &Granola{Installed: g.Installed, CanTell: g.Known, Recording: g.Recording, Since: g.Since}
 	s.Slack = &Slack{Running: in.Apps.Slack.Running, Badge: in.Apps.Slack.Badge}
+	for app, b := range in.Apps.Badges {
+		if s.Badges == nil {
+			s.Badges = map[string]Badge{}
+		}
+		s.Badges[app] = Badge{Running: b.Running, Label: b.Label}
+	}
 	for _, t := range in.Apps.Browser.Tabs {
 		s.Tabs = append(s.Tabs, Tab{Browser: t.App, ID: t.Ref(), Title: t.Title, Link: t.URL, Front: t.Front, Pinned: t.Pinned})
 	}
@@ -334,7 +369,7 @@ func usageOf(in layout.Input) *Usage {
 		five := *u.Five
 		out.FiveHour = &five
 	}
-	if !passed(u.ResetsAt) {
+	if !u.NoWeek && !passed(u.ResetsAt) {
 		week := u.Pct
 		out.Week = &week
 	}

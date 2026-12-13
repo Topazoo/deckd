@@ -34,6 +34,10 @@ type Output struct {
 	Open  string `json:"open"`
 	Copy  string `json:"copy"`
 	Armed bool   `json:"armed"`
+	// Icon and Image draw the key as a button with a picture: one of deckd's icons by name, or a picture (a full path,
+	// ~/, an https address or a data:image address). Neither is a command.
+	Icon  string `json:"icon"`
+	Image string `json:"image"`
 }
 
 // Result is a script's last run.
@@ -61,6 +65,9 @@ func New(cfg *config.Config, kick func()) *Runner {
 // Start runs the scripts until ctx ends.
 func (r *Runner) Start(ctx context.Context) {
 	for name, s := range r.cfg.Scripts {
+		if s.HoldOnly() { // a key whose hold runs a command: nothing to run on a timer
+			continue
+		}
 		go r.loop(ctx, name, s)
 	}
 }

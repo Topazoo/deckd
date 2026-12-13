@@ -157,7 +157,8 @@ their full path: the Stream Deck app starts deckd with a short PATH. `deck.Progr
 ### 2. A home key
 
 `deck.Tile(name, draw)` puts a key on home where the grid names it (`deck.Replaces(name, deck.Plans)` puts it where
-PLANS is on the home deckd lays out, when your settings lay out none); `draw` works out the key each time the deck draws
+PLANS is on the home deckd lays out, when your settings lay out none, and `deck.OnMore(name)` lists it on MORE too, for
+a key that needs no spot on home); `draw` works out the key each time the deck draws
 it, from what deckd sees (`deck.Deck`: the chats, the chats that wait on you, the pull requests, the commands chats
 offered, Claude's use, the AWS sign-in, the call, Granola, Slack, the browser tabs, the day's meetings, the Mac, and
 what sources published; the same values deckd's own keys are drawn from).
@@ -182,10 +183,10 @@ A `deck.Key`:
 | `Title` | its words, at most two lines; deckd picks the size and never cuts a word, so shorten text you do not control (a volume or branch name) |
 | `Subtitle` | the bottom line |
 | `Icon` | an icon's name; `deck.Icons()` lists the 58 there are, so check before you plan a key around one |
-| `Image` | a picture where the icon would go: a file, an https address, or `deck.ImageOf(img)` for one your code drew. An animated GIF plays at its own speed |
+| `Image` | a picture where the icon would go: a file, an https address, or `deck.ImageOf(img)` for one your code drew. An animated GIF plays at its own speed. Draw it at `deck.IconPixels` (58), `deck.KeyPixels` (144) for a whole key, or `deck.BlockPixels(wide, tall)` across keys |
 | `Animation` | `&deck.Animation{Frames: ..., Fps: 12}`: pictures shown in turn, which deckd plays, and sends to the device only when the frame changes |
 | `Answer` | what a press that worked shows where the icon was, in place of deckd's check, with `OnPress`'s word under it: a `*deck.Animation`, of one frame for a picture, played from its first frame |
-| `Style` | `deck.Button` (the default: an icon or a picture, the title and the bottom line, in a box), `deck.Number` (the title set large, with what it counts as the bottom line), `deck.Note` (words on black, no box: information, not a button), `deck.Picture` (a picture or an animation across the whole key), or a gauge: `deck.Meter` (the title, the reading set large, a bar), `deck.Dial` (the same on an arc) or `deck.Levels` (vertical bars) |
+| `Style` | `deck.Button` (the default: an icon or a picture, the title and the bottom line, in a box), `deck.Number` (the title set large, with what it counts as the bottom line), `deck.Note` (words on black, no box: information, not a button), `deck.Picture` (a picture or an animation across the whole key), or a gauge: `deck.Meter` (the title, the reading set large, a bar), `deck.Dial` (the same on an arc) or `deck.Levels` (vertical bars); `deck.Logo` (the picture or icon large, about 96 px, the title as one line under it) |
 | `Status` | the key's colour, which always means a state (below) |
 | `Dim`, `Spin` | drawn at about half brightness, for seen or not for now; its icon turning, for something running |
 | `Progress`, `Loading` | a gauge: `deck.Share(0.42)`, from 0 to 1, which a `Meter` or `Dial` fills to and a `Button` draws round its edge; or `Loading` while it cannot tell how far along it is. deckd eases it from one value to the next |
@@ -195,13 +196,14 @@ A `deck.Key`:
 | `Levels`, `Segments`, `Peaks` | a `Levels` key's bars from 0 to 1, left to right; drawn as blocks, as an LED meter's; with a cap at each bar's recent highest. Named over a rectangle of a `deck.Layout`, the key stands across those keys |
 | `Opens` | a tap opens one of your pages, with a chevron in the corner |
 | `Link`, `Copy` | a tap opens an https address (with an arrow in the corner), or puts text on the clipboard |
+| `Chat` | a tap brings a chat's Terminal tab forward, by its `ID` from `Deck.Chats`; deckd finds the tab |
 | `OnPress` | a tap runs it; it returns a word the key shows for a moment, such as ADDED, or "" for none. A press that changed the key itself shows the change instead |
 | `OnHold` | a completed hold runs it: for anything that changes something. With no `Subtitle`, the key says HOLD 1 SECOND |
 | `OnDoubleTap` | two taps in a row run it, in place of `OnPress` twice; it may return a word. deckd waits a moment after a tap on a key with one, so its `OnPress` runs that much later |
 | `HoldFor` | how long the hold takes: one second when 0, five at most |
 | `ID` | what the key is about, unique on its page: a tile's is its name, and a page key's is made from its title when empty. When the key in a place gets another id, deckd ignores taps on it for a moment, so give `ID` to a key whose words change but whose subject does not (a count in the title), or the other way round |
 
-A tap does one thing: `Opens`, `Link`, `Copy` or `OnPress`.
+A tap does one thing: `Opens`, `Link`, `Copy`, `Chat` or `OnPress`.
 
 The statuses:
 
@@ -216,8 +218,10 @@ The statuses:
 | `deck.Warning` | amber words, no fill | nothing to press, but close to a limit (a low battery) |
 | `deck.Alert` | red words, no fill | nothing to press, but worth knowing |
 
-The icons are Phosphor Icons, bold weight, in `internal/render/icons`. To add one, copy its `-bold.svg` file from
-`@phosphor-icons/core` there without the `-bold` suffix, in a pull request to deckd. A name that is not there draws
+The icons are Phosphor Icons, bold weight, in `internal/render/icons`. To add one for everyone, copy its `-bold.svg`
+file from `@phosphor-icons/core` there without the `-bold` suffix, in a pull request to deckd; to add one for yourself,
+put it in `~/.config/deckd/icons` as `<name>.svg`, and keys and settings take it by that name (`deckd doctor` lists
+every icon). A name that is not there draws
 nothing, and `deck.Problems` reports it (see Testing).
 
 When the key in a place gets another `ID`, deckd ignores taps on it for 400 ms and holds for 1.5 s, so a press meant
@@ -312,9 +316,20 @@ and `"script:deploy"` in the grid. What the program prints (every field optional
 ```
 
 `lane` is one of `decide`, `stall`, `turn`, `work`, `ok`, `notice`, `warn`, `quiet`, or a library's name for one
-(`your-turn`, `busy`, `stuck`, `done`, `alert`, `warning`, `idle`). A tap opens `open` (an https link) or copies
-`copy`. A hold runs the settings' `hold.run`, and only while the program says `"armed": true`. The program's output
+(`your-turn`, `busy`, `stuck`, `done`, `alert`, `warning`, `idle`). With `"icon"` (one of deckd's icons by name) or
+`"image"` (a picture: a full path, `~/`, an https address or a `data:image` address, in any format deckd reads), the
+key is a button with that picture, `name` its words and `state` its line; `head` and `right` are not shown then. A tap
+opens `open` (an https link) or copies `copy`. A hold runs the settings' `hold.run`, and only while the program says
+`"armed": true`. The program's output
 can never name a command to run: only your settings can.
+
+A key that only runs a command of yours needs no program: give the script a `hold` and no `command`, and a `title` and
+`icon` if you like. It is always armed, a tap says to hold, and a hold runs the command:
+
+```json
+{"scripts": {"dark": {"title": "DARK MODE", "icon": "monitor-arrow-up",
+  "hold": {"run": ["/usr/bin/osascript", "-e", "tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode"], "label": "dark mode"}}}}
+```
 
 ## A browser
 

@@ -20,8 +20,9 @@ tile("hello", (deck) => ({                   // on home, where the grid names it
 run();
 ```
 
-Put `deckd.mjs` next to your file, then name your file in deckd's settings (`~/.config/deckd/config.json`) and its
-key in the grid:
+Put `deckd.mjs` next to your file (take it from the release your deckd is, as `deckd doctor`'s version line says: a
+newer library may ask for what an older deckd does not have), then name your file in deckd's settings
+(`~/.config/deckd/config.json`) and its key in the grid:
 
 ```json
 {
@@ -46,6 +47,8 @@ change to the settings starts deckd again, with your file, and saving your file 
 `deckd doctor` says whether it started and what it adds. One key needs no grid of your own:
 `"place": {"hello:hello": "plans"}` in the settings puts it where PLANS is on the home deckd lays out (`"blank"`: the
 first empty spot), and `tile("hello", draw, { replaces: Plans })` asks for that spot from your code.
+A key that needs no spot on home can live on MORE: `tile("radar", draw, { more: true })` lists it there, after
+MORE's own keys.
 Once `run()` runs, `console.log` writes to deckd's log (`~/.deckd/deckd.log`).
 
 ## A page
@@ -75,7 +78,8 @@ A tap on the COUNTED key opens the page: BACK, COUNTER with its line, ADD ONE an
 
 ![The example's COUNTER page: BACK, its title with how many chats wait, ADD ONE, and RESET on a hold](../../docs/media/sdk-page.png)
 
-More keys than fit get NEXT. A page for one of many things takes arguments: a key with
+More keys than fit get NEXT. A page goes home a minute after the last press; `stay: true` in what the page's
+function returns keeps it on show until a press leaves it, for a dashboard or a timer. A page for one of many things takes arguments: a key with
 `opens: week.with({ city: "north" })` opens the week page, and the page's function gets them as its second
 argument: `page<{ city: string }>("week", (deck, args) => ({ title: (args.city ?? "north").toUpperCase(), keys:
 [...] }))`. The type in angle brackets is what `.with` takes; `args` holds what the key gave, so a key that opens the
@@ -173,10 +177,10 @@ across those keys. `colors` gives a gauge colours of its own, from empty to full
 | --- | --- |
 | `title`, `subtitle` | its words (two lines at most; deckd picks the size and never cuts a word) and its bottom line |
 | `icon` | one of deckd's icons by name, such as `plus-circle` (the files in `internal/render/icons`) |
-| `image` | a picture where the icon would go: a path, an https address, or PNG, JPEG or GIF bytes. An animated GIF plays at its own speed |
+| `image` | a picture where the icon would go: a path (one that is not full, or `~/`, is next to your script), a `file:` URL, an https address, SVG markup, or PNG, JPEG or GIF bytes. An animated GIF plays at its own speed |
 | `animation` | `{ frames: [...], fps: 12 }`: pictures shown in turn, which deckd plays, so they are smooth however busy Node is |
 | `answer` | what a press that worked shows where the icon was, in place of deckd's check, with `onPress`'s word under it: a picture, or `{ frames: [...], fps }` deckd plays from its first frame |
-| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)) |
+| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)); `"logo"` (the picture or icon large, about 96 px, the title as one line under it) |
 | `status` | the key's colour, which means a state: `"idle"` (the default), `"your-turn"`, `"decide"`, `"busy"`, `"stuck"`, `"done"`, `"alert"`, `"warning"` |
 | `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
 | `progress` | a gauge, from 0 to 1, or `LOADING`: a `"meter"` or `"dial"` fills to it, a `"button"` draws it round its edge |
@@ -186,6 +190,7 @@ across those keys. `colors` gives a gauge colours of its own, from empty to full
 | `levels`, `segments`, `peaks` | a `"levels"` key's bars from 0 to 1, left to right; drawn as blocks, as an LED meter's; with a cap at each bar's recent highest |
 | `opens` | a tap opens one of your pages: what `page(...)` returns |
 | `link`, `copy` | a tap opens an https address, or puts text on the clipboard |
+| `chat` | a tap brings a chat's Terminal tab forward: a chat from `deck.chats`, or its `id` |
 | `onPress` | a tap runs it; it may return a word for the key, or a promise of one, shown unless the press changed the key itself (then the change is the answer) |
 | `onHold` | a one-second hold runs it: for anything that changes something. deckd refuses it on a tap, whatever your code says |
 | `onDoubleTap` | two taps in a row run it, in place of `onPress` twice; it may return a word. deckd waits a moment after a tap on a key with one, so its `onPress` runs that much later |
@@ -193,9 +198,14 @@ across those keys. `colors` gives a gauge colours of its own, from empty to full
 | `refresh` | draw the key again every so many seconds, for a key that shows time passing |
 | `id` | what the key is about, unique on its page: a tile's is its name, and a page key's is made from its title when not given (`MERGE #12` is `merge-12`). Give `id` to a key whose words change but whose subject does not, or the other way round: deckd ignores taps on a place for a moment when its key's id changes |
 
-A tap does one thing: `opens`, `link`, `copy` or `onPress`. A name that is not in the table makes the key show TILE
+A tap does one thing: `opens`, `link`, `copy`, `chat` or `onPress`. A name that is not in the table makes the key show TILE
 FAILED, and deckd's log names the ones that are. `png(width, height, pixels)` makes PNG bytes from RGBA pixels,
 enough to draw a picture in plain JavaScript.
+
+Draw pictures at deckd's sizes: `KEY` (144) square for a whole key, `ICON` (58) for a button's picture, or
+`ICON_WITH_LINE` (46) when it has a bottom line, and `block(wide, tall)` for one across several keys and the gaps
+between them, `{ width: 468, height: 468 }` for 3 x 3. A Stream Deck MK.2 shows a key at half those sizes, so keep
+lines at least 2 px wide.
 
 ## What a key reads
 
@@ -227,6 +237,7 @@ In a Meet call with the mic off and Granola recording, with the key in the middl
 | `call` | `app`, `inCall`, `link`, `mic`, `camera`, `hand`, `sharing`, `canLeave`, `since`, `problem` |
 | `granola` | `installed`, `canTell`, `recording`, `since` |
 | `slack` | `running`, `badge` |
+| `badges` | the Dock badges of the apps the deck has keys for, by the app's name: `running`, `label`, `count` |
 | `tabs` | `browser`, `id`, `title`, `link`, `front`, `pinned` |
 | `meetings` | the next day's meetings: `title`, `start`, `end`, `link` |
 | `mac` | `micKnown`, `micMuted`, `awakeUntil` |

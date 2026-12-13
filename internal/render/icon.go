@@ -4,7 +4,11 @@ import (
 	"embed"
 	"fmt"
 	"image/color"
+	"io/fs"
 	"math"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,19 +35,53 @@ const (
 	svgTail = `"/></svg>`
 )
 
-// Icons returns the names of the icons the renderer can draw.
+// UserIcons is a folder of icons of your own, each <name>.svg in the same form as deckd's (one path on a 256 x 256
+// grid, as Phosphor's bold icons come), drawn by that name where deckd has no icon of it. "" for none. Set at start;
+// an icon is read once a run.
+var UserIcons string
+
+// Icons returns the names of the icons the renderer can draw: deckd's, then yours.
 func Icons() []string {
-	ents, err := iconFiles.ReadDir("icons")
-	if err != nil {
-		return nil
-	}
 	var out []string
-	for _, e := range ents {
-		if n, ok := strings.CutSuffix(e.Name(), ".svg"); ok {
+	ents, err := iconFiles.ReadDir("icons")
+	if err == nil {
+		for _, e := range ents {
+			if n, ok := strings.CutSuffix(e.Name(), ".svg"); ok {
+				out = append(out, n)
+			}
+		}
+	}
+	if UserIcons == "" {
+		return out
+	}
+	mine, err := os.ReadDir(UserIcons)
+	if err != nil {
+		return out
+	}
+	for _, e := range mine {
+		if n, ok := strings.CutSuffix(e.Name(), ".svg"); ok && e.Type().IsRegular() && iconName(n) && !slices.Contains(out, n) {
 			out = append(out, n)
 		}
 	}
 	return out
+}
+
+// iconName is a name an icon may have: no path in it.
+func iconName(n string) bool { return n != "" && !strings.ContainsAny(n, "/\\.") }
+
+// readIcon is an icon's file: deckd's own, else one of yours (at most 64 KB).
+func readIcon(name string) ([]byte, error) {
+	if raw, err := iconFiles.ReadFile("icons/" + name + ".svg"); err == nil {
+		return raw, nil
+	}
+	if UserIcons == "" || !iconName(name) { // a name that could reach outside the folder is no icon of yours
+		return nil, fs.ErrNotExist
+	}
+	p := filepath.Join(UserIcons, name+".svg")
+	if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() || fi.Size() > 64<<10 {
+		return nil, fs.ErrNotExist
+	}
+	return os.ReadFile(p) // #nosec G304 G703 -- your own icons folder, and a name with no / \ or . in it
 }
 
 // iconOps returns an icon's outline in grid units, read on first use.
@@ -56,10 +94,10 @@ func iconOps(name string) ([]pathOp, error) {
 	if ops, ok := iconCache[name]; ok {
 		return ops, nil
 	}
-	if name == "" || strings.ContainsAny(name, "/\\.") {
+	if !iconName(name) {
 		return nil, fmt.Errorf("icon name %q", name)
 	}
-	raw, err := iconFiles.ReadFile("icons/" + name + ".svg")
+	raw, err := readIcon(name)
 	if err != nil {
 		return nil, fmt.Errorf("no icon %q", name)
 	}

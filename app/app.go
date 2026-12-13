@@ -211,7 +211,7 @@ func frame(args []string) int {
 	fs := flag.NewFlagSet("frame", flag.ExitOnError)
 	wait := fs.Duration("wait", 12*time.Second, "how long to watch before drawing (GitHub's first read takes a few seconds)")
 	out := fs.String("out", "deck.png", "where to write the picture")
-	view := fs.String("view", "home", "a page: home, chats, closed, prs, plans, commands, newchat, docs, sites, artifacts, more; or pr:<owner/repo#n>, plan:<command>; an extension's page as <extension>:<page>[:<id>]")
+	view := fs.String("view", "home", "a page: home, chats, closed, prs, plans, commands, newchat, docs, sites, artifacts, more; or pr:<owner/repo#n>, plan:<command>; an extension's page as <extension>:<page>[:<id>]; a page of your settings as page:<name>")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
 	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
 	cfg := setup(logf)
@@ -904,6 +904,8 @@ func doctor() int {
 	}
 	fmt.Printf("     %-16s %s\n", "actions", strings.Join(actions.Kinds(), ", "))
 	fmt.Printf("     %-16s %s\n", "tiles", strings.Join(layout.Tiles(), ", "))
+	render.UserIcons = userIcons()
+	fmt.Printf("     %-16s %s (yours go in %s, one path on a 256 grid each)\n", "icons", strings.Join(render.Icons(), ", "), userIcons())
 	if bad > 0 {
 		return 1
 	}
@@ -979,6 +981,14 @@ func deviceProfiles(say func(ok bool, what, detail string)) {
 	if err != nil {
 		return
 	}
+	if smart, err := device.SmartProfiles(filepath.Join(home, "Library", "Application Support", "com.elgato.StreamDeck", "ProfilesV3")); err == nil && len(smart) > 0 {
+		names := make([]string, 0, len(smart))
+		for _, p := range smart {
+			names = append(names, fmt.Sprintf("%q (%s)", clipWord(p.Name), clipWord(p.App)))
+		}
+		fmt.Printf("     %-16s %s take the deck while their app is in front; deckd's keys come back with the next app\n",
+			"smart profiles", strings.Join(names, ", "))
+	}
 	for _, p := range defaults {
 		if p.Keys > 0 {
 			say(true, "default profile", fmt.Sprintf("%q, with %d deckd keys: the app keeps deckd's keys when apps change",
@@ -988,6 +998,18 @@ func deviceProfiles(say func(ok bool, what, detail string)) {
 		say(false, "default profile", fmt.Sprintf("%q holds no deckd keys, and the app shows it in place of deckd's whenever "+
 			"the app in front changes: make deckd's profile the default in the Stream Deck app", clipWord(p.Name)))
 	}
+}
+
+// placeList is places as doctor writes them: "1, 2 and 15".
+func placeList(places []int) string {
+	words := make([]string, len(places))
+	for i, p := range places {
+		words[i] = strconv.Itoa(p)
+	}
+	if len(words) == 1 {
+		return words[0]
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
 type verdict struct {
@@ -1010,6 +1032,12 @@ func profileVerdicts(ds []device.DeviceProfile) []verdict {
 		switch {
 		case d.Keys > 0:
 			v = verdict{true, fmt.Sprintf("%s is set to %q, with %d deckd keys", d.Device, d.Profile, d.Keys)}
+			if len(d.Missing) > 0 { // another action holds these places: deckd lays out 15 and draws nothing there
+				v.detail += fmt.Sprintf("; places %s hold something else, where deckd draws nothing", placeList(d.Missing))
+				if slices.Contains(d.Missing, 1) {
+					v.detail += " (BACK is at place 1 on every page)"
+				}
+			}
 		case drawn != "":
 			v = verdict{true, fmt.Sprintf("%s is set to %q, with no deckd keys; deckd draws on %s", d.Device, d.Profile, drawn)}
 		case d.Err != "":
@@ -1176,7 +1204,9 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	})
+	leave := takeHandOver(dir, time.Now()) // the decks the last run left on another profile, if it started deckd again
 	r := device.New(device.Config{
+		LeaveAlone:   leave,
 		Quiet:        deckSeen(&quiet, logf, hub, desk),
 		Ext:          extOf(scriptRunner.Results, extSources.Values),
 		Apps:         desk.State,
@@ -1252,10 +1282,17 @@ func plugin(args []string) int {
 	}()
 	err = conn.Read(ctx, r.Handle)
 	logf("stop: %v", err)
+	// A write the app did not take in time closed the socket. The app starts deckd again only after status 2, so a
+	// plain stop here left the deck dark until someone restarted the plugin (plugins review of 2026-12-12). A socket the
+	// app closed itself, quitting or stopping the plugin, ends the run as before.
+	if stall := conn.Stalled(); stall != nil && again.CompareAndSwap(false, true) {
+		logf("stopping so the Stream Deck app starts deckd again: the app took no message for %s (%v)", device.WriteTimeout(), stall)
+	}
 	r.SaveMemory(spots)
 	cancel() // the extensions are asked to stop, and given a moment to
 	exts.Wait()
 	if again.Load() {
+		saveHandOver(dir, r.OnOtherProfiles(), time.Now())
 		return startAgainStatus
 	}
 	return 0
@@ -1377,7 +1414,7 @@ func runInChatWord(cfg *config.Config) string {
 func frameView(view string, cfg *config.Config) layout.View {
 	v := layout.View{Name: view, Entered: time.Now()}
 	name, rest, ok := strings.Cut(view, ":")
-	if !ok {
+	if !ok || name == "page" { // page:<name> is a page of the settings, by its whole name
 		return v
 	}
 	if _, isExt := cfg.Extensions[name]; isExt {
@@ -1416,7 +1453,16 @@ func pictureStore(cfg *config.Config, ready func(), logf func(string, ...any)) *
 	}
 	s.Sequence(addrs)
 	render.SetPictures(s.Part)
+	render.UserIcons = userIcons()
 	return s
+}
+
+// userIcons is the folder of your own icons, beside the settings file: ~/.config/deckd/icons.
+func userIcons() string {
+	if p := config.Path(); filepath.IsAbs(p) {
+		return filepath.Join(filepath.Dir(p), "icons")
+	}
+	return ""
 }
 
 // loadPictures loads the pictures the faces show, waiting up to d for them, and sets each picture key at its first

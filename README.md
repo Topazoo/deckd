@@ -38,7 +38,9 @@ chat in a folder you pick.
 The middle row counts what waits: AWS (signed in, and a page of your roles), COMMANDS TO RUN (what chats left you to
 run), PLANS TO APPLY (Terraform plans that [Atlantis](https://www.runatlantis.io) made on your pull requests, with
 Atlantis on), PRS TO MERGE (one of your two open pull requests is ready) and CLAUDE USED (how much of Claude's
-five-hour and weekly usage limits you have used). A count of zero is dim; its › says whether it still opens a page.
+five-hour and weekly usage limits you have used; EXTRA USAGE ON once one is used up while extra usage is on, and the
+dollars left when a Claude apps gateway sets you a spend limit). A count of zero is dim; its › says whether it still
+opens a page.
 
 The bottom row is your desk: SLACK (three messages for you), CHROME (four tabs), the Mac's microphone, the camera, and
 MORE for everything else.
@@ -171,12 +173,27 @@ window without the hardware.
 
 The deck draws only while the device shows a profile holding its keys: on any other profile the Stream Deck app never
 tells deckd its keys are there. When a 5 x 3 Stream Deck shows none of them 30 seconds after it connects, deckd asks
-the app for its profile, once each time deckd starts; a profile you pick yourself after that stays. If the keys stay
+the app for its profile, once each time the app starts deckd; a profile you pick yourself after that stays, also when
+deckd starts itself again (after a settings change or a new time zone), so it never takes the deck back from a profile
+you or a Smart Profile chose. If the keys stay
 dark, pick deckd in the profile menu at the top of the Stream Deck window, and make it the default profile: the app
 goes back to its default profile whenever the app in front has no profile of its own, so another default takes the
 deck from deckd each time you change apps. `bin/deckd doctor` says which profile the app has set for the device and
 which profile is the default, and `~/.deckd/deckd.log` says when deckd's keys appear and go.
 `dist/deckd.streamDeckProfile` is the same profile, to import by hand with a double-click.
+
+### deckd and your other profiles
+
+| When | What happens |
+|---|---|
+| Another profile shows | deckd sends nothing and reads less; its keys come back with deckd's profile |
+| An app with a Smart Profile is in front | that profile takes the deck until the next app; `deckd doctor` names each one and its app |
+| deckd starts itself again (a settings change, a new time zone) | a deck on another profile is left on it; one that showed deckd's keys gets them back |
+| Another plugin's key sits on deckd's profile | deckd draws nothing in that place, and `deckd doctor` names the places it lost (BACK is at place 1 on every page) |
+| You want another profile from the deck | hold PREVIOUS PROFILE on MORE: the deck shows the profile from before deckd's. To come back, put the app's own Switch Profile action, set to deckd, on a key of that profile |
+
+deckd's profile is one page with deckd on all 15 keys, so it has no room for a folder or another plugin's key without
+losing a place.
 
 ### Permissions macOS will ask for
 
@@ -236,7 +253,9 @@ Home is a grid of tile names, a row for each row of keys. A tile is a named make
 A tile named more than once (`chats`) fills each of its places, in reading order. With no `grid` in the settings, the
 keys of a tool that is off leave the default grid: the keys after them move up, MORE stays last, and the places left
 over are blank ([a new deck](#a-new-deck) is the default grid with every tool off). `deckd doctor` lists every tile;
-`link:<name>` puts one of your `links` on home, and `script:<name>` one of your `scripts`.
+`link:<name>` puts one of your `links` on home, `script:<name>` one of your `scripts`, `app:<name>` a key that brings
+that app forward, and `page:<name>` a key that opens one of your `pages`: a page of any of these keys, made in the
+settings alone, so home keeps its places for deckd's own.
 
 ### A key from any program
 
@@ -309,7 +328,8 @@ the calendar.
   run nothing (they are written to the log as dry runs) unless you start it with `-live`; `-live-extensions` runs
   your extensions' own actions for real and keeps deckd's own dry runs.
 - `deckd frame -view commands -out deck.png` draws one page, as your Mac would show it now, as a picture (`-view` takes
-  `home`, `chats`, `prs`, `commands`, `more`, `pr:<owner/repo#n>` and the other pages).
+  `home`, `chats`, `prs`, `commands`, `more`, `pr:<owner/repo#n>`, a page of your settings as `page:<name>` and the
+  other pages).
 - `deckd snap -json` prints everything the deck has read (chats, pull requests, sources) as JSON.
 - `deckd doctor` checks the setup and says what is missing.
 - `go run ./cmd/deckd-media` draws this page's pictures again, from the invented scenes in `internal/media`. To show
@@ -338,9 +358,10 @@ settings. A developer who uses none of those tools gets [a new deck](#a-new-deck
 - A running action's circle turns while it runs. Moving keys are drawn at up to `frameRate` frames a second, 60
   unless your settings say otherwise, and a key goes to the device only when its picture changes: a still picture
   never, a GIF at its own pace. On an MK.2, a gallery's nine keys and a circle at 60 a second looked smooth through
-  the Stream Deck app. If the app falls behind, a moving key's frame is dropped, not queued, so presses stay quick; a
+  the Stream Deck app, and so did a 5 x 2 equalizer at 120, the most `frameRate` allows; at 120 the app itself fell
+  behind now and then. If the app falls behind, a moving key's frame is dropped, not queued, so presses stay quick; a
   lower rate saves power on battery, and 10 keeps to Elgato's guideline for plugins. With `"frameTest": true`, FRAME
-  RATE on MORE turns four keys at 10, 20, 30 and 60 frames a second, to see which looks smooth on your device.
+  RATE on MORE turns five keys at 10, 20, 30, 60 and 120 frames a second, to see which looks smooth on your device.
 - Chat names in Chinese, Japanese and Korean show as written. A name in a script that runs right to left or joins its
   letters (Arabic, Hebrew, Hindi, Thai and others) shows the chat's folder instead, as the deck cannot draw it.
 - When the Mac sleeps or the screen locks, the Stream Deck app disconnects the deck, and connects it again when you are

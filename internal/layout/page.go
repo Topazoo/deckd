@@ -2,6 +2,8 @@ package layout
 
 import (
 	"fmt"
+	"github.com/topazoo/deckd/internal/config"
+	"strings"
 	"sync"
 
 	"github.com/topazoo/deckd/internal/face"
@@ -64,6 +66,9 @@ func page(in Input) [N]Key {
 		return framesPage(in)
 	case "gallery":
 		return galleryPage(in)
+	}
+	if name, ok := strings.CutPrefix(in.View.Name, "page:"); ok {
+		return settingsPage(in, name)
 	}
 	pageMu.RLock()
 	p, ok := pages[in.View.Name]
@@ -137,6 +142,20 @@ func listPage(in Input, title, state string, items []Key, fixed *Key) [N]Key {
 // flatKey is information on a page, not a button.
 func flatKey(icon, name, state string, lane face.Lane, ident string) Key {
 	return Key{Face: face.Key{Kind: face.Flat, Icon: icon, Name: name, State: state, Lane: lane}, Ident: ident}
+}
+
+// linkKey is a key for one of the settings' links: it opens its https address, or its file or folder (path), and
+// shows its picture (image) where the icon would go, or its icon. prefix names the place it shows: its ident is
+// prefix and the address.
+func linkKey(l config.Link, prefix string) Key {
+	k := urlKey(l.Icon, l.Name, l.State, l.URL, prefix+firstNonEmpty(l.URL, l.Path))
+	if l.URL == "" && l.Path != "" {
+		k.Tap = &Action{Kind: "file", Path: l.Path, Label: l.Name}
+	}
+	if l.Image != "" {
+		k.Face.Image, k.Face.Icon = l.Image, ""
+	}
+	return k
 }
 
 // urlKey opens a web page; with no icon its words are drawn larger.

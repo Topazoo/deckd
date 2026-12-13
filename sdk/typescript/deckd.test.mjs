@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as zlib from "node:zlib";
 import { inflateSync } from "node:zlib";
-import { AllChats, AWS, Back, Blank, Browsers, Chats, Commands, Extension, LOADING, Mic, named, NewChat, png, PRs, Slack, SPECTRUM, Title, Usage, ICONS } from "./deckd.mjs";
+import { AllChats, AWS, Back, Blank, Browsers, Chats, Commands, Extension, LOADING, Mic, named, NewChat, png, PRs, Slack, SPECTRUM, Title, Usage, KEY, block, ICONS } from "./deckd.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -80,9 +80,9 @@ test("old picture files are tidied, and a closed page is forgotten", async (t) =
   try {
     const folder = join(home, ".deckd", "extensions", "sky");
     mkdirSync(folder, { recursive: true });
-    const week = 7 * 24 * 3600;
-    const files = { "aaaaaaaaaaaaaaaaaaaaaaaa.png": week + 60, "bbbbbbbbbbbbbbbbbbbbbbbb.gif": 60,
-      "cccccccccccccccccccccccc.png.123.part": 7200, "notes.txt": week + 60 };
+    const day = 24 * 3600;
+    const files = { "aaaaaaaaaaaaaaaaaaaaaaaa.png": day + 60, "bbbbbbbbbbbbbbbbbbbbbbbb.gif": 60,
+      "dddddddddddddddddddddddd.svg": day - 3600, "cccccccccccccccccccccccc.png.123.part": 7200, "notes.txt": day + 60 };
     for (const [name, age] of Object.entries(files)) {
       const path = join(folder, name);
       writeFileSync(path, "x");
@@ -96,7 +96,7 @@ test("old picture files are tidied, and a closed page is forgotten", async (t) =
     const r = rig(ext, t);
     await r.start();
     await r.expect("tiles/set");
-    assert.deepEqual(readdirSync(folder).sort(), ["bbbbbbbbbbbbbbbbbbbbbbbb.gif", "notes.txt"]);
+    assert.deepEqual(readdirSync(folder).sort(), ["bbbbbbbbbbbbbbbbbbbbbbbb.gif", "dddddddddddddddddddddddd.svg", "notes.txt"]);
     r.send("page/open", { page: "counter" });
     await r.expect("page/set");
     assert.ok(ext._handlers.has("plus") && ext._handlers.has("counter/reset"));
@@ -128,7 +128,7 @@ test("a counter declared as keys and a page", async (t) => {
   const r = rig(ext, t);
   assert.deepEqual(await r.start({ start: 5 }), { protocol: 1, version: "1.0", tiles: ["count"], pages: ["counter"],
     actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }, { kind: "doubletap", effect: "go" }],
-    subscribe: ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "tabs", "meetings", "mac"] });
+    subscribe: ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "badges", "tabs", "meetings", "mac"] });
   assert.deepEqual((await r.expect("tiles/set")).params, { tile: "count", keys: [{
     face: { kind: "count", words: "5", state: "COUNTED", mark: "page" }, id: "count", tap: { kind: "page", page: "counter" } }] });
   assert.deepEqual(started, [{ start: 5 }]);
@@ -411,6 +411,91 @@ run();`;
   assert.equal(lines[0], "before run goes to stdout, as it would");
   for (const line of lines.slice(1)) JSON.parse(line);
   assert.match(done.stderr, /a stray log/);
+});
+
+test("a logo key", async (t) => {
+  const ext = new Extension();
+  ext.tile("brand", () => ({ style: "logo", title: "LEDGERLY", image: "~/art/logo.png" }));
+  const r = rig(ext, t);
+  await r.start();
+  const face = (await r.expect("tiles/set")).params.keys[0].face;
+  assert.deepEqual([face.kind, face.words, face.image], ["logo", "LEDGERLY", "~/art/logo.png"]);
+});
+
+test("picture paths, SVG markup and sizes", async (t) => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#f5b94a"/></svg>';
+  const looks = { near: "logo.png", url: new URL("file:///opt/art/logo.png"), home: "~/art/logo.png", web: "https://example.com/logo.png", svg };
+  const ext = new Extension();
+  for (const [name, image] of Object.entries(looks)) ext.tile(name, () => ({ title: name.toUpperCase(), image }));
+  const r = rig(ext, t);
+  await r.start();
+  const got = {};
+  for (let i = 0; i < Object.keys(looks).length; i++) {
+    const p = (await r.expect("tiles/set")).params;
+    got[p.tile] = p.keys[0].face.image;
+  }
+  assert.equal(got.near, join(dirname(resolve(process.argv[1])), "logo.png"), "a relative path is next to the script");
+  assert.equal(got.url, "/opt/art/logo.png");
+  assert.equal(got.home, "~/art/logo.png");
+  assert.equal(got.web, "https://example.com/logo.png");
+  assert.equal(got.svg, `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`);
+  assert.deepEqual([KEY, block(3, 3), block(5, 2)], [144, { width: 468, height: 468 }, { width: 792, height: 306 }]);
+});
+
+test("a page that stays says so", async (t) => {
+  const ext = new Extension();
+  ext.page("board", () => ({ title: "BOARD", stay: true, keys: [{ title: "UP" }] }));
+  ext.page("tools", () => ({ keys: [{ title: "GO" }] }));
+  const r = rig(ext, t);
+  await r.start();
+  r.send("page/open", { page: "board" });
+  assert.equal((await r.expect("page/set")).params.stay, true);
+  r.send("page/open", { page: "tools" });
+  assert.equal((await r.expect("page/set")).params.stay, undefined);
+});
+
+test("a tile on MORE", async (t) => {
+  const ext = new Extension();
+  ext.tile("radar", () => ({ title: "RADAR" }), { more: true });
+  ext.tile("now", () => ({ title: "NOW" }));
+  const r = rig(ext, t);
+  const manifest = await r.start();
+  assert.deepEqual(manifest.more, ["radar"]);
+  assert.deepEqual(manifest.tiles, ["radar", "now"]);
+});
+
+test("Dock badges in the deck's state", async (t) => {
+  const ext = new Extension();
+  ext.tile("mail", (deck) => ({ title: `${(deck.badges.Mail || { count: 0 }).count} MAIL`,
+    subtitle: `${(deck.badges.Messages || { count: 9 }).count} ${deck.badges.Messages ? deck.badges.Messages.label : ""}` }));
+  const r = rig(ext, t);
+  await r.start();
+  await r.expect("tiles/set");
+  r.send("state", { page: "home", badges: { Mail: { running: true, label: "4" }, Messages: { running: true, label: "•" } } });
+  const face = (await r.expect("tiles/set")).params.keys[0].face;
+  assert.equal(face.words, "4 MAIL");
+  assert.equal(face.state, "0 •");
+});
+
+test("a key brings a chat forward", async (t) => {
+  const ext = new Extension();
+  ext.tile("first", (deck) => ({ title: "FIRST", chat: deck.chats[0] }));
+  ext.tile("by-id", () => ({ title: "BY ID", chat: "abc" }));
+  ext.tile("both", () => ({ title: "BOTH", chat: "abc", link: "https://example.com" }));
+  const r = rig(ext, t);
+  await r.start();
+  const got = {};
+  for (let i = 0; i < 3; i++) {
+    const m = (await r.expect("tiles/set")).params;
+    got[m.tile] = m.keys[0];
+  }
+  assert.equal(got.both.face.words, "TILE FAILED", "a tap does one thing");
+  r.send("state", { page: "home", chats: [{ id: "s1", name: "api", lane: "turn" }] });
+  const m = (await r.expect("tiles/set")).params; // only the key that changed comes again
+  got[m.tile] = m.keys[0];
+  assert.deepEqual(got.first.tap, { kind: "chat", id: "s1" });
+  assert.equal(got.first.face.mark, "out");
+  assert.deepEqual(got["by-id"].tap, { kind: "chat", id: "abc" });
 });
 
 test("an async draw is refused, onStart is awaited, every runs, and a run by hand says what it is", async (t) => {

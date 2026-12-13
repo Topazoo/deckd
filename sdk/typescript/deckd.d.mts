@@ -1,7 +1,7 @@
 // Types for deckd.mjs: keys for deckd, the Stream Deck program, declared the way the deck shows them.
 
 /** A key's layout. */
-export type Style = "button" | "number" | "note" | "picture" | "meter" | "dial" | "levels";
+export type Style = "button" | "number" | "note" | "picture" | "meter" | "dial" | "levels" | "logo";
 
 /** A gauge's progress while it cannot tell how far along it is: a stretch slides along the bar or arc, or travels
  * round a button's edge. */
@@ -28,6 +28,13 @@ export type Icon =
 /** deckd's own icons by name. */
 export declare const ICONS: readonly string[];
 
+/** Sizes to draw pictures at, in deckd's pixels: a key is KEY (144) square, and a Stream Deck MK.2 shows it at half
+ * that; the picture place on a button is ICON (58), or ICON_WITH_LINE (46) with a bottom line; keys stand GAP (18)
+ * apart. */
+export declare const KEY: 144, ICON: 58, ICON_WITH_LINE: 46, GAP: 18;
+/** The size of a picture across wide x tall keys and the gaps between them, in pixels. */
+export declare function block(wide: number, tall: number): { width: number; height: number };
+
 /** One row of a meter: what it measures, how full it is from 0 to 1, the words in place of its percent, and its own
  * status, which colours it ("done" green, "warning" amber, "alert" red; else the key's colour). */
 export interface Bar {
@@ -40,8 +47,9 @@ export interface Bar {
 /** A key's colour, which always means a state. */
 export type Status = "idle" | "your-turn" | "decide" | "busy" | "stuck" | "done" | "alert" | "warning";
 
-/** A picture: a file path (~/ is your home), an https address, a data: address, or PNG, JPEG or GIF bytes. */
-export type Picture = string | Uint8Array;
+/** A picture: a file path (~/ is your home; any other relative path is next to your script), a file: URL, an https
+ * address, a data: address, SVG markup (a string starting with <svg), or PNG, JPEG, GIF or SVG bytes. */
+export type Picture = string | URL | Uint8Array;
 
 /** What a press runs: it may return a word the key shows for a moment, such as "ADDED". */
 export type Handler = () => string | void | Promise<string | void>;
@@ -97,6 +105,8 @@ export interface Key {
   link?: string;
   /** A tap puts this text on the clipboard. */
   copy?: string;
+  /** A tap brings this chat's tab forward: a chat from deck.chats, or its id. */
+  chat?: Chat | string;
   /** A tap runs this. */
   onPress?: Handler;
   /** A completed hold runs this: for anything that changes something. The key says HOLD 1 SECOND when it has no subtitle. */
@@ -117,6 +127,9 @@ export interface Page {
   title?: string;
   subtitle?: string;
   keys?: Key[];
+  /** Keeps the page on show until a press leaves it (a dashboard, a timer), where a page goes home a minute after the
+   * last press. */
+  stay?: boolean;
 }
 
 /** A page's arguments: words, numbers and yes or no, by name. */
@@ -230,6 +243,16 @@ export interface SlackApp {
   badge: string;
 }
 
+/** What an app shows on its Dock icon. deckd reads it for the apps it has keys for: the settings' apps and
+ * app:<name> keys. */
+export interface DockBadge {
+  running: boolean;
+  /** A count, "•", or "" for none. */
+  label: string;
+  /** The badge's number: 0 for none or a dot. */
+  count: number;
+}
+
 /** A browser tab deckd sees. */
 export interface Tab {
   /** As deckd's settings name it: Dia, Google Chrome... */
@@ -274,6 +297,8 @@ export interface Deck {
   call: Call;
   granola: GranolaApp;
   slack: SlackApp;
+  /** The Dock badges of the apps the deck has keys for, by the app's name. */
+  badges: Record<string, DockBadge>;
   tabs: Tab[];
   meetings: Meeting[];
   mac: Mac;
@@ -319,10 +344,11 @@ export type PageLayout = (Key | Place | null)[][];
 /** Home's layout: three rows of five of deckd's home keys, this extension's tiles, named(...), and null for a key
  * left empty. */
 export type HomeLayout = (Place | Tile | null)[][];
-/** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time. */
-/** options.replaces puts the tile in the spot of one of deckd's home keys (Plans, or Blank for the first empty spot)
- * on the home deckd lays out, when your settings lay out none. */
-export declare function tile(name: string, draw: (deck: Deck) => Key, options?: { replaces?: Place }): Tile;
+/** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time.
+ * options.more lists the tile on MORE too, after MORE's own keys; options.replaces puts it in the spot of one of
+ * deckd's home keys (Plans, or Blank for the first empty spot) on the home deckd lays out, when your settings lay
+ * out none. */
+export declare function tile(name: string, draw: (deck: Deck) => Key, options?: { more?: boolean; replaces?: Place }): Tile;
 /** Makes a page; what it returns is what a key's opens takes. draw gets the arguments it was opened with. */
 export declare function page<A extends PageArgs = PageArgs>(name: string, draw: (deck: Deck, args: Partial<A>) => Page,
   options?: { layout?: PageLayout }): Opening<A>;
@@ -347,7 +373,7 @@ export declare function png(width: number, height: number, pixels: ArrayLike<num
 export declare class Extension {
   readonly settings: Record<string, unknown>;
   readonly name: string;
-  tile(name: string, draw: (deck: Deck) => Key, options?: { replaces?: Place }): Tile;
+  tile(name: string, draw: (deck: Deck) => Key, options?: { more?: boolean; replaces?: Place }): Tile;
   page<A extends PageArgs = PageArgs>(name: string, draw: (deck: Deck, args: Partial<A>) => Page, options?: { layout?: PageLayout }): Opening<A>;
   home(rows: HomeLayout): void;
   onStart(fn: () => void | Promise<void>): void;

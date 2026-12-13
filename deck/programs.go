@@ -28,13 +28,13 @@ func Icons() []string { return wire.Icons() }
 func Problems(k Key) []string {
 	var out []string
 	taps := 0
-	for _, on := range []bool{k.Opens.page != "", k.Link != "", k.Copy != "", k.OnPress != nil} {
+	for _, on := range []bool{k.Opens.page != "", k.Link != "", k.Copy != "", k.Chat != "", k.OnPress != nil} {
 		if on {
 			taps++
 		}
 	}
 	if taps > 1 {
-		out = append(out, "a tap does one thing: Opens, Link, Copy or OnPress")
+		out = append(out, "a tap does one thing: Opens, Link, Copy, Chat or OnPress")
 	}
 	if _, ok := kinds[k.Style]; !ok {
 		out = append(out, fmt.Sprintf("style %q is not Button, Number, Note, Picture, Meter, Dial or Levels", k.Style))

@@ -76,7 +76,10 @@ func Plugin(out, binPath string, native bool) (string, error) {
 		"Actions": []map[string]any{{
 			"Name": "Tile", "UUID": ActionUUID, "Icon": "assets/action", "Tooltip": "One key of the deck. Put it on every key.",
 			"Controllers": []string{"Keypad"}, "UserTitleEnabled": false, "SupportedInMultiActions": false,
-			"States": []map[string]any{{"Image": "assets/key", "ShowTitle": false}},
+			// Nor in Key Logic, Action Wheel or Action Trigger, which take any action from Stream Deck 7.0 unless it
+			// says no: a Tile there has no place on deckd's grid (plugins review of 2026-12-12).
+			"SupportedInKeyLogicActions": false,
+			"States":                     []map[string]any{{"Image": "assets/key", "ShowTitle": false}},
 		}},
 	}
 	if native {

@@ -108,6 +108,7 @@ type Hub struct {
 	sources  map[string]*Source
 	desk     Desk
 	usage    *Usage
+	extra    extraRead // ~/.claude.json's extra usage field, as last read (extraUsage)
 	focus    Focus
 	gone     map[string]time.Time // recently ended sessions, so a late event does not bring one back
 	closed   []ClosedSnap         // recent transcripts, newest first (closedLoop); live ones are left out at Snapshot

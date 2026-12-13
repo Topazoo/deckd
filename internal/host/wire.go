@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/topazoo/deckd/internal/layout"
 	"github.com/topazoo/deckd/internal/wire"
@@ -50,6 +49,7 @@ type Manifest struct {
 	Protocol  int          `json:"protocol"`            // the version it speaks
 	Version   string       `json:"version,omitempty"`   // its own version, for deckd doctor
 	Tiles     []string     `json:"tiles,omitempty"`     // its tiles: "now" is "<name>:now" in the grid
+	More      []string     `json:"more,omitempty"`      // those of its tiles MORE lists, after MORE's own keys
 	Pages     []string     `json:"pages,omitempty"`     // its pages, which its keys open with a page action
 	Actions   []ActionSpec `json:"actions,omitempty"`   // its kinds of action, each with its effect
 	Subscribe []string     `json:"subscribe,omitempty"` // what of the state it wants (wire.Subscriptions)
@@ -80,6 +80,9 @@ type PageSet struct {
 	Title string     `json:"title"`
 	State string     `json:"state,omitempty"`
 	Keys  []wire.Key `json:"keys"`
+	// Stay keeps the page on show until a press leaves it, where a page goes home a minute after the last press: a
+	// dashboard, a timer, a slideshow.
+	Stay bool `json:"stay,omitempty"`
 }
 
 // PageRef names one of an extension's pages, for one id.
@@ -101,6 +104,22 @@ type ActionRun struct {
 var partName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 // check says what is wrong with a manifest, or nil.
+// ownKinds are deckd's own kinds of action, which an extension's keys use by these names and its own actions may not
+// take.
+var ownKinds = map[string]bool{"open": true, "copy": true, "page": true, "chat": true}
+
+// unknownSubscriptions are the parts of the state the manifest asks for that this deckd does not have: a newer
+// library asks for parts an older deckd lacks, and gets the rest, where the whole extension was refused.
+func (m Manifest) unknownSubscriptions() []string {
+	var out []string
+	for _, s := range m.Subscribe {
+		if !slices.Contains(wire.Subscriptions, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func (m Manifest) check() error {
 	if m.Protocol != Protocol {
 		return fmt.Errorf("it speaks protocol %d, deckd speaks %d", m.Protocol, Protocol)
@@ -117,12 +136,10 @@ func (m Manifest) check() error {
 			if seen[n] {
 				return fmt.Errorf("%s %q: named twice", list.what, n)
 			}
+			if list.what == "action" && ownKinds[n] { // its keys' "open" would be deckd's, and never reach it
+				return fmt.Errorf("action %q: the name is one of deckd's own (open, copy, page, chat)", n)
+			}
 			seen[n] = true
-		}
-	}
-	for _, s := range m.Subscribe {
-		if !slices.Contains(wire.Subscriptions, s) {
-			return fmt.Errorf("subscribe %q: deckd has %s", s, strings.Join(wire.Subscriptions, ", "))
 		}
 	}
 	for screen, rows := range m.Layouts {

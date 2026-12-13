@@ -21,17 +21,59 @@ var ReceiptsPath = ""
 func newChatPage(in Input) [N]Key {
 	var items []Key
 	for _, l := range in.Cfg.Launchers {
-		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "ticket", Name: l.Name, State: "LINK FROM CLIPBOARD", Lane: face.Quiet, Mark: face.MarkOut},
-			Tap: &Action{Kind: "clipstart", ID: l.Name, Label: "start " + l.Name + " from the copied link"}, Ident: "start:" + l.Name})
+		items = append(items, launcherKey(l))
 	}
 	for _, f := range folders(in) {
-		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "folder-simple", Name: f.Name, Lane: face.Quiet, Mark: face.MarkOut},
-			Tap: &Action{Kind: "newchat", Path: f.Dir, Label: "new chat in " + f.Name}, Ident: "newchat:" + f.Dir})
+		items = append(items, folderKey(f))
 	}
 	if len(items) == 0 {
 		items = []Key{flatKey("folder-simple", "NO FOLDERS YET", "ADD THEM IN SETTINGS", face.Quiet, "newchat:none")}
 	}
 	return listPage(in, "NEW CHAT", "PICK WHERE", items, nil)
+}
+
+// launcherKey starts a launcher's chat: from a copied link, or with its fixed prompt when it has no match.
+func launcherKey(l config.Launcher) Key {
+	if l.Fixed() {
+		k := Key{Face: face.Key{Kind: face.Tile, Icon: "chat-circle-text", Name: l.Name, State: "STARTS A CHAT", Lane: face.Quiet, Mark: face.MarkOut},
+			Tap: &Action{Kind: "launch", ID: l.Name, Label: "start " + l.Name}, Ident: "start:" + l.Name}
+		if strings.Contains(l.Prompt, "{link}") { // a prompt for a link, with no match to take one: doctor says why
+			k.Face.State, k.Face.Lane = "CHECK ITS PROMPT", face.Stall
+		}
+		return k
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "ticket", Name: l.Name, State: "LINK FROM CLIPBOARD", Lane: face.Quiet, Mark: face.MarkOut},
+		Tap: &Action{Kind: "clipstart", ID: l.Name, Label: "start " + l.Name + " from the copied link"}, Ident: "start:" + l.Name}
+}
+
+// folderKey starts a chat in a folder.
+func folderKey(f config.Folder) Key {
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "folder-simple", Name: f.Name, Lane: face.Quiet, Mark: face.MarkOut},
+		Tap: &Action{Kind: "newchat", Path: f.Dir, Label: "new chat in " + f.Name}, Ident: "newchat:" + f.Dir}
+}
+
+// launcherTile is a launcher's key on home or a page ("launcher:<name>"); folderTile, a folder's ("folder:<name>", by
+// the name NEW CHAT shows). One the settings do not have says so (customization review, S9).
+func launcherTile(name string) Tile {
+	return one(func(in Input) Key {
+		if l := in.Cfg.LauncherNamed(name); l != nil {
+			return launcherKey(*l)
+		}
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "ticket", Name: "NO LAUNCHER " + strings.ToUpper(name), State: "ADD IT IN SETTINGS",
+			Lane: face.Stall}, Ident: "launcher:" + name}
+	})
+}
+
+func folderTile(name string) Tile {
+	return one(func(in Input) Key {
+		for _, f := range folders(in) {
+			if f.Name == name {
+				return folderKey(f)
+			}
+		}
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "folder-simple", Name: "NO FOLDER " + strings.ToUpper(name), State: "ADD IT IN SETTINGS",
+			Lane: face.Stall}, Ident: "folder:" + name}
+	})
 }
 
 // folders are where NEW CHAT starts chats: the settings' list, or else the folders open and recent chats ran in,
@@ -80,7 +122,7 @@ func folders(in Input) []config.Folder {
 func docsPage(in Input) [N]Key {
 	items := make([]Key, 0, len(in.Cfg.Docs))
 	for _, d := range in.Cfg.Docs {
-		items = append(items, urlKey(d.Icon, d.Name, d.State, d.URL, "doc:"+d.URL))
+		items = append(items, linkKey(d, "doc:"))
 	}
 	state := ""
 	if len(in.Cfg.Docs) > 0 {
@@ -133,8 +175,8 @@ func sitesPage(in Input) [N]Key {
 	// home page sits in the same place on both pages; then the sites chats linked, newest first; then the rest.
 	if len(in.Cfg.Sites) > 0 {
 		l := in.Cfg.Sites[0]
-		shown[l.URL] = true
-		items = append(items, urlKey(l.Icon, l.Name, l.State, l.URL, "site:"+l.URL))
+		shown[firstNonEmpty(l.URL, l.Path)] = true
+		items = append(items, linkKey(l, "site:"))
 	}
 	for _, l := range linksOf(in, "site") {
 		if shown[l.url] {
@@ -144,8 +186,9 @@ func sitesPage(in Input) [N]Key {
 		items = append(items, urlKey("", l.name, "FROM A CHAT "+strings.ToUpper(Age(in.Now.Sub(l.at))), l.url, "site:"+l.url))
 	}
 	for _, l := range in.Cfg.Sites {
-		if !shown[l.URL] {
-			items = append(items, urlKey(l.Icon, l.Name, l.State, l.URL, "site:"+l.URL))
+		if addr := firstNonEmpty(l.URL, l.Path); !shown[addr] {
+			shown[addr] = true
+			items = append(items, linkKey(l, "site:"))
 		}
 	}
 	if len(items) == 0 {
@@ -177,20 +220,53 @@ func artifactsPage(in Input) [N]Key {
 // awakeNow reports whether KEEP AWAKE's caffeinate is running.
 func awakeNow(in Input) bool { return !in.AwakeUntil.IsZero() && in.Now.Before(in.AwakeUntil) }
 
-// morePage holds what is used rarely: keeping the Mac awake, other apps, the deck's own log and settings.
-func morePage(in Input) [N]Key {
+// awakeKey is KEEP AWAKE: a hold keeps the Mac awake for the settings' hours; while it does, the key says till when
+// and a hold lets it sleep. On MORE, and on home as "awake".
+func awakeKey(in Input) Key {
 	h := in.Cfg.KeepAwakeHours()
-	items := []Key{
-		{Face: face.Key{Kind: face.Tile, Icon: "coffee", Name: "KEEP AWAKE " + itoa(h) + "H", State: "HOLD 1 SECOND", Lane: face.Quiet},
-			Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO KEEP", "THE MAC AWAKE", itoa(h) + " HOURS"}},
-			Hold:   &Action{Kind: "awake", Hours: h, Label: "keep awake " + itoa(h) + "h"},
-			HoldMs: int(DoHold.Milliseconds()), Ident: "more:awake:" + itoa(h)},
-	}
 	if awakeNow(in) { // the Mac is kept awake: the same key shows till when, and a hold lets it sleep
-		items[0] = Key{Face: face.Key{Kind: face.Tile, Icon: "coffee", Name: "AWAKE TILL " + clock(in.AwakeUntil), State: "HOLD TO STOP", Lane: face.Work},
+		return Key{Face: face.Key{Kind: face.Tile, Icon: "coffee", Name: "AWAKE TILL " + clock(in.AwakeUntil), State: "HOLD TO STOP", Lane: face.Work},
 			Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO LET", "THE MAC SLEEP"}},
 			Hold:   &Action{Kind: "awakeStop", Label: "stop keeping awake"},
 			HoldMs: int(DoHold.Milliseconds()), Ident: "more:awake:on"}
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "coffee", Name: "KEEP AWAKE " + itoa(h) + "H", State: "HOLD 1 SECOND", Lane: face.Quiet},
+		Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO KEEP", "THE MAC AWAKE", itoa(h) + " HOURS"}},
+		Hold:   &Action{Kind: "awake", Hours: h, Label: "keep awake " + itoa(h) + "h"},
+		HoldMs: int(DoHold.Milliseconds()), Ident: "more:awake:" + itoa(h)}
+}
+
+// logKey is DECK LOG, which opens the record of what the deck did; settingsKey is SETTINGS, which opens the settings
+// file and turns red when it has an error. On MORE, and on home as "log" and "settings".
+func logKey(in Input) (Key, bool) {
+	if ReceiptsPath == "" {
+		return Key{}, false
+	}
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "receipt", Name: "DECK LOG", State: "WHAT IT DID", Lane: face.Quiet, Mark: face.MarkOut},
+		Tap: &Action{Kind: "file", Path: ReceiptsPath, Label: "open the deck log"}, Ident: "more:log"}, true
+}
+
+func settingsKey(in Input) (Key, bool) {
+	p := config.Path()
+	if !filepath.IsAbs(p) {
+		return Key{}, false
+	}
+	if _, err := os.Stat(p); err != nil {
+		return Key{}, false
+	}
+	k := Key{Face: face.Key{Kind: face.Tile, Icon: "gear", Name: "SETTINGS", State: "OPENS THE FILE", Lane: face.Quiet, Mark: face.MarkOut},
+		Tap: &Action{Kind: "file", Path: p, Label: "open the settings"}, Ident: "more:settings"}
+	if settingsProblem() != "" { // the deck runs on the settings it had; deckd doctor and the log say what is wrong
+		k.Face.State, k.Face.Lane = "FILE HAS AN ERROR", face.Stall
+	}
+	return k, true
+}
+
+// morePage holds what is used rarely: keeping the Mac awake, other apps, the deck's own log and settings.
+func morePage(in Input) [N]Key {
+	var items []Key
+	if !onHome(in, "awake") {
+		items = append(items, awakeKey(in))
 	}
 	// First: the call's page when home has no place for it ("callRow": -1, or a call row of MORE, MIC and CAMERA only),
 	// since nothing there opens it (share, hand and leave are on it); a browser waiting to pair; then the keys a call,
@@ -206,47 +282,48 @@ func morePage(in Input) [N]Key {
 	if k, ok := macMicKey(in); ok && !onHome(in, "mic") { // with MIC on home, it is the Mac's microphone outside calls
 		items = append(items, k)
 	}
-	if k, ok := meetingsKey(in); ok {
+	if k, ok := meetingsKey(in); ok && !onHome(in, "meetings") {
 		items = append(items, k)
 	}
 	if k, ok := granolaKey(in); ok && !onHome(in, "granola") {
 		items = append(items, k)
 	}
-	if k, ok := autoKey(in); ok {
+	if k, ok := autoKey(in); ok && !onHome(in, "autoapprove") {
 		items = append(items, k)
 	}
 	items = append(items, offHome(in)...)
 	for _, a := range in.Cfg.Apps {
-		if a == "1Password" {
-			continue // its key is the signing prompt on a chat
+		if a == "1Password" || onHome(in, "app:"+a) {
+			continue // 1Password's key is the signing prompt on a chat; an app on home has its key there
 		}
 		icon := "arrow-square-out"
 		if strings.EqualFold(a, "Granola") {
 			icon = "notebook"
 		}
-		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: icon, Name: a, Lane: face.Quiet, Mark: face.MarkOut},
-			Tap: &Action{Kind: "app", Text: a, Label: "open " + a}, Ident: "more:app:" + a})
+		k := Key{Face: face.Key{Kind: face.Tile, Icon: icon, Name: a, Lane: face.Quiet, Mark: face.MarkOut},
+			Tap: &Action{Kind: "app", Text: a, Label: "open " + a}, Ident: "more:app:" + a}
+		badgeLine(&k.Face, in.Apps.Badges[a])
+		items = append(items, k)
 	}
-	if k, ok := galleryKey(in); ok {
+	if k, ok := galleryKey(in); ok && !onHome(in, "gallery") {
 		items = append(items, k)
 	}
 	if k, ok := framesKey(in); ok {
 		items = append(items, k)
 	}
-	if ReceiptsPath != "" {
-		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "receipt", Name: "DECK LOG", State: "WHAT IT DID", Lane: face.Quiet, Mark: face.MarkOut},
-			Tap: &Action{Kind: "file", Path: ReceiptsPath, Label: "open the deck log"}, Ident: "more:log"})
+	if k, ok := logKey(in); ok && !onHome(in, "log") {
+		items = append(items, k)
 	}
-	if p := config.Path(); filepath.IsAbs(p) {
-		if _, err := os.Stat(p); err == nil {
-			k := Key{Face: face.Key{Kind: face.Tile, Icon: "gear", Name: "SETTINGS", State: "OPENS THE FILE", Lane: face.Quiet, Mark: face.MarkOut},
-				Tap: &Action{Kind: "file", Path: p, Label: "open the settings"}, Ident: "more:settings"}
-			if settingsProblem() != "" { // the deck runs on the settings it had; deckd doctor and the log say what is wrong
-				k.Face.State, k.Face.Lane = "FILE HAS AN ERROR", face.Stall
-			}
-			items = append(items, k)
-		}
+	if k, ok := settingsKey(in); ok && !onHome(in, "settings") {
+		items = append(items, k)
 	}
+	// The way off deckd's profile from the deck: deckd draws all 15 keys, so the app's own Switch Profile action has no
+	// room here. A hold, as a stray tap would leave a deck on a profile that may have no way back.
+	items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "stack", Name: "PREVIOUS PROFILE", State: "HOLD 1 SECOND", Lane: face.Quiet},
+		Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO GO BACK", "TO THE PROFILE", "BEFORE DECKD"}},
+		Hold:   &Action{Kind: "profileBack", Label: "previous profile"},
+		HoldMs: int(DoHold.Milliseconds()), Ident: "more:profile:back"})
+	items = append(items, keysOnMore(in)...)
 	return listPage(in, "MORE", "", items, nil)
 }
 

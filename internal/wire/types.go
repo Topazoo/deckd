@@ -42,6 +42,7 @@ const (
 	Meter
 	Dial   // a gauge on an arc of three quarters of a circle: the reading in its middle, the title (Words) under it
 	Levels // vertical bars on black (Levels), in one key or across the block of keys its id fills in a layout
+	Logo   // a picture (Image) or an icon set large, about 96 px, with the words (Words) as one line under it
 )
 
 // Mark is what a key's corner says a tap opens.
@@ -157,6 +158,7 @@ const (
 	kindOpen = "open"
 	kindCopy = "copy"
 	kindPage = "page"
+	kindChat = "chat"
 )
 
 // Open opens an https address in the browser your settings name.
@@ -164,6 +166,9 @@ func Open(link, label string) *Action { return &Action{Kind: kindOpen, Link: lin
 
 // Copy puts text on the clipboard.
 func Copy(text, label string) *Action { return &Action{Kind: kindCopy, Text: text, Label: label} }
+
+// RaiseChat brings a chat's tab forward, by the chat's ID: deckd finds the tab itself (customization review, S9).
+func RaiseChat(id, label string) *Action { return &Action{Kind: kindChat, ID: id, Label: label} }
 
 // GoTo opens a page on the deck: one your package registered, or one of the deck's own (home, more).
 func GoTo(page, id string) *Action { return &Action{Kind: kindPage, Page: page, ID: id, Label: page} }
@@ -213,26 +218,27 @@ type Env struct {
 // sources published, shared with every key: read them, and leave them as they are. An extension in another language
 // gets it without Now and Data, and with only what it subscribed to (Subscriptions).
 type State struct {
-	Now          time.Time      `json:"-"`
-	Page         string         `json:"page"`                   // the page on show: "home", or a page's name
-	ID           string         `json:"id,omitempty"`           // which one, for a page that shows one of many things
-	Chats        []Chat         `json:"chats,omitempty"`        // in JSON, left out when empty or not subscribed to
-	PullRequests []PullRequest  `json:"pullRequests,omitempty"` // likewise, and every list below
-	Commands     []Command      `json:"commands,omitempty"`
-	Usage        *Usage         `json:"usage,omitempty"` // in JSON, there when subscribed to, as is each below
-	AWS          *AWS           `json:"aws,omitempty"`
-	Call         *Call          `json:"call,omitempty"`
-	Granola      *Granola       `json:"granola,omitempty"`
-	Slack        *Slack         `json:"slack,omitempty"`
-	Tabs         []Tab          `json:"tabs,omitempty"`
-	Meetings     []Meeting      `json:"meetings,omitempty"`
-	Mac          *Mac           `json:"mac,omitempty"`
-	Data         map[string]any `json:"-"` // what each source published last, by the source's name
+	Now          time.Time        `json:"-"`
+	Page         string           `json:"page"`                   // the page on show: "home", or a page's name
+	ID           string           `json:"id,omitempty"`           // which one, for a page that shows one of many things
+	Chats        []Chat           `json:"chats,omitempty"`        // in JSON, left out when empty or not subscribed to
+	PullRequests []PullRequest    `json:"pullRequests,omitempty"` // likewise, and every list below
+	Commands     []Command        `json:"commands,omitempty"`
+	Usage        *Usage           `json:"usage,omitempty"` // in JSON, there when subscribed to, as is each below
+	AWS          *AWS             `json:"aws,omitempty"`
+	Call         *Call            `json:"call,omitempty"`
+	Granola      *Granola         `json:"granola,omitempty"`
+	Slack        *Slack           `json:"slack,omitempty"`
+	Badges       map[string]Badge `json:"badges,omitempty"` // the Dock badges of the apps the deck has keys for
+	Tabs         []Tab            `json:"tabs,omitempty"`
+	Meetings     []Meeting        `json:"meetings,omitempty"`
+	Mac          *Mac             `json:"mac,omitempty"`
+	Data         map[string]any   `json:"-"` // what each source published last, by the source's name
 }
 
 // Subscriptions are the parts of State an extension in another language may subscribe to, by their JSON names.
-var Subscriptions = []string{"chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "tabs",
-	"meetings", "mac"}
+var Subscriptions = []string{"chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "badges",
+	"tabs", "meetings", "mac"}
 
 // Chat is a Claude Code chat the deck sees.
 type Chat struct {
@@ -304,6 +310,13 @@ type Granola struct {
 	CanTell   bool      `json:"canTell"`   // this Mac can say whether it records (macOS 14.2 and later)
 	Recording bool      `json:"recording"` // one of its processes takes audio input
 	Since     time.Time `json:"since,omitzero"`
+}
+
+// Badge is what an app shows on its Dock icon. deckd reads it for the apps it has keys for: the settings' apps and
+// app:<name> keys.
+type Badge struct {
+	Running bool   `json:"running"`
+	Label   string `json:"label"` // a count, "•", or "" for none
 }
 
 // Slack is the Slack app.

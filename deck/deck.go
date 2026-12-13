@@ -22,6 +22,7 @@
 package deck
 
 import (
+	"strconv"
 	"time"
 )
 
@@ -55,6 +56,7 @@ type Key struct {
 	Opens   Opening       // a tap opens this page (with its chevron in the corner)
 	Link    string        // a tap opens this https address (with an arrow in the corner)
 	Copy    string        // a tap puts this text on the clipboard
+	Chat    string        // a tap brings this chat's tab forward: the chat's ID, as Deck.Chats gives it
 	OnPress func() string // a tap runs this; it may return a word the key shows for a moment, such as "ADDED"
 	OnHold  func() string // a completed hold runs this: for anything that changes something. The key says HOLD 1 SECOND when Subtitle is empty
 	// OnDoubleTap runs on two taps in a row, in place of OnPress twice; it may return a word, as OnPress does. A key
@@ -90,6 +92,9 @@ const (
 	// Levels is vertical bars on black (Levels): in one key, or across a block of keys when a layout names the key
 	// over a rectangle of places (an equalizer, a tall volume bar).
 	Levels Style = "levels"
+	// Logo is a button whose picture (Image) or Icon is the point: drawn large, about 96 px, with the title as one
+	// line under it, on the key's own background, so its colour still means its state.
+	Logo Style = "logo"
 )
 
 // Bar is one row of a Meter: what it measures, how full it is from 0 to 1, the words in place of its percent, and its
@@ -128,6 +133,7 @@ type Page struct {
 	Title    string
 	Subtitle string
 	Keys     []Key
+	Stay     bool // stays on show until a press leaves it (a dashboard, a timer), where a page goes home a minute after the last press
 }
 
 // Args are what a page is opened for: week.With(deck.Args{"city": "north"}) opens the week page for one city, and
@@ -153,16 +159,17 @@ type Deck struct {
 	Chats        []Chat
 	WaitingChats []Chat // the chats that wait on you
 	PullRequests []PullRequest
-	Commands     []Command      // the commands chats offered you, newest chat first
-	Usage        Limits         // how much of Claude's limits is used
-	AWS          AWSSignIn      // the AWS sign-in
-	Call         Call           // the Zoom, Meet or Teams call you are in
-	Granola      GranolaApp     // the Granola meeting notes app
-	Slack        SlackApp       // the Slack app
-	Tabs         []Tab          // the browser tabs deckd sees
-	Meetings     []Meeting      // the next day's meetings from the calendar feed, declined ones left out
-	Mac          Mac            // the Mac's own microphone and sleep
-	Data         map[string]any // what each Source published last, by its name
+	Commands     []Command            // the commands chats offered you, newest chat first
+	Usage        Limits               // how much of Claude's limits is used
+	AWS          AWSSignIn            // the AWS sign-in
+	Call         Call                 // the Zoom, Meet or Teams call you are in
+	Granola      GranolaApp           // the Granola meeting notes app
+	Slack        SlackApp             // the Slack app
+	Badges       map[string]DockBadge // the Dock badges of the apps the deck has keys for, by the app's name
+	Tabs         []Tab                // the browser tabs deckd sees
+	Meetings     []Meeting            // the next day's meetings from the calendar feed, declined ones left out
+	Mac          Mac                  // the Mac's own microphone and sleep
+	Data         map[string]any       // what each Source published last, by its name
 }
 
 // Chat is a Claude Code chat deckd sees.
@@ -236,6 +243,22 @@ type GranolaApp struct {
 	CanTell   bool // this Mac can say whether it records (macOS 14.2 and later)
 	Recording bool // one of its processes takes audio input
 	Since     time.Time
+}
+
+// DockBadge is what an app shows on its Dock icon. deckd reads it for the apps it has keys for: the settings' apps and
+// app:<name> keys.
+type DockBadge struct {
+	Running bool
+	Label   string // a count, "•", or "" for none
+}
+
+// Count is the badge's number: 0 for none or a dot.
+func (b DockBadge) Count() int {
+	n, err := strconv.Atoi(b.Label)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // SlackApp is the Slack app.

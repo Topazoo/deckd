@@ -187,6 +187,132 @@ func TestGallerySettings(t *testing.T) {
 	}
 }
 
+// 1Password stays in apps whatever the list says, and an app a key names ("app:<name>") joins it, so the key works.
+// Pages are checked: a name, a title that fits a key, and no key that opens the page itself.
+func TestAppsAndPagesFromTheSettings(t *testing.T) {
+	c, err := Parse([]byte(`{"apps": ["Spotify"], "grid": [["app:Notes", "page:tools", "more"]],
+		"pages": {"tools": {"keys": ["link:wiki", "app:Calendar", "page:tools", ""]},
+		          "Bad Name": {"keys": ["link:wiki"]},
+		          "long": {"title": "A TITLE FAR TOO LONG FOR ANY KEY", "keys": []}},
+		"extensions": {"app": {"command": ["/bin/echo"]}, "page": {"command": ["/bin/echo"]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{"Spotify", "1Password", "Notes", "Calendar"} {
+		if !slices.Contains(c.Apps, a) {
+			t.Errorf("apps %v: no %s", c.Apps, a)
+		}
+	}
+	tools := c.Pages["tools"]
+	if tools.Title != "TOOLS" || !slices.Equal(tools.Keys, []string{"link:wiki", "app:Calendar"}) {
+		t.Errorf("tools: %+v", tools)
+	}
+	if _, ok := c.Pages["Bad Name"]; ok {
+		t.Error("a page with a bad name was kept")
+	}
+	if c.Pages["long"].Title != "LONG" {
+		t.Errorf("a title too long: %q", c.Pages["long"].Title)
+	}
+	p := strings.Join(c.Check(), "\n")
+	for _, want := range []string{`pages: "Bad Name" is not a page name`, "a key that opens the page itself is left out",
+		`extension "app": a name is`, `extension "page": a name is`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("no %q in %s", want, p)
+		}
+	}
+}
+
+// A link opens an https address or a file (path), never neither; a picture address deckd does not read is dropped.
+func TestALinkTakesAPathOrAURL(t *testing.T) {
+	c, err := Parse([]byte(`{"links": {"a": {"name": "A", "path": "~/x.md", "image": "pic.png"}, "b": {"name": "B"},
+		"c": {"name": "C", "path": "relative/x.md"}, "d": {"name": "D", "url": "https://example.com", "path": "~/y"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Links["a"]; !strings.HasSuffix(a.Path, "/x.md") || !filepath.IsAbs(a.Path) || a.Image != "" {
+		t.Errorf("a: %+v", a)
+	}
+	if _, ok := c.Links["b"]; ok {
+		t.Error("a link with neither was kept")
+	}
+	if _, ok := c.Links["c"]; ok {
+		t.Error("a relative path was kept")
+	}
+	if d := c.Links["d"]; d.URL != "https://example.com" || d.Path != "" {
+		t.Errorf("d: %+v", d)
+	}
+	p := strings.Join(c.Check(), "\n")
+	for _, want := range []string{"has no url and no path", "is not a full path", "has a url and a path; the url is used", `image "pic.png" is not`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("no %q in %s", want, p)
+		}
+	}
+}
+
+// A script needs a command or a hold; a hold's command must be found, as a script's is.
+func TestAScriptNeedsACommandOrAHold(t *testing.T) {
+	c := &Config{Scripts: map[string]Script{
+		"button":  {Hold: &ScriptHold{Run: []string{"/bin/echo"}}},
+		"nothing": {Title: "X"},
+		"lost":    {Hold: &ScriptHold{Run: []string{"/no/such/program"}}},
+	}}
+	got := strings.Join(c.Check(), "\n")
+	for _, want := range []string{`script "nothing": no command, and no hold`, `script "lost": hold: /no/such/program not found`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("check misses %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, `"button"`) {
+		t.Errorf("a script with only a hold is a button, not a problem:\n%s", got)
+	}
+	if !c.Scripts["button"].HoldOnly() || c.Scripts["nothing"].HoldOnly() {
+		t.Errorf("HoldOnly")
+	}
+}
+
+// A launcher with a match takes {link} in its prompt; one without starts with its prompt as it is, so {link} there is
+// a mistake.
+func TestLauncherChecks(t *testing.T) {
+	dir := t.TempDir()
+	c, err := Parse([]byte(`{"launchers": [
+		{"name": "Case", "match": "https://c\\.example\\.com/\\d+", "dir": "` + dir + `", "prompt": "/look {link}"},
+		{"name": "Standup", "dir": "` + dir + `", "prompt": "/standup"},
+		{"name": "Odd", "dir": "` + dir + `", "prompt": "/look {link}"},
+		{"name": "Bare", "match": "https://x\\.example\\.com/.+", "dir": "` + dir + `", "prompt": "/look"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(c.Check(), "\n")
+	for _, want := range []string{`launcher "Odd": prompt has {link}, but no match to take a link`, `launcher "Bare": prompt has no {link}`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("check misses %q in:\n%s", want, got)
+		}
+	}
+	for _, fine := range []string{`"Case"`, `"Standup"`} {
+		if strings.Contains(got, fine) {
+			t.Errorf("%s is fine, but:\n%s", fine, got)
+		}
+	}
+	if !c.LauncherNamed("Standup").Fixed() || c.LauncherNamed("Case").Fixed() || c.LauncherNamed("Nobody") != nil {
+		t.Fatal("Fixed or LauncherNamed")
+	}
+}
+
+// A link's picture in the settings is a full path, ~/ or an https address; a data: address is refused, as the picture
+// store would answer "not found" for it.
+func TestALinkPictureIsAPathOrHTTPS(t *testing.T) {
+	c, err := Parse([]byte(`{"links": {"wiki": {"name": "WIKI", "url": "https://wiki.example.com", "image": "data:image/png;base64,AAAA"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Check(), "\n"); !strings.Contains(got, "is not a full path, ~/ or an https address") {
+		t.Fatalf("check: %s", got)
+	}
+	if c.Links["wiki"].Image != "" {
+		t.Fatalf("the data: picture was kept: %q", c.Links["wiki"].Image)
+	}
+}
+
 // Program finds a program named with no folder where the Stream Deck app's short PATH would not: the first folder
 // that has it as a file wins; a name with a slash, or one found nowhere, is as it is.
 func TestProgramIsFoundWhereThePathWouldNot(t *testing.T) {

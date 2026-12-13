@@ -29,12 +29,14 @@ import (
 
 // State is everything the apps said at their last reads.
 type State struct {
-	Browser Tabs    `json:"browser"`
-	Call    Call    `json:"call"`
-	Slack   Slack   `json:"slack"`
-	AWS     AWS     `json:"aws"`
-	MacMic  MacMic  `json:"macMic"`
-	Granola Granola `json:"granola"`
+	Browser Tabs  `json:"browser"`
+	Call    Call  `json:"call"`
+	Slack   Slack `json:"slack"`
+	// Badges are the Dock badges of the apps the deck has keys for (Config.BadgeApps), by the app's name
+	Badges  map[string]Badge `json:"badges"`
+	AWS     AWS              `json:"aws"`
+	MacMic  MacMic           `json:"macMic"`
+	Granola Granola          `json:"granola"`
 	// Extension: the deckd calls browser extension is connected from some browser (a CallSource that says so)
 	Extension bool `json:"extension"`
 	// ExtensionRefused: a copy of the extension tried to connect without the pairing key, most often one loaded before
@@ -260,6 +262,7 @@ func (r read) kindOf() string {
 func (p *Poller) reads() []read {
 	out := []read{
 		{name: "slack", run: func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readSlack(ctx), slackEvery }},
+		{name: "badges", run: func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readBadges(ctx), slackEvery }},
 	}
 	for _, app := range TabBrowsers(p.cfg.TabBrowsers()) { // one read per browser, so each keeps its own pace
 		out = append(out, read{name: "browser " + app, kind: "browser", run: func(ctx context.Context, now time.Time) (bool, time.Duration) {

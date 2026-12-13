@@ -30,6 +30,33 @@ func TestAHoldOnlyScriptKeySaysToHold(t *testing.T) {
 	}
 }
 
+// A script that prints an icon or a picture is drawn as a button with it: its name as the words, its state as the
+// line. A picture address deckd does not read is left out, and the key stays as it was.
+func TestAScriptKeyShowsItsIconOrPicture(t *testing.T) {
+	now := time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)
+	cfg := &config.Config{Scripts: map[string]config.Script{"deploy": {Command: []string{"/bin/echo"}}}}
+	key := func(o scripts.Output) Key {
+		in := Input{Now: now, Cfg: cfg, Ext: map[string]any{"script:deploy": scripts.Result{Out: o, OK: true, At: now, Good: now}}}
+		return scriptKey(in, "deploy")
+	}
+	k := key(scripts.Output{Name: "api prod", State: "GREEN", Lane: "ok", Icon: "cloud"})
+	if f := k.Face; f.Kind != face.Tile || f.Icon != "cloud" || f.Name != "api prod" || f.State != "GREEN" || f.Lane != face.OK {
+		t.Fatalf("with an icon: %+v", f)
+	}
+	k = key(scripts.Output{Name: "status", Image: "~/art/status.png"})
+	if f := k.Face; f.Kind != face.Tile || f.Image != "~/art/status.png" || f.Icon != "" {
+		t.Fatalf("with a picture: %+v", f)
+	}
+	k = key(scripts.Output{Name: "status", Image: "status.png"})
+	if f := k.Face; f.Kind != face.Object || f.Image != "" {
+		t.Fatalf("a relative picture is not read: %+v", f)
+	}
+	k = key(scripts.Output{Head: "DEPLOY", Name: "api prod"})
+	if k.Face.Kind != face.Object || k.Face.Head != "DEPLOY" {
+		t.Fatalf("no icon or picture: as before, %+v", k.Face)
+	}
+}
+
 // A script may name its colour as the protocol does or as the libraries do: turn or your-turn, stall or stuck.
 func TestAScriptNamesItsColourEitherWay(t *testing.T) {
 	now := time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)

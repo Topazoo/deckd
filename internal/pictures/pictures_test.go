@@ -219,7 +219,7 @@ func TestAKeyShowsItsShareOfTheSquare(t *testing.T) {
 			src.SetRGBA(c, r, colour(c, r))
 		}
 	}
-	square := squareOf(src, 3)
+	square := blockOf(src, 3, 3)
 	if square.Bounds().Dx() != 3*keyPx+2*gapPx {
 		t.Fatalf("square %v", square.Bounds())
 	}
@@ -260,10 +260,10 @@ func TestSmallPicturesStaySharp(t *testing.T) {
 		}
 		return m
 	}
-	if n := colours(squareOf(checker(20), 3)); n > 2 {
+	if n := colours(blockOf(checker(20), 3, 3)); n > 2 {
 		t.Errorf("a 20-pixel picture across 3 x 3 keys has %d colours, want its own 2 (sharp)", n)
 	}
-	if n := colours(squareOf(checker(400), 3)); n <= 2 {
+	if n := colours(blockOf(checker(400), 3, 3)); n <= 2 {
 		t.Errorf("a 400-pixel picture has %d colours, want blending (smooth)", n)
 	}
 }
