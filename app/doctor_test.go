@@ -25,4 +25,11 @@ func TestProfileVerdicts(t *testing.T) {
 	if v[0].ok || !strings.Contains(v[0].detail, "has no deckd keys") || v[1].ok || !strings.Contains(v[1].detail, "could not be read") {
 		t.Errorf("with deckd on no device: %+v", v)
 	}
+
+	// Another plugin's action on two of deckd's places: doctor names them, and that BACK is lost at place 1.
+	shared := device.DeviceProfile{Device: "Stream Deck", Profile: "deckd", Found: true, Keys: 13, Missing: []int{1, 15}}
+	v = profileVerdicts([]device.DeviceProfile{shared})
+	if !v[0].ok || !strings.Contains(v[0].detail, "places 1 and 15 hold something else, where deckd draws nothing (BACK is at place 1 on every page)") {
+		t.Errorf("a shared profile: %+v", v[0])
+	}
 }

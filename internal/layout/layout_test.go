@@ -539,7 +539,7 @@ func TestAwayDisarmsEveryHold(t *testing.T) {
 var tapKinds = map[string]bool{"view": true, "back": true, "home": true, "page": true, "flash": true, "say": true, "clipstart": true,
 	"raise": true, "app": true, "url": true, "file": true, "copy": true, "handoff": true, "newchat": true, "resume": true, "sso": true, "refresh": true}
 var holdKinds = map[string]bool{"later": true, "leave": true, "gate": true, "awake": true, "awakeStop": true, "run": true, "runInChat": true,
-	"autoApprove": true, "autoApproveStop": true, "approveRun": true}
+	"autoApprove": true, "autoApproveStop": true, "approveRun": true, "profileBack": true}
 
 // Random snapshots on every page: layout never panics, every key draws without text that does not fit, a tap only
 // goes, opens or copies, and a hold is one of the three that change something, with its time.
@@ -898,5 +898,28 @@ func TestAWaitingChatKeyHoldsToSetItAside(t *testing.T) {
 				t.Fatalf("working chat has a hold: %+v", k.Hold)
 			}
 		}
+	}
+}
+
+// MORE ends with the way off deckd's profile: a hold, with a tap that says so.
+func TestMoreHasAWayBackToThePreviousProfile(t *testing.T) {
+	x := inp(t, snapOf(), NewMemory())
+	x.View = View{Name: "more"}
+	var found *Key
+	for p := 0; p < 4 && found == nil; p++ {
+		x.View.Page = p
+		for _, k := range Layout(x) {
+			if k.Ident == "more:profile:back" {
+				k := k
+				found = &k
+			}
+		}
+	}
+	if found == nil {
+		t.Fatal("no PREVIOUS PROFILE key on MORE")
+	}
+	if found.Face.Name != "PREVIOUS PROFILE" || found.Hold == nil || found.Hold.Kind != "profileBack" || found.HoldMs != int(DoHold.Milliseconds()) ||
+		found.Tap == nil || found.Tap.Kind != "say" {
+		t.Fatalf("PREVIOUS PROFILE: %+v", found)
 	}
 }

@@ -38,6 +38,13 @@ func TestPluginFolder(t *testing.T) {
 	if st, _ := os.Stat(filepath.Join(dir, "bin/deckd")); st.Mode()&0o111 == 0 {
 		t.Error("deckd is not executable")
 	}
+	// The Tile is one key of deckd's grid: never part of a Multi Action, or of Key Logic, Action Wheel or Action
+	// Trigger, where it would have no place.
+	acts, _ := m["Actions"].([]any)
+	tile, _ := acts[0].(map[string]any)
+	if tile["SupportedInMultiActions"] != false || tile["SupportedInKeyLogicActions"] != false {
+		t.Errorf("the Tile may be put in a Multi Action or Key Logic: %v", tile)
+	}
 }
 
 func TestProfileHasTheActionOnEveryKey(t *testing.T) {
