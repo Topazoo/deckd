@@ -73,7 +73,11 @@ func TestPictureProblems(t *testing.T) {
 		{Face{Kind: Count, Words: "3", Image: "/tmp/a.png"}, "image: a count key shows no picture"},
 		{Face{Kind: Picture}, "image: a picture key with no image or frames"},
 		{Face{Frames: []string{"/tmp/a.png", "relative.png"}}, "frames: frame 2"},
-		{Face{Frames: make([]string, 241)}, "frames: 241, the most is 240"},
+		{Face{Frames: make([]string, 961)}, "frames: 961, the most is 960"},
+		{Face{Image: "/tmp/photo.avif"}, `image: "/tmp/photo.avif" is AVIF, which deckd does not read`},
+		{Face{Image: "~/docs/page.PDF"}, "is a PDF, which deckd does not read"},
+		{Face{Kind: Picture, Image: "/tmp/a.png", Words: "LOGO"}, "a picture key shows its picture across the whole key, and draws none of them"},
+		{Face{Kind: Picture, Image: "/tmp/a.png", Lane: OK}, "draws none of them"},
 		{Face{Frames: []string{"/tmp/a.png"}, Fps: 150}, "fps: 150 is not 1 to 120, and plays as 120"},
 	} {
 		p := strings.Join(pictureProblems(c.f), "; ")
@@ -82,7 +86,8 @@ func TestPictureProblems(t *testing.T) {
 		}
 	}
 	for _, ok := range []Face{{Image: "/tmp/a.png"}, {Image: "~/a.gif"}, {Image: "https://example.com/a.png"},
-		{Image: "data:image/png;base64,AAAA"}, {Kind: Picture, Frames: []string{"/tmp/a.png"}, Fps: 60}} {
+		{Image: "data:image/png;base64,AAAA"}, {Kind: Picture, Frames: []string{"/tmp/a.png"}, Fps: 60},
+		{Image: "~/art/logo.svg"}, {Image: "/tmp/photo.webp"}, {Image: "data:image/svg+xml;base64,PHN2Zy8+"}} {
 		if p := pictureProblems(ok); len(p) > 0 {
 			t.Errorf("%+v: %q", ok, p)
 		}
@@ -155,7 +160,7 @@ func TestAKeysAnswer(t *testing.T) {
 		{Answer{}, "answer: no image or frames"},
 		{Answer{Image: "sun.gif"}, `answer: "sun.gif" is not a file`},
 		{Answer{Frames: []string{"/tmp/a.png", "relative.png"}}, "answer: frame 2"},
-		{Answer{Frames: make([]string, 241)}, "answer: 241, the most is 240"},
+		{Answer{Frames: make([]string, 961)}, "answer: 961, the most is 960"},
 		{Answer{Frames: []string{"/tmp/a.png"}, Fps: 150}, "answer: fps: 150 is not 1 to 120"},
 	} {
 		a := c.a
@@ -182,5 +187,35 @@ func TestAKeysAnswer(t *testing.T) {
 	b, err := json.Marshal(Key{Face: Face{Words: "ADD ONE"}, Answer: &Answer{Frames: []string{"/tmp/a.png"}, Fps: 30}})
 	if err != nil || !strings.Contains(string(b), `"answer":{"frames":["/tmp/a.png"],"fps":30}`) {
 		t.Errorf("as JSON: %s %v", b, err)
+	}
+}
+
+// A logo key reads as kind "logo" and becomes a button with its picture large; one with no picture, or with a state,
+// is named.
+func TestALogoKey(t *testing.T) {
+	var k Kind
+	if err := k.UnmarshalText([]byte("logo")); err != nil || k != Logo {
+		t.Fatalf("logo: %v %v", k, err)
+	}
+	if b, _ := Logo.MarshalText(); string(b) != "logo" {
+		t.Fatalf("written as %q", b)
+	}
+	f := toFace(Face{Kind: Logo, Image: "/tmp/logo.png", Words: "LEDGERLY"})
+	if f.Kind != face.Tile || !f.Logo || f.Image != "/tmp/logo.png" || f.Name != "LEDGERLY" {
+		t.Fatalf("toFace: %+v", f)
+	}
+	for _, c := range []struct {
+		f    Face
+		want string
+	}{
+		{Face{Kind: Logo, Words: "X"}, "a logo key with no image, frames or icon"},
+		{Face{Kind: Logo, Icon: "cloud", Words: "X", State: "3 NEW"}, "a logo key shows its words as one line under the picture, and no state"},
+	} {
+		if p := strings.Join(pictureProblems(c.f), "; "); !strings.Contains(p, c.want) {
+			t.Errorf("%+v: %q, want %q", c.f, p, c.want)
+		}
+	}
+	if p := pictureProblems(Face{Kind: Logo, Icon: "cloud", Words: "BACKUPS"}); len(p) > 0 {
+		t.Errorf("a logo with an icon: %q", p)
 	}
 }

@@ -142,6 +142,8 @@ func toFace(f Face) face.Key {
 		k.Kind = face.Dial
 	case Levels:
 		k.Kind = face.Levels
+	case Logo: // a button whose picture is the point: drawn large, its words one line under it
+		k.Logo = true
 	}
 	gaugeOf(f, &k)
 	if k.Kind == face.Tile || k.Kind == face.Picture { // a count and a label show no picture

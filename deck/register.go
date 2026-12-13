@@ -190,7 +190,7 @@ func forgetOldPages() {
 
 var (
 	kinds = map[Style]wire.Kind{Button: wire.Tile, Number: wire.Count, Note: wire.Label, Picture: wire.Picture,
-		Meter: wire.Meter, Dial: wire.Dial, Levels: wire.Levels}
+		Meter: wire.Meter, Dial: wire.Dial, Levels: wire.Levels, Logo: wire.Logo}
 	lanes = map[Status]wire.Lane{Idle: wire.Quiet, YourTurn: wire.Turn, Decide: wire.Decide, Busy: wire.Work,
 		Stuck: wire.Stall, Done: wire.OK, Alert: wire.Notice, Warning: wire.Warn}
 )

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -90,15 +91,26 @@ func Problems(k Key) []string {
 // a frame rate out of range, a picture on a key that shows none, or a picture key without one.
 func pictureProblems(f Face) []string {
 	var out []string
-	shows := f.Kind == Tile || f.Kind == Picture
+	shows := f.Kind == Tile || f.Kind == Picture || f.Kind == Logo
 	switch {
 	case !shows && (f.Image != "" || len(f.Frames) > 0):
 		out = append(out, fmt.Sprintf("image: a %s key shows no picture", kindNames[f.Kind]))
 	case f.Kind == Picture && f.Image == "" && len(f.Frames) == 0:
 		out = append(out, "image: a picture key with no image or frames")
+	case f.Kind == Logo && f.Image == "" && len(f.Frames) == 0 && f.Icon == "":
+		out = append(out, "image: a logo key with no image, frames or icon")
+	}
+	if f.Kind == Logo && strings.TrimSpace(f.State) != "" {
+		out = append(out, "state: a logo key shows its words as one line under the picture, and no state")
 	}
 	if f.Image != "" && !pictureAddress(f.Image) {
 		out = append(out, "image: "+strconv.Quote(clip(f.Image))+" is not a file, an https address or a data: picture")
+	}
+	if fmtName := unreadFormat(f.Image); fmtName != "" {
+		out = append(out, "image: "+strconv.Quote(clip(f.Image))+" is "+fmtName+", which deckd does not read: PNG, JPEG, GIF, WebP, SVG, BMP, TIFF or HEIC")
+	}
+	if f.Kind == Picture && (strings.TrimSpace(f.Words) != "" || strings.TrimSpace(f.State) != "" || f.Lane != "") {
+		out = append(out, "words, state, lane: a picture key shows its picture across the whole key, and draws none of them")
 	}
 	if len(f.Frames) > maxFrames {
 		out = append(out, fmt.Sprintf("frames: %d, the most is %d", len(f.Frames), maxFrames))
@@ -115,8 +127,20 @@ func pictureProblems(f Face) []string {
 	return out
 }
 
-// maxFrames is the most frames a face may have.
-const maxFrames = 240
+// unreadFormat names a picture file's format by its ending when deckd reads no such picture, "" otherwise.
+func unreadFormat(addr string) string {
+	switch strings.ToLower(path.Ext(strings.SplitN(addr, "?", 2)[0])) {
+	case ".avif":
+		return "AVIF"
+	case ".pdf":
+		return "a PDF"
+	}
+	return ""
+}
+
+// maxFrames is the most frames a face may have: 960 frames of a key fill the 20 million pixels a picture may hold,
+// where 240 was 2 s at 120 a second (graphics review of 2026-12-12).
+const maxFrames = 960
 
 // overShare is the most a share may be over 1 and still be taken as 1 without a word, as the libraries take it.
 const overShare = 1.05

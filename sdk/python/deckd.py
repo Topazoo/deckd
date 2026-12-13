@@ -48,7 +48,7 @@ LOOKS = ("title", "subtitle", "icon", "image", "animation", "answer", "style", "
          "id", "progress", "reading", "bars", "warn_at", "alert_at", "colors", "levels", "segments", "peaks")
 DOES = ("opens", "link", "copy", "on_press", "on_hold", "on_double_tap")
 STYLES = {"button": "", "number": "count", "note": "label", "picture": "picture", "meter": "meter", "dial": "dial",
-          "levels": "levels"}
+          "levels": "levels", "logo": "logo"}
 
 # A gauge's progress while it cannot tell how far along it is: a stretch slides along the bar or arc, or travels round
 # a button's edge.
