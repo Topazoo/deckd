@@ -75,6 +75,7 @@ func init() {
 	Register("start", Handler{Effect: Go, Run: startSession})
 	Register("newchat", Handler{Effect: Go, Run: newChat})
 	Register("launch", Handler{Effect: Go, Run: launchFixed})
+	Register("streamdeckApp", Handler{Effect: Go, Run: openStreamDeckApp})
 	Register("resume", Handler{Effect: Go, Run: resumeChat})
 	Register("handoff", Handler{Effect: Go, Run: handoff})
 	Register("gate", Handler{Effect: Do, Run: runGate})
@@ -511,6 +512,20 @@ func launchFixed(ctx context.Context, e *Env, a layout.Action) Result {
 		return Result{Word: "BAD PROMPT"}
 	}
 	return inTerminal(ctx, e, line, "STARTED")
+}
+
+// openStreamDeckApp brings the Stream Deck app forward, where a profile is picked: PREVIOUS PROFILE's way out when
+// the app has no profile on record before deckd's, as a plugin may switch only to the profiles it ships.
+func openStreamDeckApp(ctx context.Context, e *Env, a layout.Action) Result {
+	cmd := []string{open, "-b", "com.elgato.StreamDeck"}
+	if e.DryRun {
+		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
+	}
+	out, err := e.Run.Output(ctx, cmd[0], cmd[1:]...)
+	if err != nil {
+		return Result{Word: "FAILED", Cmd: cmd, Out: string(out) + " " + err.Error()}
+	}
+	return Result{OK: true, Word: "OPENED", Cmd: cmd}
 }
 
 // folderOK reports whether dir is a folder a new Terminal window may cd into: a full path to an existing folder with

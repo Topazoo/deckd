@@ -50,3 +50,18 @@ func TestAFixedLauncherWithALinkInItsPromptStartsNothing(t *testing.T) {
 		t.Fatalf("%d calls", len(*calls))
 	}
 }
+
+// The Stream Deck app comes forward by its bundle id; a dry run runs nothing.
+func TestTheStreamDeckAppComesForward(t *testing.T) {
+	env, calls := testEnv(t)
+	if out := env.Perform(context.Background(), layout.Action{Kind: "streamdeckApp"}, true); !out.OK || out.Word != "OPENED" {
+		t.Fatalf("%+v", out)
+	}
+	if c := (*calls)[0]; c.name != "/usr/bin/open" || strings.Join(c.args, " ") != "-b com.elgato.StreamDeck" {
+		t.Fatalf("ran %s %v", c.name, c.args)
+	}
+	env.DryRun = true
+	if out := env.Perform(context.Background(), layout.Action{Kind: "streamdeckApp"}, true); out.Word != "DRY RUN" || len(*calls) != 1 {
+		t.Fatalf("dry run: %+v, %d calls", out, len(*calls))
+	}
+}

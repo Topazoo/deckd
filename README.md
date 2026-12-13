@@ -190,7 +190,7 @@ which profile is the default, and `~/.deckd/deckd.log` says when deckd's keys ap
 | An app with a Smart Profile is in front | that profile takes the deck until the next app; `deckd doctor` names each one and its app |
 | deckd starts itself again (a settings change, a new time zone) | a deck on another profile is left on it; one that showed deckd's keys gets them back |
 | Another plugin's key sits on deckd's profile | deckd draws nothing in that place, and `deckd doctor` names the places it lost (BACK is at place 1 on every page) |
-| You want another profile from the deck | hold PREVIOUS PROFILE on MORE: the deck shows the profile from before deckd's. To come back, put the app's own Switch Profile action, set to deckd, on a key of that profile |
+| You want another profile from the deck | hold PREVIOUS PROFILE on MORE: the deck shows the profile from before deckd's. When the app has none on record (deckd's is the deck's own profile), the key says so and brings the Stream Deck app forward, where you pick one: a plugin may switch only to the profiles it ships. To come back, put the app's own Switch Profile action, set to deckd, on a key of that profile |
 
 deckd's profile is one page with deckd on all 15 keys, so it has no room for a folder or another plugin's key without
 losing a place.

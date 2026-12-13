@@ -23,6 +23,7 @@ type profileRig struct {
 	asks  []string // "<context> <device> <profile>" of each switchToProfile sent
 	lines []string
 	again []string // why, for each relaunch the runtime asked for
+	ran   []string // the kind of each action Perform was given
 }
 
 func newProfileRig(t *testing.T, profile string, leaveAlone ...string) *profileRig {
@@ -43,11 +44,16 @@ func newProfileRig(t *testing.T, profile string, leaveAlone ...string) *profileR
 			}
 			return nil
 		},
-		Draw:    func(face.Key) ([]byte, error) { return []byte("x"), nil },
-		Snap:    func() live.Snapshot { return live.Snapshot{} },
-		Perform: func(context.Context, layout.Action, bool) Outcome { return Outcome{} },
-		Now:     func() time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.now },
-		Layout:  func(layout.Input) [layout.N]layout.Key { return [layout.N]layout.Key{} },
+		Draw: func(face.Key) ([]byte, error) { return []byte("x"), nil },
+		Snap: func() live.Snapshot { return live.Snapshot{} },
+		Perform: func(_ context.Context, a layout.Action, _ bool) Outcome {
+			g.mu.Lock()
+			g.ran = append(g.ran, a.Kind)
+			g.mu.Unlock()
+			return Outcome{OK: true}
+		},
+		Now:    func() time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.now },
+		Layout: func(layout.Input) [layout.N]layout.Key { return [layout.N]layout.Key{} },
 		Log: func(format string, args ...any) {
 			g.mu.Lock()
 			g.lines = append(g.lines, fmt.Sprintf(format, args...))
@@ -251,5 +257,74 @@ func TestPreviousProfileAsksForTheProfileBefore(t *testing.T) {
 	g.r.act(14, key, key.Hold)
 	if got := g.asked(); !slices.Equal(got, []string{"REG-UUID DECK-MINE "}) {
 		t.Fatalf("asks %v, want one with no profile named, to DECK-MINE", got)
+	}
+}
+
+// previousProfileHold is a deck showing deckd's key 14, and a hold of PREVIOUS PROFILE there.
+func previousProfileHold(t *testing.T) *profileRig {
+	g := newProfileRig(t, "deckd Profile")
+	g.r.Handle(connect("DECK-MINE", 0, 5, 3))
+	ev := Event{Event: "willAppear", Context: "ctx14", Device: "DECK-MINE"}
+	ev.Payload.Coordinates = &struct {
+		Column int `json:"column"`
+		Row    int `json:"row"`
+	}{4, 2}
+	g.r.Handle(ev)
+	key := layout.Key{Ident: "more:profile:back", Hold: &layout.Action{Kind: "profileBack"}}
+	g.r.mu.Lock()
+	g.r.press[14] = &press{ctx: "ctx14", key: key}
+	g.r.keys[14] = key
+	g.r.mu.Unlock()
+	g.r.act(14, key, key.Hold)
+	return g
+}
+
+func (g *profileRig) performed() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.ran...)
+}
+
+// A hold whose deck still shows deckd's keys BackLook later did nothing, as on a deck whose own profile is deckd's
+// (3 of 3 holds on 2026-12-12): the key says so and the Stream Deck app comes forward, where a profile is picked.
+func TestPreviousProfileWithNoneBeforeSaysSoAndOpensTheApp(t *testing.T) {
+	g := previousProfileHold(t)
+	g.wait(1)
+	if got := g.performed(); len(got) != 0 {
+		t.Fatalf("acted before BackLook: %v", got)
+	}
+	g.wait(2)
+	deadline := time.Now().Add(5 * time.Second)
+	for len(g.performed()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := g.performed(); !slices.Equal(got, []string{"streamdeckApp"}) {
+		t.Fatalf("performed %v, want the Stream Deck app brought forward", got)
+	}
+	g.r.mu.Lock()
+	say, ok := g.r.says[14]
+	g.r.mu.Unlock()
+	if !ok || !strings.Contains(say.f.Name, "NO PROFILE") || !strings.Contains(say.f.Name, "OPENING THE APP") {
+		t.Fatalf("the key says %+v", say.f)
+	}
+	if g.logged("bringing the Stream Deck app forward") != 1 {
+		t.Fatal("not logged")
+	}
+}
+
+// A hold that worked, its deck leaving deckd's profile, is left alone: nothing said, nothing opened.
+func TestPreviousProfileThatWorkedIsLeftAlone(t *testing.T) {
+	g := previousProfileHold(t)
+	g.r.Handle(Event{Event: "willDisappear", Context: "ctx14", Device: "DECK-MINE"})
+	g.wait(3)
+	time.Sleep(50 * time.Millisecond)
+	if got := g.performed(); len(got) != 0 {
+		t.Fatalf("performed %v after the deck left", got)
+	}
+	g.r.mu.Lock()
+	_, said := g.r.says[14]
+	g.r.mu.Unlock()
+	if said {
+		t.Fatal("the key said something after the deck left")
 	}
 }
