@@ -9,6 +9,24 @@ export declare const LOADING: "loading";
 
 /** An equalizer's colours from the bottom up, green to red, for a gauge's colors. */
 export declare const SPECTRUM: string[];
+/** The styles a key takes, each with the kind of face deckd draws for it. */
+export declare const STYLES: Readonly<Record<Style, string>>;
+/** The statuses a key takes, each with the protocol's lane for it. */
+export declare const STATUSES: Readonly<Record<Status, string>>;
+
+/** One of deckd's own icons; any other string is one of yours, in ~/.config/deckd/icons. */
+export type Icon =
+  | "app-window" | "arrow-left" | "arrow-square-out" | "arrow-up-right" | "book-open-text" | "browsers" |
+  "caret-double-left" | "caret-double-right" | "caret-right" | "chat-circle" | "chat-circle-dots" | "chat-circle-text"
+  | "chats-circle" | "check-circle" | "circle-notch" | "clock-counter-clockwise" | "cloud" | "coffee" | "copy" |
+  "dots-three-outline" | "file-text" | "folder-simple" | "gear" | "git-branch" | "git-merge" | "git-pull-request" |
+  "github-logo" | "globe" | "hand-grabbing" | "hand-palm" | "hash" | "hourglass-medium" | "key" | "lifebuoy" | "link"
+  | "list-checks" | "lock-key" | "microphone" | "microphone-slash" | "monitor-arrow-up" | "notebook" | "phone-x" |
+  "plus-circle" | "question" | "receipt" | "robot" | "shield-check" | "slack-logo" | "sparkle" | "stack" | "terminal"
+  | "terminal-window" | "ticket" | "users" | "video-camera" | "video-camera-slash" | "warning" | "x-circle"
+  | (string & {});
+/** deckd's own icons by name. */
+export declare const ICONS: readonly string[];
 
 /** One row of a meter: what it measures, how full it is from 0 to 1, the words in place of its percent, and its own
  * status, which colours it ("done" green, "warning" amber, "alert" red; else the key's colour). */
@@ -35,7 +53,7 @@ export interface Key {
   /** The bottom line. */
   subtitle?: string;
   /** One of deckd's icons by name, such as "plus-circle" (the files in deckd's internal/render/icons). */
-  icon?: string;
+  icon?: Icon;
   /** A picture where the icon would go (across the key for style "picture"). An animated GIF plays at its own speed. */
   image?: Picture;
   /** Pictures shown in turn, fps a second (1 to 120; 10 when not given), looping: deckd plays them. */
@@ -74,7 +92,7 @@ export interface Key {
   /** Its icon turns: something is running. */
   spin?: boolean;
   /** A tap opens one of your pages, with a chevron in the corner. */
-  opens?: Opening;
+  opens?: Opening<any>;
   /** A tap opens an https address, with an arrow in the corner. */
   link?: string;
   /** A tap puts this text on the clipboard. */
@@ -101,11 +119,15 @@ export interface Page {
   keys?: Key[];
 }
 
-/** A page a key opens: what page(...) returns, or that .with({...}) for one of many things. */
-export declare class Opening {
+/** A page's arguments: words, numbers and yes or no, by name. */
+export type PageArgs = Record<string, string | number | boolean>;
+
+/** A page a key opens: what page(...) returns, or that .with({...}) for one of many things. A = the arguments the
+ * page takes, so .with checks them and the page's function reads them typed: page<{ city: string }>(...). */
+export declare class Opening<A extends PageArgs = PageArgs> {
   readonly name: string;
-  readonly args: Record<string, string | number | boolean>;
-  with(args: Record<string, string | number | boolean>): Opening;
+  readonly args: Partial<A>;
+  with(args: A): Opening<A>;
 }
 
 /** A Claude Code chat deckd sees. */
@@ -298,20 +320,24 @@ export type PageLayout = (Key | Place | null)[][];
  * left empty. */
 export type HomeLayout = (Place | Tile | null)[][];
 /** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time. */
-export declare function tile(name: string, draw: (deck: Deck) => Key): Tile;
+/** options.replaces puts the tile in the spot of one of deckd's home keys (Plans, or Blank for the first empty spot)
+ * on the home deckd lays out, when your settings lay out none. */
+export declare function tile(name: string, draw: (deck: Deck) => Key, options?: { replaces?: Place }): Tile;
 /** Makes a page; what it returns is what a key's opens takes. draw gets the arguments it was opened with. */
-export declare function page(name: string, draw: (deck: Deck, args: Record<string, string | number | boolean>) => Page,
-  options?: { layout?: PageLayout }): Opening;
+export declare function page<A extends PageArgs = PageArgs>(name: string, draw: (deck: Deck, args: Partial<A>) => Page,
+  options?: { layout?: PageLayout }): Opening<A>;
 /** Lays home out in code; deckd's settings win when they lay home out too. */
 export declare function home(rows: HomeLayout): void;
 /** Runs fn once deckd has started the extension and settings holds its settings, before any key is drawn. */
-export declare function onStart(fn: () => void): void;
+export declare function onStart(fn: () => void | Promise<void>): void;
+/** Runs fn every ms milliseconds (1000 at least) from when deckd starts the extension, then draws the keys again. */
+export declare function every(ms: number, fn: () => void | Promise<void>): void;
 /** Runs the extension until deckd stops it. Standard output is deckd's: console.log writes to deckd's log. */
 export declare function run(options?: { version?: string }): Promise<void>;
 /** Draws every tile and every page on show again now: call it when your data changes. */
 export declare function refresh(): void;
 /** This extension's settings, from deckd's settings file. */
-export declare const settings: Record<string, unknown>;
+export declare let settings: Record<string, unknown>;
 /** Writes a line to deckd's log. */
 export declare function log(...parts: unknown[]): void;
 /** PNG bytes of a picture width x height from its pixels, R, G, B, A row by row. */
@@ -321,10 +347,11 @@ export declare function png(width: number, height: number, pixels: ArrayLike<num
 export declare class Extension {
   readonly settings: Record<string, unknown>;
   readonly name: string;
-  tile(name: string, draw: (deck: Deck) => Key): Tile;
-  page(name: string, draw: (deck: Deck, args: Record<string, string | number | boolean>) => Page, options?: { layout?: PageLayout }): Opening;
+  tile(name: string, draw: (deck: Deck) => Key, options?: { replaces?: Place }): Tile;
+  page<A extends PageArgs = PageArgs>(name: string, draw: (deck: Deck, args: Partial<A>) => Page, options?: { layout?: PageLayout }): Opening<A>;
   home(rows: HomeLayout): void;
-  onStart(fn: () => void): void;
+  onStart(fn: () => void | Promise<void>): void;
+  every(ms: number, fn: () => void | Promise<void>): void;
   /** input and output stand in for standard input and output, in tests: a readable and a writable stream. */
   run(options?: { version?: string; input?: object; output?: { write(text: string): unknown } | null }): Promise<void>;
   refresh(): void;

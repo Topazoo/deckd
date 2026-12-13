@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,24 +13,10 @@ import (
 	"github.com/topazoo/deckd/internal/sources"
 )
 
-// programDirs are where Program looks: Homebrew on Apple silicon and on Intel, then the system's own.
-var programDirs = []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}
-
 // Program is the full path of a program by its name ("gh"): the Stream Deck app starts deckd with a short PATH, so a
 // program is named by where it is. It is the first of /opt/homebrew/bin, /usr/local/bin, /usr/bin and /bin that has
 // it, or name as it is when none does or name already has a slash.
-func Program(name string) string {
-	if strings.Contains(name, "/") {
-		return name
-	}
-	for _, dir := range programDirs {
-		p := filepath.Join(dir, name)
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
-			return p
-		}
-	}
-	return name
-}
+func Program(name string) string { return config.Program(name) }
 
 // RunProgram runs a program without a shell and returns what it printed; what it printed on standard error goes
 // into the error. A source runs its programs with it. An action uses its Env's Run instead, which a dry run keeps

@@ -156,7 +156,8 @@ their full path: the Stream Deck app starts deckd with a short PATH. `deck.Progr
 
 ### 2. A home key
 
-`deck.Tile(name, draw)` puts a key on home where the grid names it; `draw` works out the key each time the deck draws
+`deck.Tile(name, draw)` puts a key on home where the grid names it (`deck.Replaces(name, deck.Plans)` puts it where
+PLANS is on the home deckd lays out, when your settings lay out none); `draw` works out the key each time the deck draws
 it, from what deckd sees (`deck.Deck`: the chats, the chats that wait on you, the pull requests, the commands chats
 offered, Claude's use, the AWS sign-in, the call, Granola, Slack, the browser tabs, the day's meetings, the Mac, and
 what sources published; the same values deckd's own keys are drawn from).
@@ -198,7 +199,7 @@ A `deck.Key`:
 | `OnHold` | a completed hold runs it: for anything that changes something. With no `Subtitle`, the key says HOLD 1 SECOND |
 | `OnDoubleTap` | two taps in a row run it, in place of `OnPress` twice; it may return a word. deckd waits a moment after a tap on a key with one, so its `OnPress` runs that much later |
 | `HoldFor` | how long the hold takes: one second when 0, five at most |
-| `ID` | what the key is about, unique on its page; deckd makes one from the title when empty |
+| `ID` | what the key is about, unique on its page: a tile's is its name, and a page key's is made from its title when empty. When the key in a place gets another id, deckd ignores taps on it for a moment, so give `ID` to a key whose words change but whose subject does not (a count in the title), or the other way round |
 
 A tap does one thing: `Opens`, `Link`, `Copy` or `OnPress`.
 
@@ -310,7 +311,8 @@ and `"script:deploy"` in the grid. What the program prints (every field optional
  "open": "https://ci.example.com/run/1", "copy": "text for the clipboard", "armed": true}
 ```
 
-`lane` is one of `decide`, `stall`, `turn`, `work`, `ok`, `quiet`. A tap opens `open` (an https link) or copies
+`lane` is one of `decide`, `stall`, `turn`, `work`, `ok`, `notice`, `warn`, `quiet`, or a library's name for one
+(`your-turn`, `busy`, `stuck`, `done`, `alert`, `warning`, `idle`). A tap opens `open` (an https link) or copies
 `copy`. A hold runs the settings' `hold.run`, and only while the program says `"armed": true`. The program's output
 can never name a command to run: only your settings can.
 
@@ -344,7 +346,8 @@ the example uses `gh`.
 - `cd examples/unread && go test ./...` runs the example's test; `go build -o bin/mydeck ./cmd/mydeck` there builds a
   deckd with it in. The commands below work the same with deckd itself.
 - `bin/mydeck preview` shows the live deck in a browser page on this Mac. A click is a tap and pressing and holding is a
-  hold; every action there is a dry run unless you start it with `-live`.
+  hold; every action there is a dry run unless you start it with `-live`. `-live-extensions` runs your keys' own
+  actions for real and keeps deckd's own (merges, applies) dry runs.
 - `bin/mydeck frame -view unread -out unread.png` draws one page to a picture.
 - `bin/mydeck doctor` lists the tiles it knows and any setting it could not use.
 

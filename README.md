@@ -306,7 +306,8 @@ the calendar.
 ## See it without a device
 
 - `deckd preview` draws the deck in a browser page on 127.0.0.1: click for a tap, press and hold for a hold. Presses
-  run nothing (they are written to the log as dry runs) unless you start it with `-live`.
+  run nothing (they are written to the log as dry runs) unless you start it with `-live`; `-live-extensions` runs
+  your extensions' own actions for real and keeps deckd's own dry runs.
 - `deckd frame -view commands -out deck.png` draws one page, as your Mac would show it now, as a picture (`-view` takes
   `home`, `chats`, `prs`, `commands`, `more`, `pr:<owner/repo#n>` and the other pages).
 - `deckd snap -json` prints everything the deck has read (chats, pull requests, sources) as JSON.

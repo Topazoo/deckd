@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"maps"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,6 +16,23 @@ import (
 	"time"
 
 	"github.com/topazoo/deckd/internal/wire"
+)
+
+// Replaces puts a tile in the spot of one of deckd's keys on the home deckd lays out, when your settings lay out none:
+// deck.Replaces("unread", deck.Plans), or deck.Blank for the first empty spot. The settings' place and grid win.
+func Replaces(tile string, p Place) {
+	replacesMu.Lock()
+	defer replacesMu.Unlock()
+	replaces[tile] = p.name
+	if p.name == "" || p.name == "blank" {
+		replaces[tile] = "blank"
+	}
+	wire.SetReplaces(maps.Clone(replaces))
+}
+
+var (
+	replacesMu sync.Mutex
+	replaces   = map[string]string{}
 )
 
 // Tile puts a key on home, in the place deckd's settings grid names name, or Home's layout puts what Tile returns.
@@ -254,19 +272,21 @@ var slug = regexp.MustCompile(`[^a-z0-9]+`)
 // keyIDs names a page's keys by their titles (or their places, untitled), unique on the page, unless they say.
 func keyIDs(page string, keys []Key) []string {
 	ids := make([]string, len(keys))
-	seen := map[string]int{}
+	used := map[string]bool{} // every id given so far: a "-2" made for one key may be another's own name
 	for i, k := range keys {
-		id := k.ID
-		if id == "" {
-			id = strings.Trim(slug.ReplaceAllString(strings.ToLower(k.Title), "-"), "-")
-			if id == "" {
-				id = "key"
+		base := k.ID
+		if base == "" {
+			base = strings.Trim(slug.ReplaceAllString(strings.ToLower(k.Title), "-"), "-")
+			if base == "" {
+				base = "key"
 			}
-			id = page + "/" + id
+			base = page + "/" + base
 		}
-		if seen[id]++; seen[id] > 1 {
-			id += "-" + strconv.Itoa(seen[id])
+		id := base
+		for n := 2; used[id]; n++ {
+			id = base + "-" + strconv.Itoa(n)
 		}
+		used[id] = true
 		ids[i] = id
 	}
 	return ids

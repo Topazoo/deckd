@@ -100,6 +100,7 @@ answer is the manifest:
 | `version` | its own version, for `deckd doctor` |
 | `tiles`, `pages` | its tiles and pages, each named once: lower-case letters, digits and dashes, at most 32 |
 | `actions` | its kinds of action, named the same way, each with its `effect`: `go` for one that opens, brings forward or copies, which a tap may run; `do` for one that changes something, which only a completed hold runs |
+| `replaces` | its tiles in the spot of deckd's keys on the home deckd lays out (no grid in the settings): `{"radar": "plans"}`, or `"blank"` for the first empty spot. The settings' `place`, `grid` and `layouts` win |
 | `layouts` | screens laid out in its code: `"home"`, as rows of tile names (its own as `<name>:<tile>`), and its pages by their own names, as rows of `back`, `title`, the page's keys by name (the part of a key's `id` after `<page>/`, or the whole `id`), `blank` for a key left empty, and `""` for a spot its other keys fill in reading order; each 3 rows of 5. The settings' `layouts` for a screen win |
 | `subscribe` | what it wants of deckd's state, any of: `chats`, `pullRequests`, `commands`, `usage`, `aws`, `call`, `granola`, `slack`, `tabs`, `meetings`, `mac` (see [state](#state)) |
 
@@ -327,7 +328,8 @@ per key, and a receipt written to `~/.deckd/receipts.jsonl` first.
 ```
 
 - `kind`, `id`, `text` and `label` are the ones on the key's action; those the action did not have are left out.
-- `dryRun` is true in `deckd preview` (unless it was started with `-live`): say what you would do, and do nothing.
+- `dryRun` is true in `deckd preview` (unless it was started with `-live` or `-live-extensions`): say what you would
+  do, and do nothing.
 - `word` shows on the key for 3 seconds: a word or two in capitals, at most 24 characters. `lines`, up to 4 of up
   to 40 characters, show on the key for a moment instead. A success's word waits a moment first, and shows only while
   the key still says what it said when pressed: a press that changed the key (a count going up) has that change for
@@ -346,7 +348,8 @@ not exited two seconds after its input closes is stopped, with any program it st
 
 | What happens | What deckd does |
 | --- | --- |
-| It cannot start, exits, does not answer `initialize` in 10 seconds, or speaks another protocol | Its tiles show its name and STOPPED in red, and the log says why. deckd starts it again a second later, then after 2, 4 and so on up to a minute; after five stops in five minutes it stays stopped until deckd starts again |
+| It cannot start, exits, does not answer `initialize` in 10 seconds, or speaks another protocol | Its tiles show its name and STOPPED in red, and the log says why. deckd starts it again a second later, then after 2, 4 and so on up to a minute; after five stops in five minutes it stays stopped until deckd starts again, or until a file its `command` names changes |
+| A file its `command` names changes (the script you are editing, or a program you rebuilt) | deckd stops it and starts it again at once, as soon as the file has been quiet for half a second. That restart is not a stop: it counts toward nothing |
 | A line that is not JSON-RPC 2.0 or is over 1 MiB, a message with a field deckd cannot read (a face `kind` it does not have, `holdMs` over 5000), a notification deckd does not take, or keys for a tile or page it did not name | Dropped, and logged the first time. After 100 of them deckd stops it |
 | A key that would not draw whole: an unknown icon, words too long | Logged once, and drawn as it is |
 | An action's effect changed since deckd started (for example, `go` before and `do` now) | That action is refused, RESTART DECKD, until deckd starts again |
@@ -355,5 +358,7 @@ not exited two seconds after its input closes is stopped, with any program it st
 
 - `deckd doctor` checks the settings and the grid and reads each extension's manifest.
 - `deckd preview` shows the deck in a browser page, with every action a dry run unless it was started with `-live`.
+  `-live-extensions` runs your extensions' own actions for real and keeps deckd's own (merges, applies) dry runs.
+- Save your file and deckd starts the extension again with it; there is nothing to restart by hand.
 - `deckd frame -view counter:count -out counter.png` draws a page of an extension to a picture; add `:<id>` for a
   page that shows one of many things.

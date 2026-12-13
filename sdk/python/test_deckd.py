@@ -1,6 +1,8 @@
 """Tests of deckd.py: an extension served over pipes, as deckd talks to it. Run: python3 -m unittest test_deckd."""
 
+import asyncio
 import base64
+import contextlib
 import datetime
 import io
 import json
@@ -82,6 +84,48 @@ class Deck:
         self.thread.join(timeout=5)
         for f in self.ends:
             f.close()
+
+
+HELLO = """
+import deckd
+
+seen = {"ticks": 0}
+
+
+@deckd.tile
+class Hello(deckd.Key):
+    title = "HELLO"
+    icon = "sparkle"
+
+    def subtitle(self, deck):
+        return f"{len(deck.waiting_chats)} CHATS WAIT"
+
+    def on_press(self):
+        return "HI " + deckd.settings.get("city", "").upper()
+
+
+@deckd.every(60)
+def count():
+    seen["ticks"] += 1
+
+
+@deckd.tile
+class Ticks(deckd.Key):
+    def title(self):
+        return f"{seen['ticks']} TICKS"
+
+
+@deckd.page
+class Week(deckd.Page):
+    def title(self):
+        return self.city.upper()
+
+    def keys(self, deck):
+        return [deckd.Key(title=day, on_press=lambda day=day: f"{day} IN {self.city.upper()}") for day in ("MONDAY", "TUESDAY")]
+
+
+deckd.run()
+"""
 
 
 def counter_extension(ext: deckd.Extension, box: dict) -> None:
@@ -195,8 +239,8 @@ class ExtensionTest(unittest.TestCase):
         page = deck.expect("page/set")["params"]
         self.assertEqual((page["title"], page["state"]), ("WEEK", "FOR NORTH"))
         self.assertEqual([(k["face"]["words"], k["face"]["state"], k["id"]) for k in page["keys"]],
-                         [("MONDAY", "NORTH", "week/0"), ("TUESDAY", "NORTH", "week/1")])
-        self.assertEqual(deck.press("week/1"), {"ok": True, "word": "TUESDAY"})
+                         [("MONDAY", "NORTH", "week/monday"), ("TUESDAY", "NORTH", "week/tuesday")])
+        self.assertEqual(deck.press("week/tuesday"), {"ok": True, "word": "TUESDAY"})
         deck.stop()
 
     def test_presses_that_fail_and_keys_that_cannot_draw(self) -> None:
@@ -314,6 +358,217 @@ class ExtensionTest(unittest.TestCase):
         self.assertEqual(deck.expect("tiles/set", timeout=2)["params"]["keys"][0]["face"]["words"], "2", "refresh")
         deck.stop()
 
+
+    def test_keys_made_in_code_are_named_by_their_title(self) -> None:
+        prs = ["#11", "#12"]
+        ext = deckd.Extension()
+
+        @ext.page
+        class Merges(deckd.Page):
+            def keys(self, deck):
+                return [deckd.Key(title=f"MERGE {n}", on_hold=lambda n=n: n) for n in prs] + [deckd.Key(title="MERGE #12")]
+
+        deck = Deck(ext)
+        deck.start()
+        deck.send("page/open", {"page": "merges"})
+        ids = [k["id"] for k in deck.expect("page/set")["params"]["keys"]]
+        self.assertEqual(ids, ["merges/merge-11", "merges/merge-12", "merges/merge-12-2"])
+        prs.pop(0)  # #11 leaves: #12 keeps its id, so a hold meant for #11 never runs #12's handler
+        deck.send("page/open", {"page": "merges"})
+        ids = [k["id"] for k in deck.expect("page/set")["params"]["keys"]]
+        deck.stop()
+        self.assertEqual(ids[0], "merges/merge-12")
+
+    def test_developer_sugar(self) -> None:
+        ext = deckd.Extension()
+        box = {"client_loop": None, "ticks": 0}
+
+        class Client:
+            def __init__(self):
+                self.loop = asyncio.get_running_loop()
+
+            async def ask(self):
+                assert asyncio.get_running_loop() is self.loop, "the client's own loop"
+                return "ASKED"
+
+        @ext.on_start
+        async def start():
+            box["client"] = Client()
+
+        @ext.every(1)
+        def tick():
+            box["ticks"] += 1
+
+        @ext.tile
+        class Ask(deckd.Key):
+            title = "ASK"
+
+            async def on_press(self):
+                return await box["client"].ask()
+
+        @ext.tile
+        class Lambda(deckd.Key):
+            title = "X"
+
+            def look(self):
+                return {}
+
+        def sees(deck):
+            return f"{len(deck.chats)} CHATS"
+
+        ext.page(type("Lamb", (deckd.Page,), {"keys": lambda self, deck: [deckd.Key(title=lambda deck: f"{len(deck.chats)} CHATS"),
+                                                                          deckd.Key(title="WHO", on_press=sees)]}))
+        deck = Deck(ext)
+        deck.start()
+        for _ in range(2):
+            deck.expect("tiles/set")
+        self.assertEqual(deck.press("ask"), {"ok": True, "word": "ASKED"}, "one loop for start and press")
+        deck.send("page/open", {"page": "lamb"})
+        keys = deck.expect("page/set")["params"]["keys"]
+        self.assertEqual(keys[0]["face"]["words"], "0 CHATS", "a lambda look is called")
+        self.assertEqual(deck.press(keys[1]["id"]), {"ok": True, "word": "0 CHATS"}, "a handler that asks for deck")
+        deadline = time.time() + 3
+        while box["ticks"] < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        deck.stop()
+        self.assertGreaterEqual(box["ticks"], 2, "every ran")
+
+        with self.assertRaises(AttributeError) as e:
+            class Helper(deckd.Key):
+                title = "H"
+
+                def fetch(self):
+                    return 1
+        self.assertIn("start with an underscore: _fetch", str(e.exception))
+        with self.assertRaises(AttributeError) as e:
+            class Typo(deckd.Key):
+                titel = "T"
+        self.assertIn("Did you mean title?", str(e.exception))
+        chat = deckd.Chat({"name": "api", "lane": "turn"})
+        self.assertEqual((chat.status, chat.lane), ("your-turn", "turn"))
+
+    def test_icons_are_deckds_and_a_near_miss_is_named(self) -> None:
+        here = os.path.dirname(os.path.abspath(__file__))
+        names = sorted(n[:-4] for n in os.listdir(os.path.join(here, "..", "..", "internal", "render", "icons")) if n.endswith(".svg"))
+        self.assertEqual(list(deckd.ICONS), names, "deckd.ICONS is internal/render/icons")
+        ext = deckd.Extension()
+
+        @ext.tile
+        class Typo(deckd.Key):
+            title = "T"
+            icon = "sparkel"
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            deck = Deck(ext)
+            deck.start()
+            face = deck.expect("tiles/set")["params"]["keys"][0]["face"]
+            deck.stop()
+        self.assertEqual(face["icon"], "sparkel", "sent, as it may be one of yours")
+        self.assertIn("icon 'sparkel' is not one of deckd's", err.getvalue())
+        self.assertIn("Did you mean sparkle?", err.getvalue())
+
+    def test_a_page_keys_own_state_is_kept(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.page
+        class Tally(deckd.Page):
+            class Add(deckd.Key):
+                title = "ADD"
+                _n = 0
+
+                def on_press(self):
+                    self._n += 1
+                    return f"ADDED {self._n}"
+
+        deck = Deck(ext)
+        deck.start()
+        deck.send("page/open", {"page": "tally"})
+        deck.expect("page/set")
+        self.assertEqual(deck.press("tally/add"), {"ok": True, "word": "ADDED 1"})
+        self.assertEqual(deck.press("tally/add"), {"ok": True, "word": "ADDED 2"}, "the key's own count is kept")
+        deck.stop()
+
+    def test_a_tile_in_the_spot_of_a_home_key(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.tile(replaces=deckd.Plans)
+        class Radar(deckd.Key):
+            title = "RADAR"
+
+        @ext.tile(replaces=deckd.Blank)
+        class Now(deckd.Key):
+            title = "NOW"
+
+        deck = Deck(ext)
+        manifest = deck.start()
+        deck.stop()
+        self.assertEqual(manifest["replaces"], {"radar": "plans", "now": "blank"})
+        with self.assertRaises(TypeError):
+            ext.tile(replaces=deckd.Back)
+
+    def test_the_testing_harness(self) -> None:
+        import deckd_testing
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "hello.py")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(HELLO)
+            ext = deckd_testing.load(path, settings={"city": "north"})
+            self.assertEqual(deckd.tile, deckd._default.tile, "deckd's own functions are back after the load")
+            self.assertEqual(ext.manifest["tiles"], ["hello", "ticks"])
+            key = ext.tile("hello", deck={"chats": [{"id": "a", "name": "api", "lane": "turn"}]})
+            self.assertEqual((key.title, key.subtitle, key.icon, key.status), ("HELLO", "1 CHATS WAIT", "sparkle", "idle"))
+            self.assertEqual(ext.press(key), "HI NORTH")
+            self.assertEqual(ext.tile("ticks").title, "0 TICKS")
+            ext.tick()
+            self.assertEqual(ext.tile("ticks").title, "1 TICKS", "every() runs on tick()")
+            week = ext.page("week", city="east")
+            self.assertEqual((week.title, [k.title for k in week.keys]), ("EAST", ["MONDAY", "TUESDAY"]))
+            self.assertEqual(ext.press(week.key("TUESDAY")), "TUESDAY IN EAST")
+            with self.assertRaises(ValueError):
+                ext.press(ext.tile("ticks"))  # no tap
+            with self.assertRaises(KeyError):
+                ext.tile("nope")
+            again = deckd_testing.load(path)
+            self.assertEqual(again.press(again.tile("hello")), "HI ", "each load starts clean, with its own settings")
+
+    def test_a_look_with_a_deck_default_gets_the_deck(self) -> None:
+        deck = deckd.Deck({"chats": [{"id": "a", "name": "api", "lane": "turn"}]})
+
+        class Look:
+            def title(self, deck=None):
+                return f"{len(deck.chats)} CHATS" if deck else "NO DECK"
+
+        self.assertEqual(deckd._call(Look().title, deck), "1 CHATS")
+        self.assertEqual(deckd._call(lambda n="kept": n, deck), "kept", "a default under another name keeps it")
+        self.assertEqual(deckd._call(lambda d: d is deck, deck), True)
+        self.assertEqual(deckd._call(lambda: "none", deck), "none")
+        names = {}
+        exec("from deckd import *", names)
+        self.assertTrue({"every", "ICONS", "home", "Named"} <= set(names), "star import gives the new names")
+
+    def test_a_page_key_and_a_listed_key_never_share_an_id(self) -> None:
+        ext = deckd.Extension()
+
+        @ext.page
+        class Projects(deckd.Page):
+            class Deploy(deckd.Key):
+                title = "DEPLOY"
+
+                def on_press(self):
+                    return "DEPLOYING"
+
+            def keys(self, deck):
+                return [deckd.Key(title=t, on_press=lambda t=t: f"OPENED {t}") for t in ("deploy", "deploy 2", "deploy")]
+
+        deck = Deck(ext)
+        deck.start()
+        deck.send("page/open", {"page": "projects"})
+        keys = deck.expect("page/set")["params"]["keys"]
+        ids = [k["id"] for k in keys]
+        self.assertEqual(len(ids), len(set(ids)), f"ids {ids}")
+        self.assertEqual(deck.press("projects/deploy"), {"ok": True, "word": "DEPLOYING"}, "the page's own key")
+        deck.stop()
 
     def test_a_double_tap(self) -> None:
         ext = deckd.Extension()
@@ -667,6 +922,23 @@ class LayoutTest(unittest.TestCase):
 
 
 class StdoutTest(unittest.TestCase):
+    def test_run_by_hand_says_what_it_is(self) -> None:
+        prog = ("import sys; sys.path.insert(0, %r)\nimport deckd\n@deckd.tile\nclass Now(deckd.Key):\n    title = 'NOW'\n"
+                "deckd.run()\n" % os.path.dirname(os.path.abspath(deckd.__file__)))
+        env = {k: v for k, v in os.environ.items() if k != "DECKD_PROTOCOL"}
+        done = subprocess.run([sys.executable, "-I", "-c", prog], capture_output=True, text=True, timeout=30, env=env,
+                              stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("is a deckd extension; deckd runs it", done.stderr)
+        line = next(x for x in done.stderr.splitlines() if '"extensions":' in x)
+        command = next(iter(json.loads(line.split('"extensions": ', 1)[1]).values()))["command"]
+        self.assertEqual(os.path.realpath(command[0]), os.path.realpath(sys.executable), "the same program, by a lasting path")
+        self.assertNotIn("/Cellar/", command[0])
+        self.assertIn("Tiles: c:now.", done.stderr)
+        for stem, want in {"deck": "deck-ext", "Link": "link-ext", "9lives": "ext-9lives", "my deck!": "my-deck",
+                           "x" * 40: "x" * 32, "": "mine"}.items():
+            self.assertEqual(deckd._extension_name(stem), want, stem)
+
     def test_print_goes_to_the_log_not_to_deckd(self) -> None:
         """A program that prints while it runs, run as deckd runs it: deckd sees only JSON."""
         here = os.path.dirname(os.path.abspath(__file__))
@@ -679,7 +951,7 @@ class StdoutTest(unittest.TestCase):
                 {"jsonrpc": "2.0", "method": "initialized", "params": {}},
                 {"jsonrpc": "2.0", "id": 2, "method": "shutdown"}]
         done = subprocess.run([sys.executable, "-I", "-c", prog], input="\n".join(json.dumps(m) for m in msgs) + "\n",
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30, env={**os.environ, "DECKD_PROTOCOL": "1"})
         lines = done.stdout.splitlines()
         self.assertEqual(lines[0], "before run goes to stdout, as it would")
         for line in lines[1:]:

@@ -41,7 +41,10 @@ and BROWSER IS OFF, and a tap on one opens your settings ([settings.md](../../do
 
 ![Home with the example's HELLO key in the middle, saying how many chats wait on you](../../docs/media/sdk-key.png)
 
-A change to the settings starts deckd again, with your file. `deckd doctor` says whether it started and what it adds.
+A change to the settings starts deckd again, with your file, and saving your file starts your extension again with
+it. `deckd doctor` says whether it started and what it adds. One key needs no grid of your own:
+`"place": {"hello:hello": "plans"}` in the settings puts it where PLANS is on the home deckd lays out (`"blank"`: the
+first empty spot), and `@deckd.tile(replaces=deckd.Plans)` asks for that spot from your code.
 Once `deckd.run()` runs, `print()` writes to deckd's log (`~/.deckd/deckd.log`).
 
 ## A page
@@ -228,6 +231,7 @@ Each is a value, or a method (taking `self`, and `deck` when it reads what deckd
 | | |
 | --- | --- |
 | `title`, `subtitle` | its words (two lines at most; deckd picks the size and never cuts a word) and its bottom line |
+| `id` | what the key is about, unique on its page: a tile's is its name, and a page key's is made from its title when not given (`MERGE #12` is `merge-12`). Give `id` to a key whose words change but whose subject does not, or the other way round: deckd ignores taps on a place for a moment when its key's id changes, so a press meant for one key never runs another's |
 | `icon` | one of deckd's icons by name, such as `plus-circle` (the files in `internal/render/icons`) |
 | `image` | a picture where the icon would go: a path, an https address, PNG bytes or a Pillow image. An animated GIF plays at its own speed |
 | `animation` | `deckd.Animation(frames, fps=12)`: pictures shown in turn, which deckd plays, so they are smooth however slow Python is |
@@ -250,8 +254,13 @@ Each is a value, or a method (taking `self`, and `deck` when it reads what deckd
 | `look` | a method returning a dict of the above, for ones that change together (a timer's title, picture and colour) |
 
 A key's looks (`title`, `subtitle`, `icon` and the rest) are read on every draw, so they cannot be `async def`: one
-that is fails as the class is defined. Do slow work in `on_press`, `deckd.on_start` or a thread, keep the result, and
-return it from the look.
+that is fails as the class is defined. Do slow work in `on_press`, `deckd.on_start` or `deckd.every`, keep the result,
+and return it from the look. A look given to `deckd.Key(...)` may be a function too (`title=lambda deck:
+f"{len(deck.chats)} CHATS"`), and a handler that takes `deck` gets it, as looks do. Your own attributes and methods on
+a key start with an underscore (`_fetch`); a name the key does not have fails as the class is defined, naming the
+nearest one it does. `deckd.ICONS` lists deckd's icons; a name not there is drawn when it is one of yours in
+`~/.config/deckd/icons`, and logged once with the nearest of deckd's. A chat's `status` is in the names keys take
+(`chat.status == "your-turn"`); `lane` keeps the protocol's.
 
 A tap does one thing: `opens`, `link`, `copy` or `on_press`. A name that is not in the table fails as the class is
 defined, naming the ones that are. `deckd.png(width, height, pixels)` makes PNG bytes from RGBA pixels, enough to
@@ -302,9 +311,35 @@ Times are `datetime`s, or `None`. [The protocol](../../docs/protocol.md#state) s
 
 Every key is drawn again when deckd's state changes, after any press, every `refresh` seconds for a key that has it,
 and when you call `deckd.refresh()` from a thread of your own; only keys that changed go to deckd.
-`@deckd.on_start` runs a function once `deckd.settings` holds your settings, before the first keys. In `deckd
-preview` a press runs none of your code: the key says DRY RUN. A key whose code raises shows TILE FAILED (a page,
-PAGE FAILED), and the traceback goes to deckd's log.
+`@deckd.on_start` runs a function once `deckd.settings` holds your settings, before the first keys. `@deckd.every(60)`
+runs a function on a thread of its own every 60 seconds from then on, then draws the keys again: the place to fetch
+data from elsewhere. `on_start`, `every` and handlers may be `async def`; they share one event loop, so a client made
+in `on_start` still works in a press. In `deckd
+preview` a press runs none of your code (the key says DRY RUN), unless it was started with `-live` or
+`-live-extensions`. A key whose code raises shows TILE FAILED (a page, PAGE FAILED), and the traceback goes to deckd's
+log.
+
+## Testing your extension
+
+`deckd_testing.py`, next to `deckd.py`, runs your file in your own tests without deckd: it loads the file (its
+`deckd.run()` returns at once), starts it with your settings, draws a key for a deck you describe, and presses it.
+
+```python
+import deckd_testing
+
+def test_hello():
+    ext = deckd_testing.load("hello.py", settings={"city": "north"})
+    key = ext.tile("hello", deck={"chats": [{"id": "a", "name": "api", "lane": "turn"}]})
+    assert key.title == "HELLO" and key.subtitle == "1 CHATS WAIT"
+    assert ext.press(key) == "HI NORTH"
+    week = ext.page("week", city="east")      # a page, with the arguments a key's opens gives it
+    assert ext.press(week.key("TUESDAY")) == "TUESDAY IN EAST"
+```
+
+A deck is the state as deckd sends it ([protocol](../../docs/protocol.md#state)), by its JSON names. A drawn key has
+`title`, `subtitle`, `icon`, `image`, `style`, `status`, and its `tap`, `hold` and `double_tap`; `failed` is true when
+your code raised. `ext.press(key, hold=True)` holds it; a press your code failed raises. Functions given to
+`@deckd.every` run when you call `ext.tick()`, not on a clock.
 
 ## Examples
 

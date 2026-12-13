@@ -1,7 +1,7 @@
 // Tests of deckd.mjs: an extension run over streams, as deckd talks to it. Run: node --test sdk/typescript/
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -9,8 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as zlib from "node:zlib";
 import { inflateSync } from "node:zlib";
-import { AllChats, AWS, Back, Blank, Browsers, Chats, Commands, Extension, LOADING, Mic, named, NewChat, png, PRs, Slack, SPECTRUM, Title,
-  Usage } from "./deckd.mjs";
+import { AllChats, AWS, Back, Blank, Browsers, Chats, Commands, Extension, LOADING, Mic, named, NewChat, png, PRs, Slack, SPECTRUM, Title, Usage, ICONS } from "./deckd.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -407,9 +406,124 @@ run();`;
   const msgs = [{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocol: 1, name: "sky" } },
     { jsonrpc: "2.0", method: "initialized", params: {} }, { jsonrpc: "2.0", id: 2, method: "shutdown" }];
   const done = spawnSync(process.execPath, ["--input-type=module", "-e", prog],
-    { input: msgs.map((m) => JSON.stringify(m)).join("\n") + "\n", encoding: "utf8", timeout: 30000 });
+    { env: { ...process.env, DECKD_PROTOCOL: "1" }, input: msgs.map((m) => JSON.stringify(m)).join("\n") + "\n", encoding: "utf8", timeout: 30000 });
   const lines = done.stdout.trim().split("\n");
   assert.equal(lines[0], "before run goes to stdout, as it would");
   for (const line of lines.slice(1)) JSON.parse(line);
   assert.match(done.stderr, /a stray log/);
+});
+
+test("an async draw is refused, onStart is awaited, every runs, and a run by hand says what it is", async (t) => {
+  const ext = new Extension();
+  assert.throws(() => ext.tile("weather", async () => ({ title: "X" })), /a draw cannot be async/);
+  let client = null;
+  let ticks = 0;
+  ext.onStart(async () => { await new Promise((r) => setTimeout(r, 30)); client = { name: "READY" }; });
+  ext.every(1000, () => { ticks++; });
+  ext.tile("ready", () => ({ title: client ? client.name : "NOT YET" }));
+  const r = rig(ext, t);
+  await r.start();
+  assert.equal((await r.expect("tiles/set")).params.keys[0].face.words, "READY", "the first draw comes after onStart");
+  await new Promise((res) => setTimeout(res, 1200));
+  assert.ok(ticks >= 2, `every ran ${ticks} times`);
+  const done = spawnSync(process.execPath, ["-e", `import("${new URL("./deckd.mjs", import.meta.url).href}").then((m) => { m.tile("now", () => ({ title: "NOW" })); m.run(); })`],
+    { env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "DECKD_PROTOCOL")), encoding: "utf8", input: "" });
+  assert.equal(done.status, 0);
+  assert.match(done.stderr, /is a deckd extension; deckd runs it/);
+  const line = done.stderr.split("\n").find((x) => x.includes('"extensions":'));
+  const program = Object.values(JSON.parse(line.split('"extensions": ')[1]))[0].command[0];
+  assert.equal(realpathSync(program), realpathSync(process.execPath), "the same program, by a lasting path");
+});
+
+test("ICONS is deckd's own icons", () => {
+  const dir = fileURLToPath(new URL("../../internal/render/icons/", import.meta.url));
+  const names = readdirSync(dir).filter((n) => n.endsWith(".svg")).map((n) => n.slice(0, -4)).sort();
+  assert.deepEqual([...ICONS], names);
+});
+
+test("the testing harness loads a file, draws and presses its keys", async () => {
+  const { load } = await import("./testing.mjs");
+  const lib = new URL("./deckd.mjs", import.meta.url).href;
+  const dir = mkdtempSync(join(tmpdir(), "deckd-harness-"));
+  const file = join(dir, "hello.mjs");
+  writeFileSync(file, `import { tile, page, every, run, settings } from ${JSON.stringify(lib)};
+let ticks = 0;
+tile("hello", (deck) => ({ title: "HELLO", icon: "sparkle", subtitle: \`\${deck.waitingChats.length} CHATS WAIT\`,
+  onPress: () => "HI " + String(settings.city || "").toUpperCase() }));
+tile("ticks", () => ({ title: \`\${ticks} TICKS\` }));
+every(60000, () => { ticks++; });
+page("week", (deck, args) => ({ title: String(args.city || "south").toUpperCase(),
+  keys: ["MONDAY", "TUESDAY"].map((day) => ({ title: day, onPress: () => \`\${day} IN \${String(args.city).toUpperCase()}\` })) }));
+run();
+`);
+  try {
+    const ext = await load(file, { settings: { city: "north" } });
+    assert.deepEqual(ext.manifest.tiles, ["hello", "ticks"]);
+    const key = ext.tile("hello", { chats: [{ id: "a", name: "api", lane: "turn" }] });
+    assert.deepEqual([key.title, key.subtitle, key.icon, key.status], ["HELLO", "1 CHATS WAIT", "sparkle", "idle"]);
+    assert.equal(await ext.press(key), "HI NORTH");
+    assert.equal(ext.tile("ticks").title, "0 TICKS");
+    await ext.tick();
+    assert.equal(ext.tile("ticks").title, "1 TICKS", "every() runs on tick()");
+    const week = ext.page("week", undefined, { city: "east" });
+    assert.deepEqual([week.title, week.keys.map((k) => k.title)], ["EAST", ["MONDAY", "TUESDAY"]]);
+    assert.equal(await ext.press(week.key("TUESDAY")), "TUESDAY IN EAST");
+    await assert.rejects(ext.press(ext.tile("ticks")), /no tap/);
+    assert.throws(() => ext.tile("nope"), /no tile/);
+    ext.close();
+    const again = await load(file);
+    assert.equal(await again.press(again.tile("hello")), "HI ", "each load starts clean, with its own settings");
+    again.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a tile in the spot of a home key", async (t) => {
+  const { Plans, Blank, Back } = await import("./deckd.mjs");
+  const ext = new Extension();
+  ext.tile("radar", () => ({ title: "RADAR" }), { replaces: Plans });
+  ext.tile("now", () => ({ title: "NOW" }), { replaces: Blank });
+  assert.throws(() => ext.tile("bad", () => ({}), { replaces: Back }), /replaces is one of deckd's home keys/);
+  const r = rig(ext, t);
+  const manifest = await r.start();
+  assert.deepEqual(manifest.replaces, { radar: "plans", now: "blank" });
+  const plain = new Extension();
+  plain.tile("x", () => ({ title: "X" }));
+  const r2 = rig(plain, t);
+  assert.equal((await r2.start()).replaces, undefined, "no replaces when none");
+});
+
+test("onStart ends before the first draw even when deckd's state comes first, and every() runs never overlap", async (t) => {
+  const ext = new Extension();
+  let client = null;
+  ext.onStart(async () => { await new Promise((r) => setTimeout(r, 300)); client = { name: "READY" }; });
+  ext.tile("ready", () => ({ title: client.name }));
+  ext.page("detail", () => ({ title: client.name, keys: [] }));
+  const r = rig(ext, t);
+  await r.start();
+  r.send("state", { page: "home", chats: [] }); // as deckd sends it, about 250 ms after initialized
+  r.send("page/open", { page: "detail" });
+  const first = await r.expect("tiles/set");
+  assert.equal(first.params.keys[0].face.words, "READY", "no TILE FAILED before onStart ends");
+  assert.equal((await r.expect("page/set")).params.title, "READY");
+  assert.throws(() => ext.every(2147483648, () => {}), /at most 2147483647/);
+  let running = 0, most = 0, runs = 0;
+  ext._closed = false;
+  ext._loopEvery(9, 1, async () => { running++; most = Math.max(most, running); runs++; await new Promise((r) => setTimeout(r, 30)); running--; });
+  await new Promise((r) => setTimeout(r, 200));
+  ext._closed = true;
+  assert.ok(runs >= 2, `ran ${runs} times`);
+  assert.equal(most, 1, "a run starts only after the last one ends");
+});
+
+test("key ids never collide, even with a -2 a title asked for", () => {
+  const ext = new Extension();
+  ext.page("p", () => ({ keys: [{ title: "DEPLOY 2" }, { title: "DEPLOY" }, { title: "DEPLOY" }] }));
+  const sent = [];
+  ext._out = { write: (s) => sent.push(JSON.parse(s)) };
+  ext._running = true;
+  ext._handle({ method: "page/open", params: { page: "p" } });
+  const ids = sent.find((m) => m.method === "page/set").params.keys.map((k) => k.id);
+  assert.equal(new Set(ids).size, ids.length, ids.join(" "));
 });

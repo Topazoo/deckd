@@ -56,6 +56,9 @@ type Manifest struct {
 	// Layouts lay screens out in its code, as the settings' layouts do: "home", and its pages by their own names. The
 	// settings' layout for a screen wins.
 	Layouts map[string][][]string `json:"layouts,omitempty"`
+	// Replaces puts its tiles in the spot of deckd's keys on the home deckd lays out: {"radar": "plans"}; "blank" is
+	// the first empty spot. The settings' place, grid and layouts win.
+	Replaces map[string]string `json:"replaces,omitempty"`
 }
 
 // ActionSpec is a kind of action and how far it reaches.

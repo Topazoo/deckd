@@ -16,8 +16,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -30,6 +32,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/layout"
 	"github.com/topazoo/deckd/internal/version"
@@ -44,10 +47,12 @@ type timing struct {
 	shutdown            time.Duration // for the answer to shutdown, and again for it to exit
 	state               time.Duration // the least time between two state messages
 	pageGone            time.Duration // a page not drawn for this long is closed
+	settle              time.Duration // how long a changed file of an extension's must be quiet before it starts again
 }
 
 var defaults = timing{backoff: time.Second, maxBackoff: time.Minute, initialize: 10 * time.Second,
-	action: 30 * time.Second, shutdown: 2 * time.Second, state: 250 * time.Millisecond, pageGone: time.Second}
+	action: 30 * time.Second, shutdown: 2 * time.Second, state: 250 * time.Millisecond, pageGone: time.Second,
+	settle: 500 * time.Millisecond}
 
 const (
 	maxLine     = 1 << 20 // the longest line deckd reads from an extension
@@ -61,6 +66,10 @@ const (
 	maxWarned   = 200  // problems remembered so each is logged once
 	maxChecked  = 1000 // keys remembered as checked
 )
+
+// errChanged ends a run because a file the extension's command names changed: it starts again at once, and the run
+// does not count as a stop (customization review, E13).
+var errChanged = errors.New("a file in its command changed")
 
 // errTooManyBad stops an extension that keeps sending what deckd cannot use.
 var errTooManyBad = fmt.Errorf("it sent %d lines deckd could not use", maxBad)
@@ -146,7 +155,7 @@ func newHost(cfg *config.Config, log func(string, ...any), kick func(), t timing
 			continue
 		}
 		x := &ext{name: name, command: xc.Command, settings: xc.Settings, places: placesOf(cfg.HomeGrid(), name), log: log,
-			kick: kick, t: t, warned: map[string]bool{}}
+			kick: kick, t: t, warned: map[string]bool{}, changed: make(chan struct{}, 1)}
 		regMu.Lock()
 		current[name] = x
 		known := families[name]
@@ -222,6 +231,7 @@ type ext struct {
 	warned  map[string]bool
 	silent  bool            // past maxWarned problems: the log has said so once, and says no more until a restart
 	checked map[vetted]bool // keys already checked for what would not draw: checking one draws it
+	changed chan struct{}   // a file its command names changed (watchFiles); one waiting is enough
 }
 
 // vetted is what decides whether a key draws whole: its face and its actions' kinds and links, as JSON.
@@ -236,6 +246,8 @@ func actionKey(a *wire.Action) string {
 
 // supervise runs the extension, and again after it stops, until ctx ends or it stops too often.
 func (x *ext) supervise(ctx context.Context) {
+	files := commandFiles(x.command)
+	go x.watchFiles(ctx, files)
 	backoff := x.t.backoff
 	var stops []time.Time
 	for {
@@ -246,6 +258,11 @@ func (x *ext) supervise(ctx context.Context) {
 			x.set(stopped, "deckd stopped")
 			return
 		}
+		if errors.Is(err, errChanged) { // you saved your file: not a stop, and no wait
+			x.log("extension %s: %s; starting it again", x.name, errChanged)
+			backoff = x.t.backoff
+			continue
+		}
 		why := "it exited"
 		if err != nil {
 			why = err.Error()
@@ -254,9 +271,21 @@ func (x *ext) supervise(ctx context.Context) {
 		stops = append(slices.DeleteFunc(stops, func(t time.Time) bool { return now.Sub(t) > crashWindow }), now)
 		if len(stops) >= crashes {
 			x.set(gaveUp, why)
-			x.log("extension %s stopped %d times in %s, the last because %s: deckd starts it again when deckd starts again",
-				x.name, crashes, crashWindow, why)
-			return
+			if len(files) == 0 { // nothing of its own to watch: only a restart of deckd brings it back
+				x.log("extension %s stopped %d times in %s, the last because %s: deckd starts it again when deckd starts again",
+					x.name, crashes, crashWindow, why)
+				return
+			}
+			x.log("extension %s stopped %d times in %s, the last because %s: deckd starts it again when deckd starts "+
+				"again, or when a file its command names changes", x.name, crashes, crashWindow, why)
+			select {
+			case <-ctx.Done():
+				return
+			case <-x.changed: // the fix may be in
+				x.log("extension %s: %s; starting it again", x.name, errChanged)
+				stops, backoff = nil, x.t.backoff
+				continue
+			}
 		}
 		x.set(stopped, why)
 		x.log("extension %s stopped: %s; starting it again in %s", x.name, why, backoff)
@@ -266,6 +295,9 @@ func (x *ext) supervise(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-x.changed: // the fix may be in: try it now
+			backoff = x.t.backoff
+			continue
 		case <-time.After(backoff):
 		}
 		backoff = min(2*backoff, x.t.maxBackoff)
@@ -311,6 +343,11 @@ func (x *ext) launch() (*session, error) {
 		return nil, err
 	}
 	argv := config.ExpandArgs(x.command)
+	if !strings.Contains(argv[0], "/") {
+		if _, err := exec.LookPath(argv[0]); err != nil { // not on deckd's PATH, which the Stream Deck app keeps short
+			argv[0] = config.Program(argv[0])
+		}
+	}
 	cmd := exec.Command(argv[0], argv[1:]...) // #nosec G204 -- the person's own command from their private settings file; no shell
 	cmd.Dir = home()
 	cmd.Env = append(os.Environ(), "DECKD_PROTOCOL="+strconv.Itoa(Protocol))
@@ -456,7 +493,106 @@ func (x *ext) once(ctx context.Context) error {
 	case <-ctx.Done():
 		x.stop(s)
 		return nil
+	case <-x.changed:
+		x.stop(s)
+		return errChanged
 	}
+}
+
+// watchFiles says when a file the extension's command names changes (the script you are editing, or a program you
+// built), once the file has been quiet for settle: supervise then starts it again. It watches each file's folder, as
+// editors save by renaming a new file over the old one, and a linked file where it really lives.
+func (x *ext) watchFiles(ctx context.Context, files map[string]bool) {
+	if len(files) == 0 {
+		return
+	}
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		x.log("extension %s: its files are not watched: %v", x.name, err)
+		return
+	}
+	defer w.Close()
+	dirs := map[string]bool{}
+	for f := range files {
+		dirs[filepath.Dir(f)] = true
+	}
+	for d := range dirs {
+		if err := w.Add(d); err != nil {
+			x.log("extension %s: %s is not watched: %v", x.name, d, err)
+		}
+	}
+	var settle <-chan time.Time
+	var sent []time.Time // the changes said in the last minute
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-w.Events:
+			if !ok {
+				return
+			}
+			if files[filepath.Clean(ev.Name)] && ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) != 0 {
+				settle = time.After(x.t.settle)
+			}
+		case _, ok := <-w.Errors:
+			if !ok {
+				return
+			}
+		case <-settle:
+			settle = nil
+			now := time.Now()
+			sent = append(slices.DeleteFunc(sent, func(t time.Time) bool { return now.Sub(t) > time.Minute }), now)
+			if len(sent) > maxChanges { // something keeps writing it: not you saving your work
+				x.log("extension %s: its files changed %d times in a minute; deckd stops watching them until it starts again",
+					x.name, len(sent))
+				return
+			}
+			select {
+			case x.changed <- struct{}{}:
+			default: // one is waiting already
+			}
+		}
+	}
+}
+
+// maxChanges is the most changes a minute watchFiles takes as you saving your work.
+const maxChanges = 10
+
+// systemDirs hold programs deckd never watches: the system's and a package manager's, which change with updates, not
+// with your work, and whose folders are large (watching /usr/bin took about 930 file descriptors).
+var systemDirs = []string{"/usr/", "/bin/", "/sbin/", "/opt/homebrew/", "/usr/local/", "/System/", "/Library/", "/Applications/"}
+
+// codeExts are the files watchFiles takes as code by their name; a program you built is taken by its x bit.
+var codeExts = map[string]bool{".py": true, ".mjs": true, ".js": true, ".cjs": true, ".ts": true, ".mts": true, ".rb": true,
+	".sh": true, ".zsh": true, ".pl": true, ".lua": true, ".php": true, ".go": true}
+
+// commandFiles are the files of yours a command names, as deckd runs it (~ is your home, and a relative path is from
+// your home folder): a script, by its name (.py, .mjs and the rest), or a program you built, by its x bit. A data file
+// it is handed (notes.json) is not one: an extension that writes it would start again each time. Neither is a program
+// of the system's or a package manager's (/usr/bin/python3, /opt/homebrew/bin/node).
+func commandFiles(command []string) map[string]bool {
+	out := map[string]bool{}
+	for _, a := range config.ExpandArgs(command) {
+		if a == "" || strings.HasPrefix(a, "-") {
+			continue
+		}
+		if !filepath.IsAbs(a) {
+			a = filepath.Join(home(), a)
+		}
+		st, err := os.Stat(a)
+		if err != nil || !st.Mode().IsRegular() || !(codeExts[strings.ToLower(filepath.Ext(a))] || st.Mode()&0o111 != 0) {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(a)
+		if err != nil {
+			real = a
+		}
+		if slices.ContainsFunc(systemDirs, func(d string) bool { return strings.HasPrefix(a, d) || strings.HasPrefix(real, d) }) {
+			continue
+		}
+		out[filepath.Clean(a)], out[real] = true, true
+	}
+	return out
 }
 
 // accept takes a manifest: it registers the pages and actions deckd has not seen, and the extension's keys show from
@@ -495,6 +631,15 @@ func (x *ext) accept(c *conn, m Manifest) {
 		}
 	}
 	declareLayouts(x.name, m)
+	replaces := map[string]string{}
+	for t, spot := range m.Replaces {
+		if !slices.Contains(m.Tiles, t) {
+			x.log("extension %s: replaces names %q, which is not one of its tiles", x.name, t)
+			continue
+		}
+		replaces[x.name+":"+t] = spot
+	}
+	layout.SetReplaces(x.name, replaces)
 	x.mu.Lock()
 	x.man, x.c, x.status, x.why = m, c, running, ""
 	x.tiles, x.pages, x.order = map[string][]wire.Key{}, map[PageRef]PageSet{}, nil
@@ -961,7 +1106,7 @@ type Report struct {
 	Name     string
 	Manifest Manifest
 	Err      error
-	Missing  []string // tiles the grid names that it does not have
+	Missing  []string // tiles the grid or the settings' place names that it does not have
 }
 
 // Check starts each extension in cfg, reads its manifest and stops it: what deckd doctor shows.
@@ -976,6 +1121,13 @@ func Check(ctx context.Context, cfg *config.Config) []Report {
 			for _, p := range x.places {
 				if !slices.Contains(r.Manifest.Tiles, p.Tile) {
 					r.Missing = append(r.Missing, p.Tile)
+				}
+			}
+			// The settings' place names its tiles too: a misspelt one would show NO TILE where it stands.
+			for _, t := range slices.Sorted(maps.Keys(cfg.Place)) {
+				if tile, ok := strings.CutPrefix(t, x.name+":"); ok && !slices.Contains(r.Manifest.Tiles, tile) &&
+					!slices.Contains(r.Missing, tile) {
+					r.Missing = append(r.Missing, tile)
 				}
 			}
 		}

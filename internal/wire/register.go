@@ -37,6 +37,9 @@ func RegisterTiles(prefix string, keys func(name string, s State, n int) []Key) 
 	})
 }
 
+// SetReplaces puts tiles of Go code in the spot of deckd's keys on the home deckd lays out (layout.SetReplaces).
+func SetReplaces(tiles map[string]string) { layout.SetReplaces("", tiles) }
+
 // RegisterPage adds a page, which GoTo(name, id) opens. BACK and the title come first on their own; the keys follow,
 // in reading order, and a list longer than the page gets NEXT.
 func RegisterPage(name string, page func(s State) (title, state string, keys []Key)) {
@@ -67,10 +70,12 @@ func RegisterAction(kind string, effect Effect, run func(ctx context.Context, en
 	if effect == Go {
 		e = actions.Go
 	}
-	actions.Register(kind, actions.Handler{Effect: e, Run: func(ctx context.Context, env *actions.Env, a layout.Action) actions.Result {
-		o := run(ctx, Env{DryRun: env.DryRun, Run: runnerOf(env)}, fromAction(a))
+	h := actions.Handler{Effect: e, Yours: true}
+	h.Run = func(ctx context.Context, env *actions.Env, a layout.Action) actions.Result {
+		o := run(ctx, Env{DryRun: env.DryRunFor(h), Run: runnerOf(env)}, fromAction(a))
 		return actions.Result{OK: o.OK, Word: o.Word, Lines: o.Lines}
-	}})
+	}
+	actions.Register(kind, h)
 }
 
 // RegisterBrowser adds a browser the deck reads tabs from and opens links in, by its app's name ("Some Browser"), as
