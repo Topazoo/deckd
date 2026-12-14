@@ -29,7 +29,7 @@ function page (host, path, buttons) {
   const sent = []
   const port = {
     postMessage: m => sent.push(m),
-    onMessage: { addListener: f => { port.press = control => f({ type: 'press', control }) } },
+    onMessage: { addListener: f => { port.press = (control, extra) => f({ type: 'press', control, ...extra }) } },
     onDisconnect: { addListener () {} }
   }
   const ctx = {
@@ -148,4 +148,66 @@ test('Teams: without the hang-up button it is not a call', () => {
 test('Other sites: the script does nothing', () => {
   const p = page('example.com', '/abc-defg-hij', meetCall())
   assert.equal(p.sent.length, 0)
+})
+
+test('share reads one meeting button and requires the same page and state at click time', () => {
+  for (const [host, path, leave, start, stop] of [
+    ['meet.google.com', '/abc-defg-hij', 'Leave call', 'Present now', 'Stop presenting'],
+    ['teams.cloud.microsoft', '/v2/', 'Hang up', 'Share content (Ctrl+Shift+E)', 'Stop sharing']
+  ]) {
+    const url = 'https://' + host + path
+    const p = page(host, path, [
+      { attrs: { 'aria-label': leave } },
+      { attrs: { 'aria-label': 'Share' } },
+      { attrs: { 'aria-label': start }, onClick: els => { els[2].attrs['aria-label'] = stop } },
+      { attrs: { 'aria-label': 'Entire screen' } },
+      { attrs: { 'aria-label': 'Stop sharing for everyone' } }
+    ])
+    assert.equal(p.last().share, 'off')
+    p.port.press('share')
+    p.port.press('share', { url: url + 'different', from: 'off' })
+    p.port.press('share', { url, from: 'on' })
+    assert.equal(p.els[2].clicks, 0)
+    p.port.press('share', { url, from: 'off' })
+    assert.equal(p.last().share, 'on')
+    p.port.press('share', { url, from: 'off' })
+    assert.equal(p.els[2].clicks, 1)
+    p.port.press('share', { url, from: 'on' })
+    assert.deepEqual(p.els.map(el => el.clicks), [0, 0, 2, 0, 0])
+  }
+})
+
+test('no sharing in a lobby or with missing, disabled, hidden or ambiguous buttons', () => {
+  const leave = { attrs: { 'aria-label': 'Leave call' } }
+  const present = { attrs: { 'aria-label': 'Present now' } }
+  for (const buttons of [
+    [present], [leave], [leave, present, present],
+    [leave, present, { attrs: { 'aria-label': 'Stop presenting' } }],
+    [leave, { attrs: { 'aria-label': 'Present now', 'aria-disabled': 'true' } }],
+    [leave, { attrs: { 'aria-label': 'Present now', 'aria-hidden': 'true' } }]
+  ]) {
+    const p = page('meet.google.com', '/abc-defg-hij', buttons)
+    assert.equal(p.last().share, undefined)
+    p.port.press('share', { url: p.last().url, from: 'off' })
+    assert.ok(p.els.every(el => !el.clicks))
+  }
+})
+
+test('Teams labels skip participant and organizer controls', () => {
+  const p = page('teams.microsoft.com', '/v2/', [
+    { attrs: { 'aria-label': 'Mute all' } },
+    { attrs: { 'aria-label': 'Mute Jordan' } },
+    { attrs: { 'aria-label': 'Lower all hands' } },
+    { attrs: { 'aria-label': 'Leave and end meeting' } },
+    { attrs: { 'aria-label': 'Unmute' } },
+    { attrs: { 'aria-label': 'Raise your hand' } },
+    { attrs: { 'aria-label': 'Leave' } }
+  ])
+  assert.equal(p.last().mic, 'off')
+  assert.equal(p.last().hand, 'down')
+  p.port.press('mic', { from: 'on' })
+  p.port.press('mic', { from: 'off' })
+  p.port.press('hand', { from: 'down' })
+  p.port.press('leave')
+  assert.deepEqual(p.els.map(el => el.clicks), [0, 0, 0, 0, 1, 1, 1])
 })

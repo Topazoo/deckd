@@ -3,7 +3,10 @@
 // knows about sessions, GitHub or the Stream Deck.
 package face
 
-import "time"
+import (
+	"github.com/topazoo/deckd/internal/easel"
+	"time"
+)
 
 // Lane is the state colour of a key. Colour is used only for state:
 // amber your turn, orange a decision (with a frame), blue working, red stalled, green done, grey quiet.
@@ -86,9 +89,54 @@ type Pip struct {
 	OK   *bool
 }
 
+// Diagram describes only the part of the graph inside one physical key.
+// A wire runs from the node or one edge of the key to another edge or node.
+type Diagram struct {
+	Kind  string
+	Trace TraceStyle
+	Value string
+	Child bool
+	Wires []Wire
+}
+
+type Port uint8
+
+const (
+	NodePort Port = iota
+	EastPort
+	WestPort
+	NorthPort
+	SouthPort
+)
+
+// TraceStyle distinguishes an unfiltered graph from the selected path
+// and from the quieter branches outside it. A node's state stays independent.
+type TraceStyle uint8
+
+const (
+	TraceNone TraceStyle = iota
+	TracePath
+	TraceOther
+)
+
+type Wire struct {
+	Trace    TraceStyle
+	From, To Port
+	Lane     Lane
+}
+
 // Key is everything one key shows. Fields a Kind does not use are ignored.
 type Key struct {
-	Kind Kind
+	Ink []easel.Mark `json:",omitempty"`
+	// Console selects the compact hardware typography and instrument artwork.
+	Console  bool     `json:",omitempty"`
+	Diagram  *Diagram `json:",omitempty"`
+	Overview bool     `json:",omitempty"` // home uses one large readout per console tile
+	Pressed  bool     `json:",omitempty"`
+	HoldHint bool     `json:",omitempty"`
+	Stack    []string `json:",omitempty"`
+	Dock     bool     `json:",omitempty"`
+	Kind     Kind
 
 	Head          string // small top-left header (repo, kind word); dropped if it does not fit beside HeadRight
 	HeadRight     string // small top-right text (age, "bot ✓")

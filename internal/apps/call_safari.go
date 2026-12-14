@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -115,11 +116,46 @@ func callFromLabels(app string, labels []string) Call {
 		}
 	}
 	c.Joined = c.Leave
+	if c.Joined {
+		_, c.Share = shareButton(app, labels)
+	}
 	return c
 }
 
+// shareButton requires one unambiguous whole label. A generic Share action
+// could belong to a chat attachment, and a participant's controls are off limits.
+func shareButton(app string, labels []string) (label, state string) {
+	var start, stop string
+	switch app {
+	case "meet":
+		start, stop = "Present now", "Stop presenting"
+	case "teams":
+		start, stop = "Share content", "Stop sharing"
+	default:
+		return "", ""
+	}
+	for _, l := range labels {
+		if forEveryone(l) {
+			continue
+		}
+		switch {
+		case wholeLabel(l, start):
+			state = "off"
+		case wholeLabel(l, stop):
+			state = "on"
+		default:
+			continue
+		}
+		if label != "" {
+			return "", ""
+		}
+		label = l
+	}
+	return label, state
+}
+
 // labelFor is the label, as the page showed it, of the button that works ctl: the one that names it. "" when the
-// page shows none, and always for share, which the deck works only in Zoom. Leaving takes only a label that is the
+// page shows none. Leaving takes only a label that is the
 // page's own leave words, never one that ends the call for everyone. On a page whose labels must be whole (Teams), two
 // different labels that both name ctl press nothing: the deck cannot tell which is yours.
 func labelFor(app string, labels []string, ctl Control) string {
@@ -132,6 +168,9 @@ func labelFor(app string, labels []string, ctl Control) string {
 		phrases = append(append(phrases, ph.camOff...), ph.camOn...)
 	case Hand:
 		phrases = append(append(phrases, ph.handUp...), ph.handDown...)
+	case Share:
+		label, _ := shareButton(app, labels)
+		return label
 	case Leave:
 		phrases = ph.leave
 	}
@@ -204,44 +243,103 @@ func (p *Poller) safariPid(ctx context.Context) (int, bool) {
 	return pid, err == nil && pid > 0
 }
 
-// readSafariCall reads a Meet or Teams call on show in Safari, through Accessibility. ok is false with no such call,
-// or when this build cannot read Safari; a deckd Accessibility is not on for says so in Err, as Zoom's does.
+// Read every active Safari window before choosing a call. A duplicate
+// window title cannot safely address a single Accessibility element.
 func (p *Poller) readSafariCall(ctx context.Context, st State) (Call, bool) {
-	t, app, ok := safariCallTab(st.Browser.Tabs)
-	if !ok || p.ax == nil {
+	if p.ax == nil {
+		return Call{}, false
+	}
+	// Browser errors keep the last tab list. Never use a stale title to
+	// address a different Accessibility window after a browser failure.
+	for _, r := range st.Browser.Browsers {
+		if r.App == "Safari" {
+			age := p.now().Sub(r.At)
+			if r.Err != "" || !r.Running || age < 0 || age > 35*time.Second {
+				return Call{}, false
+			}
+		}
+	}
+	if _, _, ok := safariCallTab(st.Browser.Tabs); !ok {
 		return Call{}, false
 	}
 	pid, ok := p.safariPid(ctx)
 	if !ok {
 		return Call{}, false
 	}
-	labels, err := p.ax(pid, t.Title)
-	switch {
-	case errors.Is(err, ErrAccessibility):
-		return Call{App: app, URL: t.URL, Browser: "Safari", Err: "ACCESSIBILITY"}, true
-	case err != nil:
-		return Call{}, false
+	titles := map[string]int{}
+	for _, t := range st.Browser.Tabs {
+		if t.App == "Safari" && t.Active {
+			titles[t.Title]++
+		}
 	}
-	c := callFromLabels(app, labels)
-	c.URL, c.Browser = t.URL, "Safari"
-	return c, true
+	var selected Call
+	for _, t := range st.Browser.Tabs {
+		if t.App != "Safari" || !t.Active || t.Title == "" {
+			continue
+		}
+		app := callAppAt(t.URL)
+		if app == "" {
+			continue
+		}
+		labels, err := p.ax(pid, t.Title)
+		if err != nil && !errors.Is(err, ErrAccessibility) {
+			continue
+		}
+		c := callFromLabels(app, labels)
+		if errors.Is(err, ErrAccessibility) {
+			c = Call{App: app, Err: "ACCESSIBILITY"}
+		}
+		if c.Joined && titles[t.Title] != 1 {
+			return MultipleCalls(), true
+		}
+		c.URL, c.Browser, c.Target = t.URL, "Safari", strconv.Itoa(pid)+":"+t.Ref()
+		selected = combineCalls(selected, c)
+		if selected.Ambiguous {
+			return selected, true
+		}
+	}
+	return selected, selected.App != ""
 }
 
-// pressSafari works ctl in the Safari call: it reads the page again and presses the button that names ctl now, by the
-// exact label the page shows, so it presses only what is there.
-func (p *Poller) pressSafari(ctx context.Context, ctl Control) error {
-	t, app, ok := safariCallTab(p.State().Browser.Tabs)
+// Resolve exactly the previously observed window and tab before each press.
+func (p *Poller) pressSafari(ctx context.Context, c Call, ctl Control) error {
+	pid, ok := p.safariPid(ctx)
 	if !ok || p.ax == nil || p.axPress == nil {
 		return errors.New("NOT THERE")
 	}
-	pid, ok := p.safariPid(ctx)
-	if !ok {
-		return errors.New("NOT THERE")
+	var t Tab
+	tabs := p.State().Browser.Tabs
+	for _, row := range tabs {
+		if row.App == "Safari" && row.Active && row.URL == c.URL && strconv.Itoa(pid)+":"+row.Ref() == c.Target {
+			t = row
+			break
+		}
 	}
+	if t.Title == "" {
+		return errors.New("CALL CHANGED")
+	}
+	for _, row := range tabs {
+		if row.App == "Safari" && row.Active && row.Title == t.Title && row.Ref() != t.Ref() {
+			return errors.New("CALL CHANGED")
+		}
+	}
+	app := c.App
 	labels, err := p.ax(pid, t.Title)
 	if err == nil {
 		label := labelFor(app, labels, ctl)
 		if label == "" {
+			return errors.New("NOT THERE")
+		}
+		if now := callFromLabels(app, labels); !now.Joined || now.StateOf(ctl) != c.StateOf(ctl) {
+			return errors.New("CALL CHANGED")
+		}
+		count := 0
+		for _, l := range labels {
+			if l == label {
+				count++
+			}
+		}
+		if count != 1 {
 			return errors.New("NOT THERE")
 		}
 		err = p.axPress(pid, t.Title, label)

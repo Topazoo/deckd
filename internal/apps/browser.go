@@ -69,6 +69,7 @@ func ShortName(app string) string {
 	return strings.ToUpper(strings.TrimSpace(s))
 }
 
+var safariIndex = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
 var tabID = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,80}$`)
 
 // ValidTabID reports whether s may name a browser window or tab.
@@ -82,12 +83,14 @@ const (
 // A Browser is a browser the deck reads and drives through AppleScript. Supporting another browser is writing its two
 // scripts and registering them under the app's name.
 type Browser struct {
+	GuardURL bool // Focus checks an optional third argument against the tab’s URL before focusing it.
 	// List prints one record per tab, records split by the record separator (character id 30) and fields by the
 	// unit separator (character id 31): window id, tab id, "true" for the tab in front of its window, "true" when
 	// pinned, URL, title. It prints NOTRUNNING when the browser is not open.
 	List string
 	// Focus runs with two arguments, a window id and a tab id. It brings that tab and its window forward and the
-	// browser to the front, and prints "ok" (anything else: the tab is gone).
+	// browser to the front. "selected" confirms the front window, selected tab
+	// and supplied URL were read back. "sent" or legacy "ok" confirms the request only.
 	Focus string
 }
 
@@ -110,6 +113,9 @@ func Browsers() []string {
 	sort.Strings(out)
 	return out
 }
+
+// GuardsTabURL reports whether Focus can compare an observed URL before selection.
+func GuardsTabURL(app string) bool { return browsers[app].GuardURL }
 
 // Supported reports whether the deck can read and drive the browser named app.
 func Supported(app string) bool { _, ok := browsers[app]; return ok }
@@ -155,11 +161,11 @@ func ParseRef(ref string) (app, window, tab string, ok bool) {
 }
 
 func init() {
-	RegisterBrowser("Dia", Browser{List: diaList, Focus: diaFocus})
+	RegisterBrowser("Dia", Browser{GuardURL: true, List: diaList, Focus: diaFocus})
 	for _, app := range []string{"Google Chrome", "Brave Browser", "Microsoft Edge", "Vivaldi", "Chromium"} {
 		RegisterBrowser(app, chromium(app))
 	}
-	RegisterBrowser("Safari", Browser{List: safariList, Focus: safariFocus})
+	RegisterBrowser("Safari", Browser{GuardURL: true, List: safariList, Focus: safariFocus})
 }
 
 // diaList lists the tabs of each window's open space: one record per tab, fields split by the unit separator. As
@@ -198,6 +204,7 @@ return out`
 // diaFocus walks windows and tabs instead of using "whose", and takes the ids as arguments, as Dia's own Raycast
 // extension does.
 const diaFocus = `on run argv
+	if application "Dia" is not running then return "missing"
 	set wantW to item 1 of argv
 	set wantT to item 2 of argv
 	tell application "Dia"
@@ -205,9 +212,14 @@ const diaFocus = `on run argv
 			if (id of w as text) is wantW then
 				repeat with t in every tab of w
 					if (id of t as text) is wantT then
+						if (count of argv) > 2 then
+							considering case
+								if (URL of t as text) is not (item 3 of argv) then return "changed"
+							end considering
+						end if
 						activate
 						focus t
-						return "ok"
+						` + selectedTabByID + `
 					end if
 				end repeat
 			end if
@@ -220,7 +232,7 @@ end run`
 // has an active tab index, and a window comes forward by becoming index 1. Incognito windows are left out.
 func chromium(app string) Browser {
 	name := asString(app)
-	return Browser{
+	return Browser{GuardURL: true,
 		List: `if application ` + name + ` is not running then return "NOTRUNNING"
 set US to character id 31
 set RS to character id 30
@@ -243,19 +255,27 @@ tell application ` + name + `
 end tell
 return out`,
 		Focus: `on run argv
+	if application ` + name + ` is not running then return "missing"
 	set wantW to item 1 of argv
 	set wantT to item 2 of argv
 	tell application ` + name + `
 		repeat with w in every window
 			if (id of w as text) is wantW then
+				if mode of w is "incognito" then return "missing"
 				set i to 0
 				repeat with t in every tab of w
 					set i to i + 1
 					if (id of t as text) is wantT then
+						if (count of argv) > 2 then
+							considering case
+								if (URL of t as text) is not (item 3 of argv) then return "changed"
+							end considering
+						end if
+						if (id of tab i of w as text) is not wantT then return "changed"
 						set active tab index of w to i
 						set index of w to 1
 						activate
-						return "ok"
+						` + selectedTabByID + `
 					end if
 				end repeat
 			end if
@@ -287,20 +307,47 @@ end tell
 return out`
 
 const safariFocus = `on run argv
+	if application "Safari" is not running then return "missing"
 	set wantW to item 1 of argv
 	set wantT to (item 2 of argv) as integer
 	tell application "Safari"
 		repeat with w in every window
-			if (id of w as text) is (item 1 of argv) then
+			if (id of w as text) is wantW then
+				if (count of argv) > 2 then
+					considering case
+						if (URL of tab wantT of w as text) is not (item 3 of argv) then return "changed"
+					end considering
+				end if
 				set current tab of w to tab wantT of w
 				set index of w to 1
 				activate
-				return "ok"
+				try
+					set observedWindow to front window
+					if (id of observedWindow as text) is not wantW then return "sent"
+					set observedTab to current tab of observedWindow
+					if index of observedTab is not wantT then return "sent"
+					` + selectedTabURL + `
 			end if
 		end repeat
 	end tell
 	return "missing"
 end run`
+
+const selectedTabByID = `try
+	set observedWindow to front window
+	if (id of observedWindow as text) is not wantW then return "sent"
+	set observedTab to active tab of observedWindow
+	if (id of observedTab as text) is not wantT then return "sent"
+	` + selectedTabURL
+
+const selectedTabURL = `if (count of argv) > 2 then
+		considering case
+			if (URL of observedTab as text) is not (item 3 of argv) then return "sent"
+		end considering
+	end if
+	return "selected"
+end try
+return "sent"`
 
 // readTabs reads one browser's tabs, app as Browsers names it. changed: its tabs or its error differ from its last
 // read; refused: macOS refused. Each browser is read on its own (Poller.reads), so one that hangs, as a browser does
@@ -351,7 +398,13 @@ type browserTabs struct {
 // looking at, when each was last in front and first seen at its address. It forgets the tabs of app that closed.
 // Ids are a browser's own, so the memory is kept per browser (Safari names tabs 1, 2, 3). Under mu.
 func (p *Poller) markTabs(app string, tabs []Tab, inFront bool, now time.Time) {
-	key := func(id string) string { return app + unitSep + id }
+	key := func(t Tab) string {
+		k := app + unitSep + t.Window + unitSep + t.ID
+		if app == "Safari" { // each window has its own slot 1, reused as tabs move
+			k += unitSep + t.URL
+		}
+		return k
+	}
 	first := ""
 	for i := range tabs {
 		t := &tabs[i]
@@ -362,12 +415,12 @@ func (p *Poller) markTabs(app string, tabs []Tab, inFront bool, now time.Time) {
 		t.Window1 = t.Window == first
 		t.Front = inFront && t.Window1 && t.Active
 		if t.Front {
-			p.seenF[key(t.ID)] = now
+			p.seenF[key(*t)] = now
 		}
 	}
 	live, here := map[string]bool{}, map[string]bool{}
 	for i := range tabs {
-		k := key(tabs[i].ID)
+		k := key(tabs[i])
 		live[k] = true
 		tabs[i].Seen = p.seenF[k]
 		at := k + " " + pagePath(tabs[i].URL)
@@ -426,7 +479,7 @@ func sameTabs(a, b []Tab) bool {
 	}
 	for i := range a {
 		x, y := a[i], b[i]
-		if x.ID != y.ID || x.Title != y.Title || x.URL != y.URL || x.Front != y.Front || x.Active != y.Active || x.Pinned != y.Pinned {
+		if x.ID != y.ID || x.Window != y.Window || x.Window1 != y.Window1 || x.Title != y.Title || x.URL != y.URL || x.Front != y.Front || x.Active != y.Active || x.Pinned != y.Pinned {
 			return false
 		}
 	}
@@ -435,21 +488,57 @@ func sameTabs(a, b []Tab) bool {
 
 // FocusTab brings a tab of the browser named app forward. The ids go in as arguments, never into the script's text.
 func FocusTab(ctx context.Context, run Runner, app, window, tab string) error {
-	b, ok := browsers[app]
-	if !ok {
-		return errors.New("NO BROWSER")
-	}
-	if !ValidTabID(window) || !ValidTabID(tab) {
-		return errors.New("not a tab id")
-	}
-	out, err := run(ctx, osascript, "-e", b.Focus, window, tab)
-	if err != nil {
-		return errors.New(refusal(out, err))
-	}
-	if strings.TrimSpace(string(out)) != "ok" {
+	_, err := SelectTab(ctx, run, app, window, tab, "")
+	return err
+}
+
+var ErrTabChanged = errors.New("TAB CHANGED")
+
+// FocusTabURL verifies the exact previously observed URL inside the browser before bringing the tab forward.
+func FocusTabURL(ctx context.Context, run Runner, app, window, tab, pageURL string) error {
+	if pageURL == "" {
 		return errors.New("NO TAB")
 	}
-	return nil
+	_, err := SelectTab(ctx, run, app, window, tab, pageURL)
+	return err
+}
+
+// SelectTab distinguishes a selected target observed by the browser from a
+// request it accepted. The caller separately checks which app is in front.
+func SelectTab(ctx context.Context, run Runner, app, window, tab, pageURL string) (bool, error) {
+	b, ok := browsers[app]
+	if !ok {
+		return false, errors.New("NO BROWSER")
+	}
+	if !ValidTabID(window) || !ValidTabID(tab) {
+		return false, errors.New("not a tab id")
+	}
+	if app == "Safari" && (pageURL == "" || !safariIndex.MatchString(tab)) {
+		return false, errors.New("NO TAB")
+	}
+	args := []string{"-e", b.Focus, window, tab}
+	if pageURL != "" {
+		if !b.GuardURL || strings.ContainsAny(pageURL, "\r\n\x00") {
+			return false, errors.New("NO TAB")
+		}
+		args = append(args, pageURL)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := run(ctx, osascript, args...)
+	if err != nil {
+		return false, errors.New(refusal(out, err))
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "changed":
+		return false, ErrTabChanged
+	case "selected":
+		return true, nil
+	case "sent", "ok":
+		return false, nil
+	default:
+		return false, errors.New("NO TAB")
+	}
 }
 
 // TabFor finds a tab showing u (samePage) in any browser the deck reads. A browser's front window's tabs win, then
@@ -472,16 +561,16 @@ func TabFor(d Tabs, u string) (Tab, bool) {
 	return best, found
 }
 
-// samePage is u's page: host, path without a trailing slash, and query. The part after # is left out, except an
-// app route (#/console?...), which names a different page of the same address.
+// Keep scheme, path, query and all fragments, including named anchors.
+// Only host case and a trailing slash on the path are interchangeable.
 func samePage(u string) string {
 	p, err := url.Parse(u)
-	if err != nil || p.Host == "" {
+	if err != nil || p.Host == "" || p.User != nil || p.Scheme == "" {
 		return ""
 	}
-	page := strings.ToLower(p.Host) + strings.TrimSuffix(p.EscapedPath(), "/") + "?" + p.RawQuery
-	if strings.HasPrefix(p.Fragment, "/") {
-		page += "#" + p.Fragment
+	page := strings.ToLower(p.Scheme) + "://" + strings.ToLower(p.Host) + strings.TrimSuffix(p.EscapedPath(), "/")
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		page += u[i:] // even an empty fragment or escaped punctuation is part of the destination
 	}
 	return page
 }

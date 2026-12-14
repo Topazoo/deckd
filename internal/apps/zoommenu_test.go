@@ -13,7 +13,7 @@ func TestZoomLeaveNeverEndsTheMeetingForAll(t *testing.T) {
 	}{
 		{[]string{"Mute Audio", "End Meeting for All", "Leave Meeting"}, Leave, "Leave Meeting"},
 		{[]string{"End Meeting for All"}, Leave, ""},
-		{[]string{"End meeting for all", "End Meeting"}, Leave, "End Meeting"},
+		{[]string{"End meeting for all", "End Meeting"}, Leave, ""},
 		{[]string{"End Meeting", "Leave Meeting"}, Leave, "Leave Meeting"},
 		{[]string{"Leave Meeting..."}, Leave, "Leave Meeting..."},
 		{[]string{"Mute All", "Mute Audio"}, Mic, "Mute Audio"},

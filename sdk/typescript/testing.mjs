@@ -46,7 +46,9 @@ class Harness {
   }
 
   async _start(name, settings) {
-    this.manifest = this._as(() => this._request({ method: "initialize", params: { protocol: 1, deckd: "test", name, settings, tiles: [] } }));
+    // Keep the physical Easel out of the in-process harness.
+    this.manifest = this._as(() => this._request({ method: "initialize", params: { protocol: 1, deckd: "test", name, settings,
+      capabilities: ["pagePolicies", "pageLifecycle"], tiles: [] } }));
     this.ext._cache = mkdtempSync(join(tmpdir(), "deckd-testing-")); // pictures it writes stay out of your home folder
     const restore = _useExtension(this.ext);
     try {
@@ -58,6 +60,14 @@ class Harness {
     } finally {
       restore();
     }
+  }
+
+  /** Deliver a page lifecycle event in tests. Resume is explicit, as it is on the deck. */
+  lifecycle(event, page, args = {}, reason = "") {
+    if (!["suspend", "resume", "close"].includes(event)) throw new Error("Choose suspend, resume or close");
+    if (!this.ext.pages.has(page)) throw new Error(`unknown page ${page}`);
+    const id = Object.keys(args).length ? JSON.stringify(args, Object.keys(args).sort()) : "";
+    this._as(() => this.ext._handle({ method: `page/${event}`, params: { page, id, reason } }));
   }
 
   /** The tile's key, drawn now for deck (the state as deckd sends it), or for the deck given last. */
@@ -124,6 +134,9 @@ class Harness {
 
   /** Removes the folder pictures went to. */
   close() {
+    this.ext._running = false;
+    this.ext._closed = true;
+    this._as(() => this.ext._endPages());
     rmSync(this.ext._cache, { recursive: true, force: true });
   }
 
@@ -161,6 +174,8 @@ class Harness {
  * while the file runs, and the file's keys go to a fresh extension, so each load starts clean. */
 export async function load(path, { settings = {} } = {}) {
   const ext = new Extension();
+  // Also isolate module-level calls during import, before initialize.
+  ext._capabilities = new Set();
   const restore = _useExtension(ext);
   const runWas = Extension.prototype.run;
   Extension.prototype.run = function () { return Promise.resolve(); }; // an extension of its own, run at the end, too

@@ -988,6 +988,8 @@ func drawImage(k face.Key) (img *image.RGBA, overflow []face.Overflow) {
 		d.overflow("kind", strconv.Itoa(int(k.Kind)), 0, 0)
 	case k.Away:
 		d.away(k)
+	case k.Console && (k.Kind == face.Tile || k.Kind == face.Chat || k.Kind == face.Flat || k.Kind == face.Count || k.Kind == face.Meter && len(k.Bars) > 0 && len(k.Bars) <= 2):
+		d.consoleKey(k)
 	case k.Kind == face.Session:
 		d.session(k)
 	case k.Kind == face.Gate:
@@ -1032,7 +1034,8 @@ func drawImage(k face.Key) (img *image.RGBA, overflow []face.Overflow) {
 	if k.Away {
 		level = awayLevel
 	}
-	if k.Dim && k.Kind != face.Count { // a zero count greys its own words
+	// Console locks and zero counts set their own text contrast.
+	if k.Dim && k.Kind != face.Count && !(k.Console && k.Kind == face.Flat && k.Icon != "") {
 		level *= dimLevel
 	}
 	if level < 1 && !inlineAnswer(k) { // the press overlays below stay at full brightness: they answer a press, and

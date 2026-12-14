@@ -330,6 +330,131 @@ preview` a press runs none of your code (the key says DRY RUN), unless it was st
 `-live-extensions`. A key whose code raises shows TILE FAILED (a page, PAGE FAILED), and the traceback goes to deckd's
 log.
 
+## Yield a page to meetings
+
+Declare call behavior at registration. This lets deckd protect the controls before the first update arrives from
+your script. A suspended page keeps its Python object and its declared keys. Drawing and refresh timers stop for
+that page. After the call, returning to the same page resumes it. Opening another page of the extension can close it
+instead. A call ending on its own never requests a page switch.
+
+```python
+import deckd
+
+@deckd.page(on_call="yield")
+class Backlog(deckd.Page):
+    title = "Queue"
+
+    def on_show(self):
+        self._visits = 1
+
+    def on_suspend(self, reason):
+        # Stop a subscription here if it is only useful while visible.
+        self._paused = reason
+
+    def on_resume(self):
+        self._visits += 1
+
+    def on_hide(self):
+        self._visits = 0
+
+    def keys(self, deck):
+        return [deckd.Key(title="Visits", subtitle=str(self._visits), style="note")]
+
+@deckd.tile
+class Queue(deckd.Key):
+    title = "Queue"
+    opens = Backlog
+
+deckd.run()
+```
+
+Callbacks are optional and may be `async def`. Name an argument `deck` for the latest state or `reason` for the
+host's reason, such as `"call"`. Keep handlers short. A page refresh does not run `on_show` again. The existing
+`stay` flag governs the idle timeout independently of `on_call`. The host handles transitions and cancels stale
+presses. The SDK rejects initialization with an explanation if a requested policy or suspend/resume hook needs a
+newer host. Existing pages still work on hosts without these features.
+
+## Draw custom Easel boards
+
+An Easel board can combine custom vector art, live values and tap targets across the ten drawing keys.
+[The queue demo](examples/easel_queue.py) plots a simulated burst, opens a comparison on tap and revises a label
+without moving the reader. Run `python3 examples/easel_queue.py` to inspect its JSON. Use `--render queue.png`
+for an offline preview or `--publish` to display the demo and apply one update.
+
+```python
+from pathlib import Path
+import deckd
+
+shape = (deckd.sketch()
+    .path([2, 31, 11, 25, 20, 28, 30, 6], "#48E5FF", 2)
+    .curve(30, 6, 42, 8, 47, 32, 76, 32, "mint", 2)
+    .dot(30, 6, 1, "amber")
+    .text(30, 14, "Peak")
+    .arc(90, 30, 8, 130, 280, "amber", 2)
+    .value(90, 30, "left")
+    .hotspot(1, 0, {"label": "Peak", "detail": "Demo arrivals exceeded capacity."})
+    .hotspot(4, 1, {"id": "left", "label": "Pending", "value": "360"}))
+
+board: deckd.Board = {
+    "id": "burst", "title": "Demo burst",
+    "purpose": "What caused the backlog and how much remains?",
+    **shape.build(),
+}
+Path("burst.png").write_bytes(deckd.easel.render(board))
+```
+
+The canvas spans x = 0–99 and y = 0–39. Each 20 × 20 region corresponds to a key. Hotspots use key columns
+0–4 and rows 0–1. A tap opens the node detail, chart or `child` panel. It only navigates. Use stable node IDs to
+bind labels with `value(x, y, node_id)` or change a node with a patch.
+
+| Geometry | Builder methods |
+| --- | --- |
+| Lines and outlines | `line`, `arrow`, `rect`, `circle`, `path`, `curve`, `arc` accept an optional color and a stroke width of 1–6 native pixels |
+| Filled shapes | `box`, `dot`, `polygon` |
+| Labels and symbols | `text`, `value`, `badge`, `glyph`, `station` |
+| Custom marks | `mark(op, points, color, text, width)` appends a raw operation. Use named colors or `#RRGGBB` |
+
+Paths and polygons use a flat sequence of x,y pairs. A cubic curve takes the start, two control points and the end.
+An arc takes its center, radius, start angle and sweep, clockwise in degrees from three o'clock. `build()` returns
+a standalone snapshot. The full [Easel data model](../../docs/easel.md) also works as plain dictionaries, including
+all built-in layouts, child panels, edges, route highlights, timestamped samples and approved metric descriptors.
+
+### Publish and revise
+
+The next example continues with the board above. It writes to the device when ready.
+
+```python
+client = deckd.easel
+if client.status()["ready"]:
+    result = client.draw(board)
+    latest = client.patch(board["id"], {
+        "revision": result["revision"], "path": ["left"], "value": "240",
+    })
+    print(latest.get("disposition"), latest["visible"])
+```
+
+| Method | Result |
+| --- | --- |
+| `status()` or `status(id)` | Readiness and optional board disposition, revision, cursor and selection |
+| `draw(board)` | Publish or redraw the same board. Include a stable question in `purpose` for automatic display |
+| `patch(id, patch)` | Change one node using its ID path, or set `trace` alone at a panel path. The root path is `[]` |
+| `follow(id, after, seconds=8)` | Wait once for navigation after the last cursor for 1–15 seconds. Inspect `changed` and `selection` |
+| `clear(id)` | Remove one board |
+| `render(board)` | Return PNG bytes without publishing or querying services |
+
+Only `visible=True` indicates that a board is on screen. `waiting_for_home` can open automatically later.
+`library_only` includes drawings collected during a meeting. Avoid retries that could reopen dismissed work.
+Use `deckd.EaselError.response` for a structured rejection when available. After a conflicting patch, check
+`status(id)` and reconcile the revision.
+
+The built-in client uses the host's `DECKD_BIN`, falling back to `~/.deckd/bin/deckd` for standalone scripts.
+`deckd.Easel(executable="/path/to/deckd")` selects a specific build. The host scopes extension boards. Do not
+supply a source in the drawing. Keep standalone IDs distinct across local scripts. Calls are synchronous. Send
+updates from a worker or at a meaningful event, outside a drawing callback. Use `asyncio.to_thread` from async code.
+Keep secrets and personal information off the keys and omit raw logs. The SDK reports its version separately
+from your extension's version as `deckd.SDK_VERSION`.
+
+
 ## Testing your extension
 
 `deckd_testing.py`, next to `deckd.py`, runs your file in your own tests without deckd: it loads the file (its
@@ -352,6 +477,10 @@ A deck is the state as deckd sends it ([protocol](../../docs/protocol.md#state))
 your code raised. `ext.press(key, hold=True)` holds it; a press your code failed raises. Functions given to
 `@deckd.every` run when you call `ext.tick()`, not on a clock.
 
+After `ext.page("backlog")`, exercise a meeting with `ext.suspend("backlog")`, `ext.resume("backlog")`
+and `ext.close("backlog")`. Pass the same page arguments each time. The test host leaves live Easel requests
+disabled. Mock the client in tests that need responses.
+
 ## Examples
 
 - [`examples/counter.py`](examples/counter.py): a count, a page, a tap and a hold.
@@ -359,4 +488,6 @@ your code raised. `ext.press(key, hold=True)` holds it; a press your code failed
 - [`examples/equalizer.py`](examples/equalizer.py): an equalizer across ten keys from a made-up signal, its numbers
   sent twenty times a second, with a meter of how loud it is and peaks that deckd holds and lets fall.
 
-deckd's tests run each, as deckd runs them. `python3 -m unittest test_deckd` runs this library's own tests.
+- [`examples/easel_queue.py`](examples/easel_queue.py) draws a custom queue graph with tap details and a changing value.
+
+`python3 -m unittest test_deckd` runs this library's own tests.

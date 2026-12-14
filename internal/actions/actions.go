@@ -124,6 +124,11 @@ type Env struct {
 	ClaudeDir string
 	// Apps reads and works the desktop apps (Dia tabs, call controls); nil: those keys do nothing.
 	Apps *apps.Poller
+	// DockerRefresh asks the local Docker Desktop reader for another listing.
+	DockerRefresh func()
+	// MacroInputs reads the same local snapshots as the deck, immediately before dispatch.
+	MacroInputs func() map[string]any
+	macros      macroRuntime
 	// Auto approves a colleague's pull requests while on (package auto); nil: its keys do nothing.
 	Auto  *auto.Watcher
 	awake awake

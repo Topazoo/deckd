@@ -11,3 +11,17 @@
 # The calls extension's pairing key: deckd install writes it to ~/.deckd/browser-extension, and a copy put beside the
 # extension's source for testing must never be committed
 pairing.json
+
+# Local themes, credentials, generated caches and personal profiles
+/internal/render/art/
+/internal/render/scenes/
+/theme/
+/local/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Local installations and pairing state
+/.config/deckd/
+/.deckd/
+pairings.json

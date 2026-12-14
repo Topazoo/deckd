@@ -383,3 +383,10 @@ func framesFps(fps int) int {
 	}
 	return fps
 }
+
+// PageEvent reports a transition without giving an extension control of focus.
+type PageEvent = layout.PageEvent
+
+func SetPagePolicy(name string, yield bool, notify func(PageEvent)) {
+	layout.SetPagePolicy(name, layout.PagePolicy{YieldToCall: yield, Notify: notify})
+}

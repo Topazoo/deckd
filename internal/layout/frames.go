@@ -18,6 +18,12 @@ func framesPage(in Input) [N]Key {
 		items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "circle-notch", Name: fmt.Sprintf("%d A SECOND", fps),
 			Lane: face.Quiet, Anim: face.AnimSpin, Fps: fps}, Ident: fmt.Sprintf("frames:%d", fps)})
 	}
+	if in.Cfg != nil && in.Cfg.Console {
+		for i := range items {
+			items[i].Face.Name = itoa(frameTestRates[i]) + " fps"
+		}
+		return listPage(in, "Motion", itoa(in.Cfg.Frames())+" fps set", items, nil)
+	}
 	return listPage(in, "FRAME RATE", fmt.Sprintf("YOURS: %d A SECOND", in.Cfg.Frames()), items, nil)
 }
 

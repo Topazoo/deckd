@@ -127,6 +127,97 @@ keys fill in order. On home: `Chats`, `AllChats`, `NewChat`, `AWS`, `Commands`, 
 as your file loads. Underneath it is JSON, the same as the `layouts` in deckd's settings, and those win: a screen laid
 out there is laid out so, whatever the code says.
 
+## Pages that yield to a call
+
+In SDK 0.3.0, set `onCall: "yield"` on a page registration. The host then switches away when a call starts and
+cancels any presses left on that page. This works before your first draw, during a slow refresh and when
+`stay: true` would normally keep the page open.
+
+```js
+import { page, run, tile } from "./deckd.mjs";
+
+let entered;
+const overview = page("overview", () => ({
+  title: "Overview", subtitle: entered, stay: true,
+  keys: [{ title: "Queue", subtitle: "Illustration" }],
+}), {
+  onCall: "yield",
+  onShow: ({ args }) => { entered = args.service ?? "API"; },
+  onSuspend: () => { entered = undefined; },
+  onResume: ({ args }) => { entered = args.service ?? "API"; },
+  onHide: () => { entered = undefined; },
+});
+tile("queue", () => ({ title: "Queue", opens: overview.with({ service: "Worker" }) }));
+run();
+```
+
+Each event includes `page`, the original `id`, decoded `args`, `reason` and the latest `deck` state. Use `onSuspend` to pause work.
+Suspension stops refreshes and drops the page's press handlers. Returning explicitly to the same page and arguments
+fires `onResume` with reason `call`. Hanging up alone leaves focus where the user put it. Opening a different
+page in this extension retires the suspended page with `onHide`. Keep callbacks short. Async work can finish after
+the page closes, so cancel any outstanding fetches when leaving and use `refresh()` when fresh data arrives.
+
+An older host still supports ordinary pages and show/hide callbacks. An extension requesting unsupported
+`pagePolicies` or `pageLifecycle` features fails initialization with an update message. The host checks the policy.
+A script relying on `deck.call.inCall` alone can draw before the first state update.
+
+## Custom Easel drawings
+
+Use the asynchronous `easel` client from an extension or a standalone Node script. The same data works in
+Claude and Codex through `deck_draw`. Call `render` for an offline PNG of the ten drawing keys. Call `draw`
+to publish. Keep these requests outside tile and page draw functions, and use a stable ID for updates.
+
+```js
+import { easel, sketch } from "./deckd.mjs";
+
+const board = {
+  id: "demo-queue",
+  title: "Demo queue",
+  purpose: "Where did the backlog peak?",
+  ...sketch()
+    .polygon([2, 35, 30, 7, 75, 30, 98, 35], "#15344a")
+    .curve(2, 35, 15, 34, 18, 7, 30, 7, "cyan", 2)
+    .curve(30, 7, 48, 7, 52, 35, 98, 35, "mint", 2)
+    .dot(30, 7, 1, "amber").value(30, 14, "peak", "white")
+    .hotspot(1, 0, { id: "peak", label: "Peak", value: "28 jobs",
+      detail: "Illustration. Arrivals outpaced the worker." })
+    .build(),
+};
+
+const saved = await easel.draw(board);
+if (saved.revision) {
+  await easel.patch(board.id, { path: ["peak"], revision: saved.revision, value: "31 jobs" });
+}
+```
+
+Ink coordinates are integers across a 100 × 40 canvas. Each 20 × 20 cell maps to one physical key. Put a
+hotspot on column 0–4 and row 0–1. Use a node's `child` to open a custom sketch or standard scene. Taps
+only navigate. `value(x, y, nodeId)` keeps a reading attached to your own artwork when the node changes.
+
+The builder accepts `line`, `arrow`, `path`, `curve`, `arc`, `rect`, `box`, `polygon`, `circle`, `dot`,
+`text`, `badge`, `glyph`, `station`, `value` and raw `mark` calls. Pass a named color or `#RRGGBB`. Strokes
+accept a final width of 1–6 physical pixels. Curves take the start, two control points and the end.
+Arcs take the center, radius, start and clockwise sweep in degrees from three o'clock. You can also
+pass a raw typed `Board` with `ink`, `nodes`, `edges`, `trace`, nested panels, samples and CloudWatch metric
+descriptors. The [Easel guide](../../docs/easel.md) describes the available scenes and limits.
+
+| Method | Result |
+| --- | --- |
+| `easel.status(id?)` | Read readiness, visibility and the optional board's revision and selection. |
+| `easel.draw(board)` | Publish or replace a board. Omitting `purpose` requests library-only display. |
+| `easel.patch(id, patch)` | Update one node path or the trace of a panel. Use the last revision to detect conflicts. |
+| `easel.follow(id, after, seconds?)` | Wait once for navigation after a cursor. Default 8 seconds, maximum 15. |
+| `easel.clear(id)` | Remove one board you own. |
+| `easel.render(board)` | Get PNG bytes without publishing or running a query. |
+
+Check `visible` before claiming a drawing is on screen. During a meeting `disposition` can be
+`library_only`. Continue updating the same board. A rejected request throws `EaselError` with the
+host's structured `response` when available. Re-read status after a revision conflict.
+
+The host supplies `DECKD_BIN` and a namespace for each extension. Standalone scripts default to
+`~/.deckd/bin/deckd` and share the Local namespace, so prefix IDs with your script name. For a different
+installation use `new Easel("/absolute/path/to/deckd")`. Keep secrets, personal details and raw logs off the deck.
+
 ## Gauges
 
 A key can be a gauge drawn from any number your code keeps: a meter, a dial, a ring round a button, or vertical bars.
@@ -297,8 +388,17 @@ A deck is the state as deckd sends it ([protocol](../../docs/protocol.md#state))
 your code threw. `ext.press(key, { hold: true })` holds it; a press your code failed throws. Functions given to
 `every()` run when you call `ext.tick()`, not on a clock. `testing.d.mts` has the types.
 
+Test call handling with `ext.lifecycle("suspend", "overview", { service: "Worker" }, "call")` and the same
+arguments with `"resume"` on return. Use `"close"` when leaving a page. The harness keeps the extension's
+normal Easel client offline. Test a separate client with `new Easel(pathToYourTestExecutable)`.
+
 ## Examples
 
 - [`examples/counter.mjs`](examples/counter.mjs): a count, a page, a tap and a hold.
+- [`examples/cache.mjs`](examples/cache.mjs) draws a two-route cache map with a custom gauge, a drill-down
+  and a reading that can change in place. Run `node examples/cache.mjs > cache.png` to preview offline.
+  Add `--draw` to publish the synthetic sample, then `--update` to change the miss timing.
 
 deckd's tests run it, as deckd runs it. `node --test sdk/typescript/*.test.mjs` runs this library's own tests.
+If you have TypeScript installed, run `tsc --strict --noEmit --target es2022 --module nodenext api.test.mts`
+from this folder to check the public declarations without additional packages.

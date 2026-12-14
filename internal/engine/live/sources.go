@@ -215,8 +215,8 @@ func (h *Hub) procsLoop(ctx context.Context, send func(func(*Hub))) {
 	})
 }
 
-// frontApp reads the front app's name with one lsappinfo call (the first entry of the visible list, front to back).
-func frontApp(ctx context.Context, run github.Runner) (string, error) {
+// FrontApp reads the front app's name with one lsappinfo call (the first entry of the visible list, front to back).
+func FrontApp(ctx context.Context, run github.Runner) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	out, err := run(ctx, "/usr/bin/lsappinfo", "visibleProcessList")
@@ -271,7 +271,7 @@ func (h *Hub) focusLoop(ctx context.Context, send func(func(*Hub)), kick <-chan 
 			return // nobody can see the deck: once a minute, or when asked
 		}
 		readAt = time.Now()
-		app, err := frontApp(ctx, h.cfg.Run)
+		app, err := FrontApp(ctx, h.cfg.Run)
 		if err != nil {
 			send(func(h *Hub) { h.mark("focus", false, err) })
 			return

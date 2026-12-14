@@ -264,6 +264,13 @@ func settingsKey(in Input) (Key, bool) {
 
 // morePage holds what is used rarely: keeping the Mac awake, other apps, the deck's own log and settings.
 func morePage(in Input) [N]Key {
+	if in.Cfg != nil && in.Cfg.Console {
+		extras := consoleExtras(in)
+		if len(extras) == 0 {
+			extras = append(extras, flatKey("gear", "No extras", "Configured apps", face.Quiet, "extras:none"))
+		}
+		return listPage(in, "Extras", "Apps + keys", extras, nil)
+	}
 	var items []Key
 	if !onHome(in, "awake") {
 		items = append(items, awakeKey(in))
@@ -319,10 +326,7 @@ func morePage(in Input) [N]Key {
 	}
 	// The way off deckd's profile from the deck: deckd draws all 15 keys, so the app's own Switch Profile action has no
 	// room here. A hold, as a stray tap would leave a deck on a profile that may have no way back.
-	items = append(items, Key{Face: face.Key{Kind: face.Tile, Icon: "stack", Name: "PREVIOUS PROFILE", State: "HOLD 1 SECOND", Lane: face.Quiet},
-		Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO GO BACK", "TO THE PROFILE", "BEFORE DECKD"}},
-		Hold:   &Action{Kind: "profileBack", Label: "previous profile"},
-		HoldMs: int(DoHold.Milliseconds()), Ident: "more:profile:back"})
+	items = append(items, previousProfileKey())
 	items = append(items, keysOnMore(in)...)
 	return listPage(in, "MORE", "", items, nil)
 }
@@ -384,4 +388,32 @@ func SetSettingsProblem(p string) { settingsErr.Store(p) }
 func settingsProblem() string {
 	p, _ := settingsErr.Load().(string)
 	return p
+}
+
+func previousProfileKey() Key {
+	return Key{Face: face.Key{Kind: face.Tile, Icon: "stack", Name: "PREVIOUS PROFILE", State: "HOLD 1 SECOND", Lane: face.Quiet},
+		Tap:    &Action{Kind: "say", Lines: []string{"HOLD TO GO BACK", "TO THE PROFILE", "BEFORE DECKD"}},
+		Hold:   &Action{Kind: "profileBack", Label: "previous profile"},
+		HoldMs: int(DoHold.Milliseconds()), Ident: "more:profile:back"}
+}
+
+// Explicit additions only. The classic More page infers missing destinations
+// from legacy tile names, which do not correspond to the console's Home grid.
+func consoleExtras(in Input) []Key {
+	seen := map[string]bool{"1password": true, "granola": true, "slack": true, "github": true, "github desktop": true, "claude": true, "codex": true, "docker": true, "zoom": true, "microsoft teams": true}
+	for _, b := range in.Cfg.Browsers {
+		seen[strings.ToLower(b)] = true
+	}
+	var out []Key
+	for _, a := range in.Cfg.Apps {
+		name := strings.ToLower(strings.TrimSpace(a))
+		if name == "" || seen[name] || onHome(in, "app:"+a) {
+			continue
+		}
+		seen[name] = true
+		k := Key{Face: face.Key{Kind: face.Tile, Icon: "arrow-square-out", Name: a, Lane: face.Quiet, Mark: face.MarkOut}, Tap: &Action{Kind: "app", Text: a, Label: "open " + a}, Ident: "more:app:" + a}
+		badgeLine(&k.Face, in.Apps.Badges[a])
+		out = append(out, k)
+	}
+	return append(out, keysOnMore(in)...)
 }

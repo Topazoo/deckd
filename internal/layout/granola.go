@@ -20,6 +20,14 @@ func granolaKey(in Input) (Key, bool) {
 	if !g.Installed {
 		return Key{}, false
 	}
+	if in.Cfg != nil && in.Cfg.Console {
+		open, _ := meetingNotes(in)
+		if granolaAudio(in) {
+			open.Face.State = "Audio active"
+			open.Face.Rec = true
+		}
+		return open, true
+	}
 	if g.Recording {
 		state := "RECORDING"
 		if !g.Since.IsZero() {

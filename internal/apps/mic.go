@@ -14,8 +14,15 @@ import (
 
 // MacMic is the Mac's input level at the last read.
 type MacMic struct {
-	Volume int  `json:"volume"` // 0 to 100; 0 is muted
-	Known  bool `json:"known"`  // false: no input device, or the read failed
+	DeviceID                   string `json:"-"`
+	MuteWritable, GainWritable bool
+	InputMute, OutputMute      string
+	InputName, OutputName      string
+	OutputKnown                bool
+	OutputVolume               int
+	Observed                   time.Time `json:"-"`
+	Volume                     int       `json:"volume"` // 0 to 100; 0 is muted
+	Known                      bool      `json:"known"`  // false: no input device, or the read failed
 }
 
 const micEvery = 10 * time.Second
@@ -24,14 +31,19 @@ const micRead = "input volume of (get volume settings)"
 
 // readMic reads the input level; it reports whether it changed.
 func (p *Poller) readMic(ctx context.Context) bool {
-	m, _ := ReadMic(ctx, p.run)
+	var m MacMic
+	if p.cfg.Console {
+		m, _ = SystemAudio("", "", 0)
+		m.Observed = p.now()
+	} else {
+		m, _ = ReadMic(ctx, p.run)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.st.MacMic == m {
-		return false
-	}
+	prev := p.st.MacMic
 	p.st.MacMic = m
-	return true
+	prev.Observed = m.Observed
+	return prev != m
 }
 
 // ReadMic reads the Mac's input level.

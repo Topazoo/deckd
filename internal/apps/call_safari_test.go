@@ -141,7 +141,7 @@ func (f *fakeSafari) press(pid int, title, label string) error {
 }
 
 // A Meet call on show in Safari is the deck's call: read from its page, its mic and camera pressed by their buttons.
-// The extension's call, or Zoom's, comes first; deckd not allowed Accessibility says so as for Zoom.
+// Another joined call prevents dispatch. Missing Accessibility says so as for Zoom.
 func TestACallInSafari(t *testing.T) {
 	meet := "https://meet.google.com/abc-defg-hij"
 	f := &fake{rules: []rule{{match: "pgrep -x Safari", out: "4242\n"}}}
@@ -177,8 +177,8 @@ func TestACallInSafari(t *testing.T) {
 	s.err = nil
 	p.SetCalls(&fakeCalls{c: Call{App: "meet", URL: "https://meet.google.com/xyz-wxyz-xyz", Joined: true, Mic: "off"}})
 	p.readCall(ctx, t0)
-	if c := p.State().Call; c.Browser != "" || c.Mic != "off" {
-		t.Fatalf("the extension's call comes first: %+v", c)
+	if c := p.State().Call; !c.Ambiguous || c.App != "" || c.Mic != "" {
+		t.Fatalf("two joined calls must have no target: %+v", c)
 	}
 
 	p.SetCalls(nil)

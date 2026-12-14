@@ -167,6 +167,8 @@ func openURL(ctx context.Context, e *Env, a layout.Action) Result {
 	if !config.WebURL(a.URL) {
 		return Result{Word: "BAD LINK"}
 	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	cmd := []string{open, a.URL}
 	if e.Cfg.OpensInBrowser(a.URL) {
 		cmd = []string{open, "-a", e.Cfg.Browser, a.URL}
@@ -174,11 +176,14 @@ func openURL(ctx context.Context, e *Env, a layout.Action) Result {
 	if e.DryRun {
 		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
 	}
-	if r, ok := openTab(ctx, e, a.URL); ok { // already open in a Dia tab: that tab, not a second one
+	if r, ok := openTab(ctx, e, a.URL); ok {
 		return r
 	}
 	if out, err := e.Run.Output(ctx, cmd[0], cmd[1:]...); err != nil {
 		return Result{Word: "FAILED", Cmd: cmd, Out: string(out)}
+	}
+	if e.Cfg.Console {
+		return Result{OK: true, Word: "REQUEST SENT", Cmd: cmd}
 	}
 	return Result{OK: true, Cmd: cmd}
 }

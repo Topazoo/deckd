@@ -43,6 +43,7 @@ import (
 	"github.com/topazoo/deckd/internal/calendar"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/device"
+	"github.com/topazoo/deckd/internal/easelmetrics"
 	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
@@ -60,6 +61,7 @@ import (
 	"github.com/topazoo/deckd/internal/replay"
 	"github.com/topazoo/deckd/internal/scripts"
 	"github.com/topazoo/deckd/internal/sources"
+	"github.com/topazoo/deckd/internal/spectrum"
 	"github.com/topazoo/deckd/internal/version"
 	"github.com/topazoo/deckd/internal/wake"
 )
@@ -67,6 +69,8 @@ import (
 func Main() {
 	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
 		switch os.Args[1] {
+		case "easel":
+			os.Exit(easelCmd(os.Args[2:]))
 		case "snap":
 			os.Exit(snap(os.Args[2:]))
 		case "frame":
@@ -115,6 +119,9 @@ func browserProblems(cfg *config.Config) []string {
 // setup loads the config and applies it to the packages that read it.
 func setup(logf func(string, ...any)) *config.Config {
 	cfg, err := config.Load(config.Path())
+	if cfg.EaselEnabled() {
+		render.LoadTheme(filepath.Join(filepath.Dir(config.Path()), "theme"))
+	}
 	if err != nil {
 		logf("config: %v (using defaults)", err)
 		layout.SetSettingsProblem(err.Error()) // MORE and SETTINGS say so on the deck
@@ -233,6 +240,7 @@ func frame(args []string) int {
 	desk := apps.New(cfg, apps.SystemRun, nil, nil).Only("slack", "mic", "aws")
 	go desk.Run(ctx)
 	extSources := sources.Start(ctx, nil)
+	console := startConsole(ctx, cfg, nil, nil, nil)
 	// The extensions in other languages run until the picture is drawn, not only while it waits.
 	extCtx, stopExts := context.WithCancel(context.Background())
 	exts := host.Start(extCtx, cfg, logf, nil)
@@ -247,7 +255,7 @@ func frame(args []string) int {
 	awake := (&actions.Env{AwakePath: filepath.Join(stateDir(), "awake.json"), Run: actions.SystemRunner()}).AwakeUntil(time.Now())
 	input := func() layout.Input {
 		return layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg, Auto: approver.State(), Calendar: meetings.State(),
-			Apps: desk.State(), Ext: extSources.Values(), AwakeUntil: awake}
+			Apps: desk.State(), Ext: extOf(extSources.Values, console)(), AwakeUntil: awake}
 	}
 	// Drawn while it waits too, as the deck draws: an extension's page hears it is on show and sends its keys.
 	tick := time.NewTicker(500 * time.Millisecond)
@@ -333,10 +341,11 @@ func previewCmd(args []string) int {
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	scriptRunner := scripts.New(cfg, kick)
 	extSources := sources.Start(ctx, kick)
+	console := startConsole(ctx, cfg, env, quiet.Load, kick)
 	pics := pictureStore(cfg, kick, logf)
 	r := device.New(device.Config{
 		Quiet:    deckSeen(&quiet, logf, hub, desk),
-		Ext:      extOf(scriptRunner.Results, extSources.Values),
+		Ext:      extOf(scriptRunner.Results, extSources.Values, console),
 		Apps:     desk.State,
 		Auto:     approver.State,
 		Calendar: meetings.State,
@@ -890,7 +899,7 @@ func doctor() int {
 		}
 		fmt.Printf("     %-16s %s\n", "paired browsers", orNone(strings.Join(names, ", "))+"; deckd unpair lists and forgets them")
 	}
-	fmt.Printf("     %-16s %s\n", "granola", granolaWord(apps.New(cfg, nil, nil, nil).ReadGranola()))
+	fmt.Printf("     %-16s %s\n", "granola", granolaWord(apps.New(cfg, nil, nil, nil).ReadGranola(), cfg.Console))
 	say(render.FontError() == nil, "fonts", errText(render.FontError()))
 	_, err = exec.LookPath("claude")
 	say(err == nil, "claude", errText(err))
@@ -1204,11 +1213,29 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	})
+	console := startConsole(ctx, cfg, env, quiet.Load, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	})
+	// Only the plugin gets a monitor. Construction performs no permission check
+	// or capture. The physical console's Start hold is the sole entry point.
+	var inputMeter device.SpectrumInput
+	if cfg.Console {
+		inputMeter = spectrum.New()
+		defer inputMeter.Stop()
+	}
 	leave := takeHandOver(dir, time.Now()) // the decks the last run left on another profile, if it started deckd again
 	r := device.New(device.Config{
-		LeaveAlone:   leave,
+		LeaveAlone: leave,
+		Metrics: easelmetrics.New(ctx, func() {
+			if v := rt.Load(); v != nil {
+				v.Kick()
+			}
+		}),
+		Spectrum:     inputMeter,
 		Quiet:        deckSeen(&quiet, logf, hub, desk),
-		Ext:          extOf(scriptRunner.Results, extSources.Values),
+		Ext:          extOf(scriptRunner.Results, extSources.Values, console),
 		Apps:         desk.State,
 		Auto:         approver.State,
 		Calendar:     meetings.State,
@@ -1234,6 +1261,13 @@ func plugin(args []string) int {
 		Relaunch: startAgain,
 	})
 	rt.Store(r)
+	if cfg.EaselEnabled() {
+		go func() {
+			if err := serveEasel(ctx, easelSocket(), r.Easel); err != nil {
+				logf("easel: %s", err)
+			}
+		}()
+	}
 	scriptRunner.Start(ctx)
 	exts := host.Start(ctx, cfg, logf, func() {
 		if r := rt.Load(); r != nil {
@@ -1437,6 +1471,21 @@ func extensionLine(r host.Report) string {
 	}
 	line := fmt.Sprintf("%s: protocol %d, version %s; tiles %s; pages %s; actions %s", r.Name, m.Protocol, orNone(m.Version),
 		orNone(strings.Join(m.Tiles, ", ")), orNone(strings.Join(m.Pages, ", ")), orNone(strings.Join(kinds, ", ")))
+	if m.SDKVersion != "" {
+		line += "; SDK " + clipWord(m.SDKVersion)
+		if m.SDKVersion != host.SDKVersion {
+			line += " (bundled SDK " + host.SDKVersion + ")"
+		}
+	}
+	if r.UnversionedSDK {
+		line += "; SDK version unknown (check the extension's local copy)"
+	}
+	if m.PageLifecycle {
+		line += "; page lifecycle"
+	}
+	if len(m.PagePolicies) > 0 {
+		line += "; call policies " + strconv.Itoa(len(m.PagePolicies))
+	}
 	if len(r.Missing) > 0 {
 		line += "; the grid or place names " + strings.Join(r.Missing, ", ") + ", which it does not have"
 	}
@@ -1491,8 +1540,18 @@ func loadPictures(pics *pictures.Store, faces []face.Key, d time.Duration) {
 	}
 }
 
-// granolaWord is doctor's line for Granola: whether it is on this Mac and records now, and how the deck can tell.
-func granolaWord(g apps.Granola) string {
+// Core Audio sees input activity, not the state of a transcript.
+func granolaWord(g apps.Granola, console bool) string {
+	if console && g.Installed {
+		switch {
+		case !g.Known:
+			return "installed, input state unavailable. Transcribe is disabled"
+		case g.Recording:
+			return "input active. Open Granola to check or stop transcription"
+		default:
+			return "installed, input idle. Hold Transcribe for a new note with audio"
+		}
+	}
 	switch {
 	case !g.Installed:
 		return "not on this Mac: no Granola keys"

@@ -30,12 +30,30 @@ func RegisterPage(name string, p Page) {
 	pages[name] = p
 }
 
-var builtin = map[string]bool{"home": true, "chats": true, "closed": true, "prs": true, "pr": true, "plans": true, "plan": true,
+var builtin = map[string]bool{"consoleeasel": true, "consoleeaseldetail": true, "consoleeasels": true, "consoleexamples": true, "consoleeaselinfo": true, "consolecity": true, "consolegame": true, "consolespectrum": true, "landscape": true, "consolemeeting": true, "consolefun": true, "consolesystem": true, "home": true, "chats": true, "closed": true, "prs": true, "pr": true, "plans": true, "plan": true,
 	"commands": true, "newchat": true, "docs": true, "sites": true, "artifacts": true, "more": true, "call": true, "frames": true, "gallery": true}
 
 // page draws the page the deck is on.
 func page(in Input) [N]Key {
 	switch in.View.Name {
+	case "consoleeasels":
+		return libraryPage(in)
+	case "consoleexamples":
+		return examplesPage(in)
+	case "consoleeasel", "consoleeaseldetail", "consoleeaselinfo":
+		return easelPage(in)
+	case "consolemeeting":
+		return consoleMeetingPage(in)
+	case "consolefun", "consolecity":
+		return cityPage(in)
+	case "consolegame":
+		return puzzlePage(in)
+	case "consolespectrum":
+		return spectrumPage(in)
+	case "landscape":
+		return landscapePage(in)
+	case "consolesystem":
+		return consoleSystemPage(in)
 	case "chats":
 		return chatsPage(in)
 	case "closed":
@@ -61,6 +79,9 @@ func page(in Input) [N]Key {
 	case "more":
 		return morePage(in)
 	case "call":
+		if in.Cfg.Console {
+			return consoleMeetingPage(in)
+		}
 		return callPage(in)
 	case "frames":
 		return framesPage(in)
@@ -131,6 +152,16 @@ func listPage(in Input, title, state string, items []Key, fixed *Key) [N]Key {
 		f := face.Key{Kind: face.Tile, Icon: "caret-double-right", Name: "NEXT", State: fmt.Sprintf("%d MORE", len(items)-end), Lane: face.Quiet}
 		if next == 0 {
 			f.Icon, f.Name, f.State = "caret-double-left", "FIRST PAGE", fmt.Sprintf("%d OF %d", parts, parts)
+		}
+		if in.Cfg != nil && in.Cfg.Console {
+			f.Name = "Next"
+			f.State = fmt.Sprintf("%d more", len(items)-end)
+			if next == 0 {
+				f.Name, f.State = "First", fmt.Sprintf("%d of %d", parts, parts)
+				if p > 1 && k[last-1].Face.Kind == face.Blank {
+					k[last-1] = Key{Ident: "page:" + in.View.Name + ":prev", Tap: &Action{Kind: "page", Page: p - 1, Label: "previous page"}, Face: face.Key{Kind: face.Tile, Icon: "arrow-left", Name: "Previous", State: fmt.Sprintf("%d of %d", p, parts)}}
+				}
+			}
 		}
 		// One ident on every part: with the part's number in it, NEXT changed after each tap, and the guard after a
 		// key changes dropped a quick second tap with no word (audit 2026-12-08).

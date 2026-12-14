@@ -216,6 +216,20 @@ six digits, the deck's bottom-right key shows the same, and a hold on that key p
 gets one key, GO TO MEET (NO DECK EXTENSION), which brings its tab forward so you can mute there, and
 `bin/deckd doctor` says whether the extension has reached the deck since it started.
 
+## Easel and optional Console
+
+Turn on `"easel": true` in your settings to use the [drawing service](docs/easel.md) with your
+existing grid. An optional `easel` tile opens the local library. The [Console dashboard](docs/console.md)
+is a separate opt-in that includes Easel, meeting controls and live integrations.
+
+![Custom orbital relay with three live measurements and tap targets](docs/media/easel-relay.png)
+
+One display-only language supports freehand paths, polygons, curves, arcs, text, live values and
+tappable child views. [Claude Code and Codex](integrations/deck-easel/SKILL.md) share it with
+[Python](sdk/python/README.md), [JavaScript and TypeScript](sdk/typescript/README.md) and
+[Go](deck/easel/easel.go). A drawing can update in the background during a meeting. Extension pages
+can [yield to a call](EXTENDING.md) before their first frame, even if a script is busy.
+
 ## Make it yours
 
 ### Settings

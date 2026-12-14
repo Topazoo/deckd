@@ -40,7 +40,7 @@ vm.runInNewContext(src, ctx)
 function callTab () {
   let onMsg
   onConnect({
-    name: 'call',
+    name: 'call-v5',
     sender: { tab: { id: 1 } },
     postMessage: m => { console.log('PRESSED ' + JSON.stringify(m)); setTimeout(() => process.exit(0), 50) },
     onMessage: { addListener: f => { onMsg = f } },

@@ -84,7 +84,7 @@ func heardAndPressed(b *Bridge, lines chan string, done chan struct{}) (heard, p
 	for {
 		select {
 		case l := <-lines:
-			if strings.Contains(l, `PRESSED {"type":"press","control":"mic"}`) {
+			if strings.Contains(l, `PRESSED {"type":"press","control":"mic","url":"https://meet.google.com/abc-defg-hij","from":"on"}`) {
 				return true, true
 			}
 		case <-done:

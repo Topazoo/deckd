@@ -23,6 +23,7 @@
 // Node 20 or later, and nothing else. deckd.d.mts has the types for TypeScript. The Python library (sdk/python) and
 // package deck in Go use the same names.
 
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -32,6 +33,7 @@ import { createInterface } from "node:readline";
 import { deflateSync } from "node:zlib";
 
 const PROTOCOL = 1;
+export const SDK_VERSION = "0.3.0";
 export const STYLES = { button: "", number: "count", note: "label", picture: "picture", meter: "meter", dial: "dial", levels: "levels", logo: "logo" };
 export const STATUSES = { idle: "", "your-turn": "turn", decide: "decide", busy: "work", stuck: "stall", done: "ok", alert: "notice", warning: "warn" };
 const KEY_FIELDS = ["title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "opens", "link",
@@ -111,6 +113,7 @@ function gauge(k, keyId) {
   return { ...out, ...drop({ segments: !!k.segments, peaks: !!k.peaks }) };
 }
 const PAGE_FIELDS = ["title", "subtitle", "keys", "stay"];
+const PAGE_EVENTS = ["onShow", "onHide", "onSuspend", "onResume"];
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const INLINE = 48 << 10; // a picture this small goes in the message; a bigger one goes in a file
 const PICTURE_FILE = /^[0-9a-f]{24}\.(png|gif|jpeg|svg)(\.\d+\.part)?$/; // what _picture writes, and nothing else
@@ -169,6 +172,11 @@ export class Extension {
     this._more = []; // the tiles MORE lists
     this._replaces = {}; // tile -> the home key whose spot it takes
     this.pages = new Map(); // name -> draw
+    this._pageOptions = new Map();
+    this._suspended = new Set();
+    this._startingPages = new Map();
+    this._capabilities = undefined;
+    this.easel = new Easel(undefined, this);
     this.settings = {}; // this extension's settings, from deckd's settings file
     this.name = ""; // its name in deckd's settings: the prefix of its tiles in the grid
     this._starts = [];
@@ -189,6 +197,9 @@ export class Extension {
     this._home = null; // home's rows as given to home(), resolved for the manifest
     this._pageLayouts = new Map(); // page name -> its layout, as deckd's names
   }
+
+  /** Report the features negotiated at initialization, without exposing a mutable host capability set. */
+  get capabilities() { return new Set(this._capabilities); }
 
   /** Puts a key on home, where deckd's settings grid names it "<extension>:<name>"; draw works it out each time.
    * What it returns stands for the tile in home(...). */
@@ -232,10 +243,17 @@ export class Extension {
   /** Makes a page; what it returns is what a key's opens takes, and .with({...}) opens it for one of many things.
    * options.layout, three rows of five as the deck shows them, puts keys where you want them: the key objects the
    * page draws, Back, Title, Blank for a key left empty, and null for a spot its other keys fill in order. */
-  page(name, draw, { layout } = {}) {
+  page(name, draw, options = {}) {
     notAsync(draw, `page ${name}`);
     const n = this._newName(name, this.pages);
+    check(options, ["layout", "onCall", ...PAGE_EVENTS], `page ${name}`);
+    const { layout, onCall } = options;
+    if (onCall !== undefined && onCall !== "yield") throw new Error(`page ${name}: onCall must be "yield"`);
+    for (const key of PAGE_EVENTS) {
+      if (options[key] !== undefined && typeof options[key] !== "function") throw new Error(`page ${name}: ${key} needs a function`);
+    }
     if (layout !== undefined) this._pageLayouts.set(n, pageLayout(n, layout));
+    this._pageOptions.set(n, { ...options });
     this.pages.set(n, draw);
     return new Opening(n, {});
   }
@@ -332,6 +350,7 @@ export class Extension {
     return new Promise((resolve) => lines.on("close", () => {
       this._running = false;
       this._closed = true;
+      this._endPages();
       clearInterval(this._timer);
       for (const t of this._timers) clearTimeout(t);
       resolve();
@@ -346,17 +365,36 @@ export class Extension {
   _handle(msg) {
     const params = msg.params || {};
     switch (msg.method) {
-      case "initialize":
+      case "initialize": {
+        const caps = this._capabilities = new Set(Array.isArray(params.capabilities) ? params.capabilities : []);
+        const policies = new Map();
+        let lifecycle = false, suspend = false;
+        for (const [page, options] of this._pageOptions) {
+          if (options.onCall) policies.set(page, { onCall: options.onCall });
+          if (options.onSuspend || options.onResume) suspend = true;
+          if (options.onShow || options.onHide) lifecycle = true;
+        }
+        // A page that requires call protection must never silently open on an older host.
+        const missing = policies.size && !caps.has("pagePolicies") ? "pagePolicies"
+          : suspend && !caps.has("pageLifecycle") ? "pageLifecycle" : "";
+        if (missing) {
+          this._write({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: `Update deckd to support ${missing}` } });
+          return;
+        }
         this.name = params.name || "";
         for (const k of Object.keys(this.settings)) delete this.settings[k];
         Object.assign(this.settings, params.settings || {});
         this._cache = join(homedir(), ".deckd", "extensions", this.name || "extension");
         tidyPictures(this._cache);
         this._tidied = Date.now();
-        this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, tiles: [...this.tiles.keys()], replaces: Object.keys(this._replaces).length ? this._replaces : undefined, more: this._more, pages: [...this.pages.keys()],
+        this._reply(msg.id, drop({ protocol: PROTOCOL, version: this._version, sdkVersion: SDK_VERSION,
+          pagePolicies: policies.size ? Object.fromEntries(policies) : undefined,
+          pageLifecycle: caps.has("pageLifecycle") && !!(lifecycle || suspend || policies.size),
+          tiles: [...this.tiles.keys()], replaces: Object.keys(this._replaces).length ? this._replaces : undefined, more: this._more, pages: [...this.pages.keys()],
           actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }, { kind: "doubletap", effect: "go" }],
           subscribe: SUBSCRIBE, layouts: this._layouts() }));
         break;
+      }
       case "initialized":
         // onStart is awaited before the first draw: a client it connects is there when the keys are drawn, where
         // the first draw ran before an async onStart ended (customization review, E2).
@@ -370,6 +408,8 @@ export class Extension {
           }
           if (this._closed) return; // deckd stopped it while onStart ran
           this._running = true;
+          for (const [method, params] of this._startingPages.values()) this._pageEvent(method, params, false);
+          this._startingPages.clear();
           this._drawAll();
           this._every.forEach(([ms, fn], i) => this._loopEvery(i, ms, fn));
         })();
@@ -378,26 +418,71 @@ export class Extension {
         this._deck = deckOf(params);
         if (this._running) this._drawAll();
         break;
-      case "page/open": {
-        const where = `${params.page || ""}\u0000${params.id || ""}`;
-        this._open.add(where);
-        if (this._running) this._drawPage(params.page || "", params.id || "", true); // else the first draw draws it
+      case "page/open":
+      case "page/close":
+      case "page/suspend":
+      case "page/resume":
+        this._pageEvent(msg.method, params);
         break;
-      }
-      case "page/close": {
-        const page = params.page || "", id = params.id || "";
-        this._open.delete(`${page}\u0000${id}`);
-        this._forgetPage(page, id);
-        break;
-      }
       case "action/run":
         this._press(msg.id, params);
         break;
       case "shutdown":
         this._running = false;
         this._closed = true;
+        this._endPages();
         this._reply(msg.id, null);
         break;
+    }
+  }
+
+  _pageEvent(method, { page, id = "", reason = "" }, draw = true) {
+    if (!this.pages.has(page)) return;
+    const where = `${page}\u0000${id}`;
+    const show = method === "page/open" || method === "page/resume";
+    // During an async onStart a page can come and go before we can show it.
+    if (!this._running && !this._closed) {
+      if (show) this._startingPages.set(where, [method, { page, id, reason }]);
+      else this._startingPages.delete(where);
+      return;
+    }
+    let event;
+    if (show) {
+      if (this._closed) return;
+      if (!this._open.has(where)) {
+        event = this._suspended.delete(where) ? "onResume" : "onShow";
+        this._open.add(where);
+      }
+    } else {
+      const wasOpen = this._open.delete(where);
+      if (method === "page/suspend") {
+        if (!wasOpen) return;
+        this._suspended.add(where);
+        event = "onSuspend";
+      } else {
+        if (!wasOpen && !this._suspended.delete(where)) return;
+        event = "onHide";
+      }
+      // No draw timers or stale presses may reach a suspended page.
+      this._forgetPage(page, id);
+    }
+    const fn = event && this._pageOptions.get(page)?.[event];
+    if (fn) {
+      try {
+        const args = id ? JSON.parse(id) : {};
+        Promise.resolve(fn({ page, id, args, reason, deck: this._deck })).catch(() => log(`page ${page}: ${event} failed`));
+      } catch {
+        log(`page ${page}: ${event} failed`);
+      }
+    }
+    if (show && draw) this._drawPage(page, id, true);
+  }
+
+  _endPages() {
+    this._startingPages.clear();
+    for (const key of [...this._open, ...this._suspended]) {
+      const [page, id] = key.split("\u0000");
+      this._pageEvent("page/close", { page, id, reason: "shutdown" });
     }
   }
 
@@ -464,10 +549,15 @@ export class Extension {
       const p = draw(this._deck, id ? JSON.parse(id) : {}) || {};
       check(p, PAGE_FIELDS, `page ${name}`);
       const ids = keyIds(name, p.keys || []);
+      // A live page's key IDs can change. Forget handlers for keys that
+      // disappeared before a later suspend or close.
+      const old = this._drawn.get(where);
+      if (old && (old.length !== ids.length || old.some((v, i) => v !== ids[i]))) this._forgetPage(name, id);
       this._drawn.set(where, ids);
       params = drop({ page: name, id, title: str(p.title) || name.toUpperCase(), state: str(p.subtitle), stay: p.stay ? true : undefined });
       params.keys = (p.keys || []).map((k, i) => this._keyJSON(k, ids[i], where));
     } catch (e) {
+      this._forgetPage(name, id);
       log(`page ${name} failed: ${e && e.stack || e}`);
       params = drop({ page: name, id, title: "PAGE FAILED", state: name.toUpperCase() });
       params.keys = [];
@@ -854,7 +944,126 @@ function deckOf(d) {
   };
 }
 
+/** A display-only drawing. The same JSON works in deck_draw and in both SDKs.
+ * Ink coordinates span 100 × 40. Hotspot coordinates address the 5 × 2 keys. */
+export class Sketch {
+  #ink = [];
+  #nodes = [];
+
+  mark(op, points, color, text, width) {
+    const p = [...points];
+    if (!p.every(Number.isInteger)) throw new TypeError(`${op} points must be integers`);
+    if (width !== undefined && (!Number.isInteger(width) || width < 1 || width > 6)) {
+      throw new RangeError("a stroke needs a width of 1–6 pixels");
+    }
+    const item = { op, points: p };
+    if (color !== undefined) item.color = color;
+    if (text !== undefined) item.text = text;
+    if (width !== undefined) item.width = width;
+    this.#ink.push(item);
+    return this;
+  }
+  line(x1, y1, x2, y2, color, width) { return this.mark("line", [x1, y1, x2, y2], color, undefined, width); }
+  arrow(x1, y1, x2, y2, color, width) { return this.mark("arrow", [x1, y1, x2, y2], color, undefined, width); }
+  rect(x1, y1, x2, y2, color, width) { return this.mark("rect", [x1, y1, x2, y2], color, undefined, width); }
+  box(x1, y1, x2, y2, color) { return this.mark("box", [x1, y1, x2, y2], color); }
+  circle(x, y, r, color, width) { return this.mark("circle", [x, y, r], color, undefined, width); }
+  dot(x, y, r, color) { return this.mark("dot", [x, y, r], color); }
+  path(points, color, width) { return this.mark("path", points, color, undefined, width); }
+  polygon(points, color) { return this.mark("polygon", points, color); }
+  curve(x1, y1, ax, ay, bx, by, x2, y2, color, width) {
+    return this.mark("curve", [x1, y1, ax, ay, bx, by, x2, y2], color, undefined, width);
+  }
+  arc(x, y, r, start, sweep, color, width) { return this.mark("arc", [x, y, r, start, sweep], color, undefined, width); }
+  badge(x, y, label, color) { return this.mark("badge", [x, y], color, label); }
+  glyph(x, y, icon, color) { return this.mark("glyph", [x, y], color, icon); }
+  station(x, y, color) { return this.mark("station", [x, y], color); }
+  text(x, y, label, color) { return this.mark("text", [x, y], color, label); }
+  value(x, y, nodeId, color) { return this.mark("value", [x, y], color, nodeId); }
+  hotspot(x, y, node) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= 5 || y < 0 || y >= 2) {
+      throw new RangeError("a hotspot needs a column 0–4 and a row 0–1");
+    }
+    if (this.#nodes.some((n) => n.x === x && n.y === y)) throw new Error("two hotspots occupy the same key");
+    this.#nodes.push({ ...structuredClone(node), x, y });
+    return this;
+  }
+  build() {
+    return structuredClone({ kind: "sketch", ink: this.#ink, nodes: this.#nodes });
+  }
+}
+
+export const sketch = () => new Sketch();
+
+/** Host rejections include the complete response. A transport failure has no response. */
+export class EaselError extends Error {
+  constructor(message, response) {
+    super(message);
+    this.name = "EaselError";
+    this.response = response;
+  }
+}
+
+// An async CLI call needs no extra listener or runtime dependency. Send data only on stdin.
+// Keep raw transport diagnostics out of extension logs since they can include local paths.
+function easelCommand(bin, operation, request, timeout) {
+  const data = JSON.stringify(request, (_, v) => {
+    if (typeof v === "number" && !Number.isFinite(v)) throw new EaselError("Use finite drawing values");
+    return v;
+  });
+  if (data === undefined || Buffer.byteLength(data) > 32768) throw new EaselError("Easel needs one JSON message up to 32 KiB");
+  bin ||= process.env.DECKD_BIN || join(homedir(), ".deckd", "bin", "deckd");
+  if (bin.startsWith("~/")) bin = join(homedir(), bin.slice(2));
+  return new Promise((resolve, reject) => {
+    const child = execFile(bin, ["easel", operation], { encoding: "buffer", timeout, maxBuffer: 2 << 20 }, (err, out, stderr) => {
+      const fail = (message) => reject(new EaselError(message));
+      if (err?.code === "ENOENT") return fail("Install deckd or set DECKD_BIN to its executable");
+      if (err?.killed) return fail("Easel command timed out");
+      if (operation === "render") {
+        if (err) return fail(stderr.toString().trim().slice(0, 256) || "Easel could not render the board");
+        if (!out.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return fail("Easel did not return a PNG");
+        return resolve(out);
+      }
+      let result;
+      try { result = JSON.parse(out); } catch { return fail("Expected an Easel reply. Check the deckd version"); }
+      if (result?.ok === false) return reject(new EaselError(result.error || result.reason || "Easel rejected the request", result));
+      if (err || result?.ok !== true) return fail("Invalid Easel reply");
+      resolve(result);
+    });
+    // An older CLI can exit without reading stdin. Its exit status is handled above.
+    child.stdin.on("error", () => {});
+    child.stdin.end(data);
+  });
+}
+
+export class Easel {
+  #host;
+  #executable;
+  constructor(executable, host) {
+    this.#host = host;
+    this.#executable = executable;
+  }
+  async #execute(operation, request, timeout = 5000) {
+    const caps = this.#host?._capabilities;
+    if (operation === "rpc" && caps && !caps.has("easelV1")) throw new EaselError("The host did not advertise easelV1. Update deckd");
+    const board = operation === "render" ? request : request.board;
+    if (board && Object.keys(board).some((key) => key.toLowerCase() === "source")) throw new EaselError("deckd supplies the board source");
+    return easelCommand(this.#executable, operation, request, timeout);
+  }
+  status(id) { return this.#execute("rpc", { op: "status", id }); }
+  draw(board) { return this.#execute("rpc", { op: "draw", board }); }
+  patch(id, patch) { return this.#execute("rpc", { op: "patch", id, patch }); }
+  clear(id) { return this.#execute("rpc", { op: "clear", id }); }
+  async follow(id, after, seconds = 8) {
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 15) throw new EaselError("Follow waits 1–15 seconds");
+    if (!Number.isSafeInteger(after) || after < 0) throw new EaselError("Follow needs a nonnegative integer cursor");
+    return this.#execute("rpc", { op: "follow", id, after, seconds }, seconds * 1000 + 5000);
+  }
+  render(board) { return this.#execute("render", board); }
+}
+
 let extension = new Extension();
+export let easel = extension.easel;
 export const tile = (name, draw, options) => extension.tile(name, draw, options);
 export const page = (name, draw, options) => extension.page(name, draw, options);
 export const onStart = (fn) => extension.onStart(fn);
@@ -871,8 +1080,10 @@ export function _useExtension(ext) {
   const was = extension;
   extension = ext;
   settings = ext.settings;
+  easel = ext.easel;
   return () => {
     extension = was;
     settings = was.settings;
+    easel = was.easel;
   };
 }

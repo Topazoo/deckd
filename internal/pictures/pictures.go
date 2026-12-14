@@ -96,6 +96,7 @@ type picture struct {
 	total  time.Duration   // the loop's length; 0 for a still picture
 	shown  struct {        // the last block drawn: which frame, how many keys wide and tall, and the block itself
 		frame, wide, tall int
+		landscape         bool
 		img               *image.RGBA
 	}
 }
@@ -159,8 +160,13 @@ func (s *Store) Part(k face.Key) (part image.Image, ok bool, why string) {
 	if k.Col < 0 || k.Row < 0 || k.Col >= wide || k.Row >= tall {
 		return nil, false, "not in its block"
 	}
-	if p.shown.img == nil || p.shown.frame != i || p.shown.wide != wide || p.shown.tall != tall {
-		p.shown.frame, p.shown.wide, p.shown.tall, p.shown.img = i, wide, tall, blockOf(p.frames[i], wide, tall)
+	landscape := k.Console && wide > tall
+	if p.shown.img == nil || p.shown.frame != i || p.shown.wide != wide || p.shown.tall != tall || p.shown.landscape != landscape {
+		p.shown.frame, p.shown.wide, p.shown.tall, p.shown.landscape = i, wide, tall, landscape
+		p.shown.img = blockOf(p.frames[i], wide, tall)
+		if landscape {
+			fillLandscape(p.shown.img, fitFrame(p.frames[i].Bounds().Size(), p.shown.img.Bounds().Size()))
+		}
 	}
 	x, y := k.Col*(keyPx+gapPx), k.Row*(keyPx+gapPx)
 	return p.shown.img.SubImage(image.Rect(x, y, x+keyPx, y+keyPx)), true, ""
@@ -576,12 +582,10 @@ func blockOf(src *image.RGBA, wide, tall int) *image.RGBA {
 	bw, bh := wide*keyPx+(wide-1)*gapPx, tall*keyPx+(tall-1)*gapPx
 	dst := image.NewRGBA(image.Rect(0, 0, bw, bh))
 	draw.Draw(dst, dst.Bounds(), image.Black, image.Point{}, draw.Src)
-	sw, sh := src.Bounds().Dx(), src.Bounds().Dy()
-	s := math.Min(float64(bw)/float64(sw), float64(bh)/float64(sh))
-	w, h := int(math.Round(float64(sw)*s)), int(math.Round(float64(sh)*s))
-	at := image.Rect((bw-w)/2, (bh-h)/2, (bw-w)/2+w, (bh-h)/2+h)
+	size := src.Bounds().Size()
+	at := fitFrame(size, dst.Bounds().Size())
 	var scaler xdraw.Interpolator = xdraw.CatmullRom
-	if s >= 2 {
+	if bw >= size.X*2 && bh >= size.Y*2 {
 		scaler = xdraw.NearestNeighbor
 	}
 	scaler.Scale(dst, at, src, src.Bounds(), xdraw.Over, nil)

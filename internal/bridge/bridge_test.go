@@ -61,7 +61,7 @@ func TestTheExtensionReportsAndPresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.CloseNow()
-	report := `{"type":"state","app":"teams","url":"https://teams.microsoft.com/v2/","joined":true,"mic":"off","cam":"on","hand":"down","leave":true}`
+	report := `{"type":"state","session":"1","app":"teams","url":"https://teams.microsoft.com/v2/","joined":true,"mic":"off","cam":"on","hand":"down","leave":true}`
 	if err := c.Write(ctx, websocket.MessageText, []byte(report)); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestTheExtensionReportsAndPresses(t *testing.T) {
 	if err := b.Press(apps.Cam); err != nil {
 		t.Fatal(err)
 	}
-	if _, msg, err := c.Read(ctx); err != nil || string(msg) != `{"control":"cam","type":"press"}` {
+	if _, msg, err := c.Read(ctx); err != nil || string(msg) != `{"control":"cam","from":"on","session":"1","type":"press","url":"https://teams.microsoft.com/v2/"}` {
 		t.Fatalf("press sent %q %v", msg, err)
 	}
 	b.now = func() time.Time { return t0.Add(time.Minute) }
@@ -96,12 +96,12 @@ func TestBadReportsAreDropped(t *testing.T) {
 	b.now = func() time.Time { return t0 }
 	cn := &conn{send: make(chan []byte, 4)}
 	b.conns[cn] = true
-	b.receive(cn, []byte(`{"type":"state","app":"meet","url":"https://meet.google.com/abc-defg-hij","joined":true,"mic":"off"}`))
+	b.receive(cn, []byte(`{"type":"state","session":"1","app":"meet","url":"https://meet.google.com/abc-defg-hij","joined":true,"mic":"off"}`))
 	for _, bad := range []string{
-		`{"type":"state","app":"meet","url":"https://evil.example/","joined":true}`,
-		`{"type":"state","app":"meet","url":"https://meet.google.com/abc-defg-hij","mic":"loud"}`,
-		`{"type":"state","app":"zoom","url":"https://meet.google.com/abc-defg-hij"}`,
-		`{"type":"state","app":"teams","url":"https://teams.microsoft.com.evil.example/"}`,
+		`{"type":"state","session":"1","app":"meet","url":"https://evil.example/","joined":true}`,
+		`{"type":"state","session":"1","app":"meet","url":"https://meet.google.com/abc-defg-hij","mic":"loud"}`,
+		`{"type":"state","session":"1","app":"zoom","url":"https://meet.google.com/abc-defg-hij"}`,
+		`{"type":"state","session":"1","app":"teams","url":"https://teams.microsoft.com.evil.example/"}`,
 		`{"type":"press","control":"leave"}`,
 		`not json`,
 	} {
@@ -120,9 +120,9 @@ func TestTwoBrowsers(t *testing.T) {
 	b.now = func() time.Time { return now }
 	dia, chrome := &conn{send: make(chan []byte, 4)}, &conn{send: make(chan []byte, 4)}
 	b.conns[dia], b.conns[chrome] = true, true
-	b.receive(dia, []byte(`{"type":"state","app":"meet","url":"https://meet.google.com/abc-defg-hij","joined":true,"mic":"on"}`))
+	b.receive(dia, []byte(`{"type":"state","session":"1","app":"meet","url":"https://meet.google.com/abc-defg-hij","joined":true,"mic":"on","hand":"down"}`))
 	now = now.Add(time.Second)
-	b.receive(chrome, []byte(`{"type":"state","app":"teams","url":"https://teams.microsoft.com/v2/","joined":false}`))
+	b.receive(chrome, []byte(`{"type":"state","session":"1","app":"teams","url":"https://teams.microsoft.com/v2/","joined":false}`))
 	if got, _ := b.Call(); got.App != "meet" {
 		t.Fatalf("the joined call lost to a lobby: %+v", got)
 	}
@@ -151,14 +151,14 @@ func TestTwoBrowsers(t *testing.T) {
 	b2.now = func() time.Time { return t0 }
 	b2.conns[flood] = true
 	for i := 0; i < maxPerSecond; i++ {
-		b2.receive(flood, []byte(`{"type":"state","app":"meet","url":"https://meet.google.com/abc-defg-hij","mic":"on"}`))
+		b2.receive(flood, []byte(`{"type":"state","session":"1","app":"meet","url":"https://meet.google.com/abc-defg-hij","mic":"on"}`))
 	}
-	b2.receive(flood, []byte(`{"type":"state","app":"meet","url":"https://meet.google.com/abc-defg-hij","mic":"off"}`))
+	b2.receive(flood, []byte(`{"type":"state","session":"1","app":"meet","url":"https://meet.google.com/abc-defg-hij","mic":"off"}`))
 	if got, _ := b2.Call(); got.Mic != "on" {
 		t.Fatalf("the flood went on: %+v", got)
 	}
 	b2.now = func() time.Time { return t0.Add(time.Second) }
-	b2.receive(flood, []byte(`{"type":"state","app":"meet","url":"https://meet.google.com/abc-defg-hij","mic":"off"}`))
+	b2.receive(flood, []byte(`{"type":"state","session":"1","app":"meet","url":"https://meet.google.com/abc-defg-hij","mic":"off"}`))
 	if got, _ := b2.Call(); got.Mic != "off" {
 		t.Fatalf("the next second was cut off too: %+v", got)
 	}

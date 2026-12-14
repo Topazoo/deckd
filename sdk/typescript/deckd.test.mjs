@@ -126,7 +126,7 @@ test("a counter declared as keys and a page", async (t) => {
   ext.tile("count", () => ({ title: String(count), subtitle: "COUNTED", style: "number", opens: counter }));
   ext.onStart(() => started.push({ ...ext.settings }));
   const r = rig(ext, t);
-  assert.deepEqual(await r.start({ start: 5 }), { protocol: 1, version: "1.0", tiles: ["count"], pages: ["counter"],
+  assert.deepEqual(await r.start({ start: 5 }), { protocol: 1, version: "1.0", sdkVersion: "0.3.0", tiles: ["count"], pages: ["counter"],
     actions: [{ kind: "press", effect: "go" }, { kind: "hold", effect: "do" }, { kind: "doubletap", effect: "go" }],
     subscribe: ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola", "slack", "badges", "tabs", "meetings", "mac"] });
   assert.deepEqual((await r.expect("tiles/set")).params, { tile: "count", keys: [{
@@ -611,4 +611,103 @@ test("key ids never collide, even with a -2 a title asked for", () => {
   ext._handle({ method: "page/open", params: { page: "p" } });
   const ids = sent.find((m) => m.method === "page/set").params.keys.map((k) => k.id);
   assert.equal(new Set(ids).size, ids.length, ids.join(" "));
+});
+
+test("page policy is registered before keys render, and suspension forgets gestures", async (t) => {
+  const ext = new Extension();
+  const history = [];
+  let draws = 0, presses = 0;
+  ext.page("timing", (_, args) => {
+    draws++;
+    return { title: args.name, stay: true, keys: [
+      { title: "ADD", refresh: 1, onPress: () => { presses++; return "ADDED"; } },
+    ] };
+  }, {
+    onCall: "yield",
+    onShow: ({ args }) => { history.push(["show", args.name]); },
+    onSuspend: ({ reason }) => { history.push(["suspend", reason]); },
+    onResume: ({ reason }) => { history.push(["resume", reason]); },
+    onHide: ({ id }) => { history.push(["hide", id]); },
+  });
+  ext.page("plain", () => ({}));
+  const r = rig(ext, t);
+  const capabilities = ["pagePolicies", "pageLifecycle", "easelV1"];
+  const init = r.send("initialize", { protocol: 1, name: "latency", capabilities }, true);
+  const { result } = await r.expect(init);
+  assert.equal(result.sdkVersion, "0.3.0");
+  assert.deepEqual(result.pagePolicies, { timing: { onCall: "yield" } });
+  assert.equal(result.pageLifecycle, true);
+  r.send("initialized");
+  const ref = { page: "timing", id: '{"name":"API"}' };
+  r.send("page/open", ref);
+  const first = (await r.expect("page/set")).params;
+  assert.equal(first.title, "API");
+  r.send("page/suspend", { ...ref, reason: "call" });
+  r.send("page/suspend", { ...ref, reason: "call" });
+  r.send("state", { call: { inCall: true } });
+  assert.deepEqual(await r.press(first.keys[0].tap.id), { ok: false, word: "GONE" });
+  assert.equal(presses, 0);
+  r.send("state", { call: { inCall: false } });
+  ext.refresh();
+  assert.equal(draws, 1);
+  assert.equal(ext._due.size, 0);
+  assert.deepEqual(history, [["show", "API"], ["suspend", "call"]]);
+  r.send("page/resume", { ...ref, reason: "call" });
+  const resumed = (await r.expect("page/set")).params;
+  assert.deepEqual(resumed, first);
+  assert.deepEqual(await r.press(resumed.keys[0].tap.id), { ok: true, word: "ADDED" });
+  assert.equal(presses, 1);
+  r.send("page/suspend", { ...ref, reason: "call" });
+  r.send("page/close", ref);
+  r.send("page/open", { page: "plain" });
+  await r.expect("page/set");
+  await r.stop();
+  assert.deepEqual(history, [
+    ["show", "API"], ["suspend", "call"], ["resume", "call"], ["suspend", "call"], ["hide", ref.id],
+  ]);
+});
+
+test("older hosts can show normal pages but cannot silently lose a requested policy", async (t) => {
+  for (const [options, capability] of [[{ onCall: "yield" }, "pagePolicies"], [{ onResume() {} }, "pageLifecycle"]]) {
+    const ext = new Extension();
+    ext.page("p", () => ({}), options);
+    const r = rig(ext, t);
+    const { error } = await r.expect(r.send("initialize", { protocol: 1 }, true));
+    assert.equal(error.code, -32602);
+    assert.match(error.message, new RegExp(capability));
+    await r.stop();
+  }
+  const legacy = new Extension();
+  assert.throws(() => legacy.page("x", () => ({}), { onCall: "override" }), /yield/);
+  assert.throws(() => legacy.page("x", () => ({}), { onHide: true }), /function/);
+  const events = [];
+  legacy.page("p", () => ({}), { onShow: () => events.push("open"), onHide: () => events.push("close") });
+  const r = rig(legacy, t);
+  const manifest = await r.start();
+  assert.equal(manifest.pagePolicies, undefined);
+  assert.equal(manifest.pageLifecycle, undefined);
+  r.send("page/open", { page: "p" });
+  await r.expect("page/set");
+  await assert.rejects(legacy.easel.status(), /easelV1/);
+  await r.stop();
+  assert.deepEqual(events, ["open", "close"]);
+});
+
+test("retired key IDs stay retired when a dynamic page is suspended", async (t) => {
+  const ext = new Extension();
+  ext.page("inbox", (deck) => ({
+    keys: deck.chats.map((chat) => ({ title: chat.name, onPress: () => "OPENED" })),
+  }), { onCall: "yield" });
+  const r = rig(ext, t);
+  const init = r.send("initialize", { protocol: 1, name: "inbox", capabilities: ["pagePolicies", "pageLifecycle"] }, true);
+  await r.expect(init);
+  r.send("initialized");
+  r.send("state", { chats: [{ name: "First" }] });
+  r.send("page/open", { page: "inbox" });
+  const old = (await r.expect("page/set")).params.keys[0].tap.id;
+  r.send("state", { chats: [{ name: "Second" }] });
+  const current = (await r.expect("page/set")).params.keys[0].tap.id;
+  r.send("page/suspend", { page: "inbox", reason: "call" });
+  for (const id of [old, current]) assert.deepEqual(await r.press(id), { ok: false, word: "GONE" });
+  await r.stop();
 });

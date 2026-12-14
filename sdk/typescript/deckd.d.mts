@@ -1,5 +1,7 @@
 // Types for deckd.mjs: keys for deckd, the Stream Deck program, declared the way the deck shows them.
 
+export declare const SDK_VERSION: "0.3.0";
+
 /** A key's layout. */
 export type Style = "button" | "number" | "note" | "picture" | "meter" | "dial" | "levels" | "logo";
 
@@ -341,6 +343,24 @@ export declare function named(name: string): Place;
 /** A page's layout: three rows of five, as the deck shows them, of the key objects the page draws, Back, Title,
  * Blank, and null for a spot its other keys fill in order. */
 export type PageLayout = (Key | Place | null)[][];
+/** A lifecycle notification for one exact opening. The host already owns the transition. */
+export interface PageEvent<A extends PageArgs = PageArgs> {
+  page: string;
+  id: string;
+  args: Partial<A>;
+  reason: string;
+  deck: Deck;
+}
+export type PageCallback<A extends PageArgs = PageArgs> = (event: PageEvent<A>) => void | Promise<void>;
+export interface PageOptions<A extends PageArgs = PageArgs> {
+  layout?: PageLayout;
+  /** Give controls to Meeting immediately. Only the user can reopen this page after the call. */
+  onCall?: "yield";
+  onShow?: PageCallback<A>;
+  onHide?: PageCallback<A>;
+  onSuspend?: PageCallback<A>;
+  onResume?: PageCallback<A>;
+}
 /** Home's layout: three rows of five of deckd's home keys, this extension's tiles, named(...), and null for a key
  * left empty. */
 export type HomeLayout = (Place | Tile | null)[][];
@@ -351,7 +371,7 @@ export type HomeLayout = (Place | Tile | null)[][];
 export declare function tile(name: string, draw: (deck: Deck) => Key, options?: { more?: boolean; replaces?: Place }): Tile;
 /** Makes a page; what it returns is what a key's opens takes. draw gets the arguments it was opened with. */
 export declare function page<A extends PageArgs = PageArgs>(name: string, draw: (deck: Deck, args: Partial<A>) => Page,
-  options?: { layout?: PageLayout }): Opening<A>;
+  options?: PageOptions<A>): Opening<A>;
 /** Lays home out in code; deckd's settings win when they lay home out too. */
 export declare function home(rows: HomeLayout): void;
 /** Runs fn once deckd has started the extension and settings holds its settings, before any key is drawn. */
@@ -371,10 +391,12 @@ export declare function png(width: number, height: number, pixels: ArrayLike<num
 
 /** The tiles and pages of one extension; the functions above use one made for you. */
 export declare class Extension {
+  readonly capabilities: ReadonlySet<string>;
+  readonly easel: Easel;
   readonly settings: Record<string, unknown>;
   readonly name: string;
   tile(name: string, draw: (deck: Deck) => Key, options?: { more?: boolean; replaces?: Place }): Tile;
-  page<A extends PageArgs = PageArgs>(name: string, draw: (deck: Deck, args: Partial<A>) => Page, options?: { layout?: PageLayout }): Opening<A>;
+  page<A extends PageArgs = PageArgs>(name: string, draw: (deck: Deck, args: Partial<A>) => Page, options?: PageOptions<A>): Opening<A>;
   home(rows: HomeLayout): void;
   onStart(fn: () => void | Promise<void>): void;
   every(ms: number, fn: () => void | Promise<void>): void;
@@ -382,3 +404,134 @@ export declare class Extension {
   run(options?: { version?: string; input?: object; output?: { write(text: string): unknown } | null }): Promise<void>;
   refresh(): void;
 }
+
+/** The same display-only drawing data is accepted by the CLI, MCP and SDKs. */
+export type Scene = "auto" | "metro" | "orbit" | "spotlight" | "waterfall" | "compare" | "trend" | "skyline"
+  | "plan" | "flow" | "system" | "list" | "sketch";
+export type InkColor = "cyan" | "amber" | "violet" | "red" | "mint" | "white" | "blue" | "slate"
+  | "black" | "orange" | `#${string}`;
+export type StrokeWidth = 1 | 2 | 3 | 4 | 5 | 6;
+export type Glyph = "code" | "db" | "cloud" | "web" | "agent" | "file" | "check" | "branch" | "user"
+  | "server" | "queue" | "lock" | "test" | "deploy" | "api" | "mail" | "alert";
+export interface Mark {
+  op: "line" | "arrow" | "rect" | "box" | "circle" | "dot" | "text" | "path" | "glyph" | "badge"
+    | "station" | "polygon" | "curve" | "arc" | "value";
+  points: readonly number[];
+  color?: InkColor;
+  text?: string;
+  width?: StrokeWidth;
+}
+export interface Sample {
+  /** 1–30 observations, oldest first. */
+  values: readonly number[];
+  /** RFC 3339 timestamp for the latest observation. */
+  at: string;
+  unit?: string;
+  label?: string;
+}
+export interface Metric {
+  profile: string;
+  region: string;
+  namespace: string;
+  name: string;
+  stat: "Average" | "Sum" | "Minimum" | "Maximum" | "SampleCount";
+  dimensions?: Readonly<Record<string, string>>;
+}
+/** Use at most one of value, sample and metric. */
+export interface EaselNode {
+  id?: string;
+  label: string;
+  state?: "idle" | "active" | "done" | "blocked" | "warning";
+  icon?: Glyph;
+  detail?: string;
+  value?: string;
+  sample?: Sample;
+  metric?: Metric;
+  child?: Panel;
+  x?: number;
+  y?: number;
+}
+export interface Edge {
+  from: string;
+  to: string;
+  label?: string;
+}
+export interface Panel {
+  title: string;
+  kind?: Scene;
+  nodes?: readonly EaselNode[];
+  edges?: readonly Edge[];
+  ink?: readonly Mark[];
+  trace?: readonly string[];
+}
+export interface Board extends Panel {
+  id: string;
+  /** A stable question for automatic display. Omit to save only in the library. */
+  purpose?: string;
+}
+/** A path names nested node IDs. For a trace edit use a path to the panel, [] for the root. */
+export type Patch = { path: readonly string[]; revision?: number } & (
+  | (Partial<Omit<EaselNode, "id" | "x" | "y">> & { trace?: never })
+  | { trace: readonly string[] }
+);
+export interface EaselResponse {
+  ok: boolean;
+  error?: string;
+  connected: boolean;
+  ready: boolean;
+  visible: boolean;
+  id?: string;
+  disposition?: "visible" | "waiting_for_home" | "library_only" | "dismissed" | "unavailable";
+  queued?: boolean;
+  revision?: number;
+  reason?: string;
+  scene?: string;
+  advice?: string;
+  cursor?: number;
+  selection?: string[];
+  changed?: boolean;
+  mode?: "auto" | "manual" | "off";
+  columns?: number;
+  rows?: number;
+}
+export declare class EaselError extends Error {
+  constructor(message: string, response?: EaselResponse);
+  readonly response?: EaselResponse;
+}
+/** Ink coordinates run from 0–99 across and 0–39 down. Hotspots use whole key cells. */
+export declare class Sketch {
+  mark(op: Mark["op"], points: readonly number[], color?: InkColor, text?: string, width?: StrokeWidth): this;
+  line(x1: number, y1: number, x2: number, y2: number, color?: InkColor, width?: StrokeWidth): this;
+  arrow(x1: number, y1: number, x2: number, y2: number, color?: InkColor, width?: StrokeWidth): this;
+  rect(x1: number, y1: number, x2: number, y2: number, color?: InkColor, width?: StrokeWidth): this;
+  box(x1: number, y1: number, x2: number, y2: number, color?: InkColor): this;
+  circle(x: number, y: number, r: number, color?: InkColor, width?: StrokeWidth): this;
+  dot(x: number, y: number, r: number, color?: InkColor): this;
+  path(points: readonly number[], color?: InkColor, width?: StrokeWidth): this;
+  polygon(points: readonly number[], color?: InkColor): this;
+  curve(x1: number, y1: number, ax: number, ay: number, bx: number, by: number, x2: number, y2: number,
+    color?: InkColor, width?: StrokeWidth): this;
+  /** Clockwise degrees from three o'clock. */
+  arc(x: number, y: number, r: number, start: number, sweep: number, color?: InkColor, width?: StrokeWidth): this;
+  badge(x: number, y: number, label: string, color?: InkColor): this;
+  glyph(x: number, y: number, icon: Glyph, color?: InkColor): this;
+  station(x: number, y: number, color?: InkColor): this;
+  text(x: number, y: number, label: string, color?: InkColor): this;
+  /** Draw the current value of a node on this panel. */
+  value(x: number, y: number, nodeId: string, color?: InkColor): this;
+  hotspot(x: number, y: number, node: Omit<EaselNode, "x" | "y">): this;
+  build(): { kind: "sketch"; ink: Mark[]; nodes: EaselNode[] };
+}
+export declare function sketch(): Sketch;
+export declare class Easel {
+  constructor(executable?: string);
+  status(id?: string): Promise<EaselResponse>;
+  draw(board: Board): Promise<EaselResponse>;
+  patch(id: string, patch: Patch): Promise<EaselResponse>;
+  clear(id: string): Promise<EaselResponse>;
+  /** Wait once for a selection change. Default 8 seconds, range 1–15. */
+  follow(id: string, after: number, seconds?: number): Promise<EaselResponse>;
+  /** Produce a PNG locally without displaying, querying any service or changing a board. */
+  render(board: Board): Promise<Uint8Array>;
+}
+export declare let easel: Easel;
