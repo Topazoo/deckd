@@ -148,3 +148,9 @@ summary{color:var(--ice);font-size:19px;font-weight:600;letter-spacing:-.01em;cu
   #homebrew .setup ol{display:contents}
   .download .alt{margin-top:17px}
 }
+
+.answers{border-top:1px solid var(--edge);margin-top:28px}
+.answers details{padding:19px 0;border-bottom:1px solid var(--edge)}
+.answers summary{font-size:17px;color:var(--ink)}
+.answers p{max-width:815px;margin-bottom:0}
+.answers code{font-size:.92em;white-space:normal;overflow-wrap:anywhere;color:var(--mint)}
