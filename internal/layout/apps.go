@@ -59,6 +59,9 @@ func browserKey(in Input) Key {
 // two or more browsers, a key for each open one instead, in the order the settings name them, which opens that
 // browser's tabs: each list stays short, and you know which browser a tab is in.
 func browserPage(in Input) (string, string, []Key) {
+	if in.Cfg != nil && in.Cfg.Console {
+		return browserDirectory(in)
+	}
 	if in.View.ID != "" {
 		return browserTabsPage(in, in.View.ID)
 	}
@@ -177,7 +180,7 @@ func browserTabKey(t apps.Tab) Key {
 	if t.Front {
 		f.State = "IN FRONT"
 	}
-	return Key{Face: f, Tap: &Action{Kind: "tab", ID: t.Ref(), Label: "tab " + name}, Ident: "tab:" + t.App + "/" + t.ID}
+	return Key{Face: f, Tap: &Action{Kind: "tab", ID: t.Ref(), TabURL: t.URL, Label: "tab " + name}, Ident: "tab:" + t.App + "/" + t.ID}
 }
 
 // siteLine is a tab's site for its key's last line: the site's own name, else its host, with leading parts dropped
@@ -295,6 +298,9 @@ func slackKey(in Input) Key {
 
 // slackPage: Slack itself (where the mentions are), then the channels from the settings, most used first.
 func slackPage(in Input) (string, string, []Key) {
+	if in.Cfg != nil && in.Cfg.Console {
+		return consoleSlackPage(in)
+	}
 	s := in.Apps.Slack
 	open := face.Key{Kind: face.Tile, Icon: "slack-logo", Name: "OPEN SLACK", Mark: face.MarkOut, Lane: face.Quiet}
 	if n := s.Mentions(); n > 0 {
@@ -319,6 +325,9 @@ func slackPage(in Input) (string, string, []Key) {
 // awsPage: sign in when the sign-in ran out, the portal, links such as a prod access form, then a key per role
 // that opens the console in that role. A role that does not answer (prod access not granted now) is grey.
 func awsPage(in Input) (string, string, []Key) {
+	if in.Cfg != nil && in.Cfg.Console {
+		return consoleAWSPage(in)
+	}
 	var items []Key
 	signedIn := !in.Snap.SSO.IsZero() && in.Now.Before(in.Snap.SSO)
 	if !signedIn && in.Cfg.SSO() != "" {
@@ -426,7 +435,8 @@ func roleWords(role string, drop []string) string {
 // its waiting room, and not a tab left open after it).
 func callOn(in Input) bool {
 	c := in.Apps.Call
-	return c.App == "zoom" || ((c.App == "meet" || c.App == "teams") && (c.Joined || c.Err != ""))
+	return c.Multiple() || c.App == "zoom" || (c.App != "" && c.Joined) ||
+		((c.App == "meet" || c.App == "teams") && c.Err != "")
 }
 
 // meetTabFor is how long after a tab came to a Meet meeting's address the call row offers it while the extension
@@ -458,7 +468,7 @@ func meetTabKey(in Input) (Key, bool) {
 		state = "OLD DECK EXTENSION" // a copy without the pairing key: load the one deckd install wrote (doctor)
 	}
 	return Key{Face: face.Key{Kind: face.Tile, Icon: "video-camera", Name: "GO TO MEET", State: state, Lane: face.Stall, Mark: face.MarkOut},
-		Tap: &Action{Kind: "tab", ID: best.Ref(), Label: "go to the Meet tab"}, Ident: "call:meettab"}, true
+		Tap: &Action{Kind: "tab", ID: best.Ref(), TabURL: best.URL, Label: "go to the Meet tab"}, Ident: "call:meettab"}, true
 }
 
 // callRow is the home row the call takes over, or -1.
@@ -580,6 +590,9 @@ func callCamKey(in Input) Key {
 // app shows it too. Otherwise it is the Mac's microphone, which mutes you in any app, even a call the deck cannot
 // read (a Slack huddle, a Meet tab without the extension). Both states of each keep one ident.
 func micKey(in Input) Key {
+	if in.Cfg != nil && in.Cfg.Console {
+		return consoleMicKey(in)
+	}
 	if callOn(in) && in.Apps.Call.Mic != "" {
 		return callMicKey(in)
 	}
@@ -593,6 +606,9 @@ func micKey(in Input) Key {
 // cameraKey is home's CAMERA (tile "camera"): the call's camera, as read. With no call there is nothing for
 // it to do (macOS has no camera switch outside an app), so it says so on black, as a label.
 func cameraKey(in Input) Key {
+	if in.Cfg != nil && in.Cfg.Console {
+		return consoleCameraKey(in)
+	}
 	c := in.Apps.Call
 	switch {
 	case callOn(in) && c.Mic == "" && c.Cam == "":
@@ -633,6 +649,9 @@ func shareKey(in Input) Key {
 // callPageKey is the call on home, in the call's place (callSpot) while home has MIC: how long it has run, or that
 // the screen is shared, and a press opens the call's page.
 func callPageKey(in Input) Key {
+	if in.Cfg != nil && in.Cfg.Console {
+		return consoleMeetingKey(in)
+	}
 	return Key{Face: face.Key{Kind: face.Tile, Icon: "users", Name: callApp(in.Apps.Call) + " CALL", State: callPageState(in), Lane: face.Work, Mark: face.MarkPage},
 		Tap: &Action{Kind: "view", View: "call", Label: "the call"}, Ident: "call:page"}
 }

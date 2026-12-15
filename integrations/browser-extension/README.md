@@ -1,14 +1,19 @@
 # deckd calls (browser extension)
 
 Google Meet, and Microsoft Teams on the web, run inside a browser tab, where macOS scripting cannot see their
-buttons. This small extension can: it reads a call's mic, camera, hand and leave buttons and presses them when you
-press a key on the deck.
+buttons. This extension reads a call's controls and can focus the meeting tab or operate a button when you use the deck.
 
 ## What it does and does not do
 
 - It runs only on `meet.google.com`, `teams.cloud.microsoft`, `teams.microsoft.com` and `teams.live.com` pages.
-- It reads the call's own buttons and clicks one when deckd asks for mic, camera, hand or leave. Leave needs a hold on
-  the deck; when Meet asks whether to leave or end the call for everyone, it chooses "just leave the call".
+- It reads the call's own mic, camera, hand, sharing and leave buttons. Leaving takes a hold.
+  When Meet asks whether to leave or end the call for everyone, the extension chooses "just leave the call".
+- Sharing requires one visible, enabled button labeled **Present now** or **Stop presenting** in Meet,
+  or **Share content** or **Stop sharing** in Teams. You choose the window or screen in the browser.
+  The browser may require a manual click. The deck shows sharing only after the page offers to stop it.
+  With an ambiguous or missing control, the Meetings page opens the call so you can use its controls.
+- To focus a call, the worker brings forward only the tab that reported the call and its containing window.
+  It cannot be told a tab identifier or destination to open through the bridge.
 - It talks only to deckd on this Mac, over `ws://127.0.0.1:47391/meet`. deckd accepts that connection only from this
   extension's two ids: `mfmmeepamehpdbhebaonjpgcnfgmabmf` for the copy deckd writes (the `key` in `manifest.json`
   fixes it) and `fkkacheaknlijmbenbdadndfkdhdgodn` for the Chrome Web Store's copy. The browser sets the Origin of a
@@ -37,13 +42,20 @@ browsers, and each pairs on its own):
    then choose the folder.
 4. Check that the id under "deckd calls" is `mfmmeepamehpdbhebaonjpgcnfgmabmf`. deckd refuses any other id but the
    Chrome Web Store copy's, `fkkacheaknlijmbenbdadndfkdhdgodn`.
-5. Its pairing page opens. Click **Pair with deckd**; the page shows six digits, and the bottom-right key of the deck's
-   home shows the same six in amber. Hold that key for one second. Once paired, the page says so and has nothing to
-   press: pairing again would only make the deck ask for another hold.
+5. On its pairing page, click **Pair with deckd**. Look for the six digits on the home screen.
+   On the console layout the code appears in the middle of the bottom row, or in the Rescan
+   position on Meetings. Hold that key for one second only if both codes match.
 
 The deck's call keys appear when you are in a Meet or Teams call in that browser and deckd is running. Join a call
 after pairing, or reload a call tab that was already open. After each `deckd install`, press the extension's reload
-button on the extensions page. A Meet tab's key that says OLD DECK EXTENSION means the browser runs a copy that could
+button on the extensions page. If Meetings says **Reload extension**, the browser is still
+running the earlier worker. Reload **deckd calls** on the browser's extensions page, then
+refresh existing Meet or Teams tabs when convenient. **Reload call tab** means the worker
+is current and the page is still using an earlier script. Reloading a live call tab can
+interrupt the call, so do this between calls. Pairing survives these reloads. Until then
+the deck counts the call for overlap detection and blocks its controls.
+
+A Meet tab's key that says OLD DECK EXTENSION means the browser runs a copy that could
 not pair; reload it and pair it again. `deckd doctor` lists the paired browsers and what it last saw, and
 `deckd unpair` forgets one. A browser learns it was forgotten at its next call: its toolbar button then shows PAIR
 and opens the pairing page. When a step fails, the extension's service worker console (the "service worker" link on the

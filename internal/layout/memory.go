@@ -13,16 +13,20 @@ import (
 // Memory is what layout keeps between frames: which chat sits on which home chat key, and what you have seen. Chat keys
 // survive a restart (Save, Load), because positions are muscle memory.
 type Memory struct {
-	Chats   map[string]int       `json:"chats"` // session id -> its place in the home chat row (0 is the leftmost)
-	Seen    map[string]SeenMark  `json:"seen"`  // session id -> the state it was in when you looked
-	Later   map[string]SeenMark  `json:"later"` // session id -> the state you set it aside in (a hold on its key)
-	Pressed map[int]time.Time    `json:"-"`     // key index -> last press
-	Flash   map[string]time.Time `json:"-"`     // ident -> flash until
+	Sky         string               `json:"sky,omitempty"`
+	EaselMode   string               `json:"easelMode,omitempty"`
+	ReducedHome bool                 `json:"reducedHome,omitempty"`
+	Chats       map[string]int       `json:"chats"` // session id -> its place in the home chat row (0 is the leftmost)
+	Seen        map[string]SeenMark  `json:"seen"`  // session id -> the state it was in when you looked
+	Later       map[string]SeenMark  `json:"later"` // session id -> the state you set it aside in (a hold on its key)
+	Pressed     map[int]time.Time    `json:"-"`     // key index -> last press
+	Flash       map[string]time.Time `json:"-"`     // ident -> flash until
 
 	chatAt     []int // key index of each home chat key, from the grid
 	front      string
 	frontAt    time.Time
-	waitingOff int // chats waiting on you with no home key this frame; ALL CHATS says so
+	waitingOff int        // chats waiting on you with no home key this frame; ALL CHATS says so
+	marks      meetingLog // elapsed times only, never saved
 }
 
 // SeenMark is the state a session was in when you looked at it.
@@ -48,6 +52,11 @@ func Load(path string) *Memory {
 	if json.Unmarshal(b, &saved) != nil {
 		return m
 	}
+	m.SetSky(saved.Sky)
+	m.ReducedHome = saved.ReducedHome
+	if saved.EaselMode == "manual" || saved.EaselMode == "off" {
+		m.EaselMode = saved.EaselMode
+	}
 	for k, v := range saved.Chats {
 		if v >= 0 && v < N && live.ValidSessionID(k) {
 			m.Chats[k] = v
@@ -69,10 +78,13 @@ func Load(path string) *Memory {
 // Save writes the parts of memory worth keeping across a restart.
 func (m *Memory) Save(path string) error {
 	b, err := json.Marshal(struct {
-		Chats map[string]int      `json:"chats"`
-		Seen  map[string]SeenMark `json:"seen"`
-		Later map[string]SeenMark `json:"later"`
-	}{m.Chats, m.Seen, m.Later})
+		Sky         string              `json:"sky,omitempty"`
+		EaselMode   string              `json:"easelMode,omitempty"`
+		ReducedHome bool                `json:"reducedHome,omitempty"`
+		Chats       map[string]int      `json:"chats"`
+		Seen        map[string]SeenMark `json:"seen"`
+		Later       map[string]SeenMark `json:"later"`
+	}{m.Sky, m.EaselMode, m.ReducedHome, m.Chats, m.Seen, m.Later})
 	if err != nil {
 		return err
 	}
@@ -136,6 +148,9 @@ func (m *Memory) seen(s live.SessionSnap) bool {
 // changes nothing: a deck that has just started draws before its first read, and an empty list then would forget
 // every chat's key and every seen mark the memory file brought back.
 func (m *Memory) observe(in Input) {
+	// A new call supersedes a recap even while another page is open or
+	// the chat source has never been read.
+	m.observeMeeting(in.Apps, in.Now)
 	if src, ok := in.Snap.Sources["sessions"]; !ok || src.At.IsZero() {
 		_, at := positions(gridOf(in))
 		m.chatAt = at["chats"]

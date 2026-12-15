@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import datetime
 import hashlib
 import inspect
@@ -31,17 +32,21 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
 import threading
 import time
 import traceback
 import zlib
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Literal, Optional, TypedDict
 
 __all__ = ["Key", "Page", "Animation", "Bar", "Deck", "Chat", "PullRequest", "tile", "page", "on_start", "every", "home",
-           "run", "refresh", "settings", "log", "png", "Named", "LOADING", "SPECTRUM", "ICONS"]
+           "run", "refresh", "settings", "log", "png", "Named", "LOADING", "SPECTRUM", "ICONS", "SDK_VERSION",
+           "easel", "Easel", "EaselError", "EaselResponse", "Board", "Panel", "Patch", "Node", "Edge", "Mark",
+           "Sample", "Metric", "Sketch", "sketch"]
 
 PROTOCOL = 1
+SDK_VERSION = "0.3.0"
 
 # What a key may say about itself: how it looks, and what a press does.
 LOOKS = ("title", "subtitle", "icon", "image", "animation", "answer", "style", "status", "dim", "spin", "hold_for", "refresh",
@@ -112,6 +117,7 @@ def _settle(got: Any) -> Any:
 
 
 _ASYNC_OK = ("on_press", "on_hold", "on_double_tap")
+_PAGE_EVENTS = ("on_show", "on_hide", "on_suspend", "on_resume")
 
 
 def _check_not_async(owner: str, name: str, value: Any) -> None:
@@ -230,7 +236,8 @@ class Page:
     layout, three rows of five as the deck shows them, puts keys where you want them: its own Key classes,
     deckd.Back, deckd.Title, deckd.Blank for a key left empty, and None for a spot its other keys fill in order.
     stay = True keeps the page on show until a press leaves it (a dashboard, a timer), where a page goes home a minute
-    after the last press."""
+    after the last press. Use @deckd.page(on_call="yield") to let the host immediately switch to Meeting.
+    Define on_show, on_suspend, on_resume and on_hide for work tied to that page's lifetime."""
 
     def __init__(self, **params: Any) -> None:
         for name, value in params.items():
@@ -243,8 +250,12 @@ class Page:
         super().__init_subclass__(**kw)
         for name, value in vars(cls).items():
             if not name.startswith("_") and not (isinstance(value, type) and issubclass(value, Key)):
-                _check_attr(cls.__name__, name, ("title", "subtitle", "keys", "layout", "stay"))
-                _check_not_async(cls.__name__, name, value)
+                _check_attr(cls.__name__, name, ("title", "subtitle", "keys", "layout", "stay") + _PAGE_EVENTS)
+                if name in _PAGE_EVENTS:
+                    if not callable(value):
+                        raise TypeError(f"{cls.__name__}.{name} must be a method")
+                else:
+                    _check_not_async(cls.__name__, name, value)
 
 
 def _check_attr(owner: str, name: str, allowed: tuple) -> None:
@@ -483,6 +494,297 @@ class Deck:
         self.mac = Mac(d.get("mac") or {})
 
 
+# Easel. The SDK uses the same JSON fields as the CLI and the assistant tools.
+# Rendering, board ownership and the final decision to show a board live in deckd.
+
+
+class _Sample(TypedDict):
+    values: list[float]
+    at: str  # RFC 3339 time of the most recent observation
+
+
+class Sample(_Sample, total=False):
+    unit: str
+    label: str
+
+
+class _Metric(TypedDict):
+    profile: str
+    region: str
+    namespace: str
+    name: str
+    stat: Literal["Average", "Sum", "Minimum", "Maximum", "SampleCount"]
+
+
+class Metric(_Metric, total=False):
+    dimensions: dict[str, str]
+
+
+class _Mark(TypedDict):
+    op: str
+    points: list[int]
+
+
+class Mark(_Mark, total=False):
+    color: str
+    width: int
+    text: str
+
+
+_Edge = TypedDict("_Edge", {"from": str, "to": str})
+
+
+class Edge(_Edge, total=False):
+    label: str
+
+
+class _Content(TypedDict, total=False):
+    state: Literal["idle", "active", "done", "blocked", "warning"]
+    value: str
+    sample: Sample
+    metric: Metric
+    icon: str
+    detail: str
+    child: Panel
+
+
+class _Node(TypedDict):
+    label: str
+
+
+class Node(_Content, _Node, total=False):
+    id: str
+    x: int
+    y: int
+
+
+class _Patch(TypedDict):
+    path: list[str]
+
+
+class Patch(_Content, _Patch, total=False):
+    revision: int
+    label: str
+    trace: list[str]
+
+
+class _Drawing(TypedDict, total=False):
+    kind: Literal["auto", "plan", "flow", "system", "list", "metro", "orbit", "spotlight", "waterfall",
+                  "compare", "trend", "skyline", "sketch"]
+    ink: list[Mark]
+    nodes: list[Node]
+    edges: list[Edge]
+    trace: list[str]
+
+
+class Panel(_Drawing):
+    title: str
+
+
+class _Board(Panel):
+    id: str
+
+
+class Board(_Board, total=False):
+    purpose: str
+
+
+class _Response(TypedDict):
+    ok: bool
+    connected: bool
+    ready: bool
+    visible: bool
+
+
+class EaselResponse(_Response, total=False):
+    disposition: Literal["visible", "waiting_for_home", "library_only", "dismissed", "unavailable"]
+    queued: bool
+    id: str
+    revision: int
+    scene: str
+    advice: str
+    reason: str
+    mode: str
+    cursor: int
+    selection: list[str]
+    changed: bool
+    columns: int
+    rows: int
+    error: str
+
+
+class Sketch:
+    """Chain marks on a 100 × 40 canvas and bind 5 × 2 physical key cells to nodes.
+    build() returns an independent snapshot for ** expansion into a Board or child Panel.
+    """
+
+    def __init__(self) -> None:
+        self._ink: list[Mark] = []
+        self._nodes: list[Node] = []
+
+    def mark(self, op: str, points: Iterable[int], color: str = "", text: str = "",
+             width: Optional[int] = None) -> Sketch:
+        """Append a raw ink operation. deckd validates the full composition at render or draw."""
+        coords = list(points)
+        if not all(type(p) is int for p in coords):
+            raise TypeError("sketch coordinates must be integers")
+        if width is not None and (type(width) is not int or not 1 <= width <= 6):
+            raise ValueError("a stroke needs a width of 1–6 pixels")
+        mark: Mark = {"op": op, "points": coords}
+        if color:
+            mark["color"] = color
+        if text:
+            mark["text"] = text
+        if width is not None:
+            mark["width"] = width
+        self._ink.append(mark)
+        return self
+
+    def line(self, x1: int, y1: int, x2: int, y2: int, color: str = "", width: Optional[int] = None) -> Sketch:
+        return self.mark("line", [x1, y1, x2, y2], color, width=width)
+
+    def arrow(self, x1: int, y1: int, x2: int, y2: int, color: str = "", width: Optional[int] = None) -> Sketch:
+        return self.mark("arrow", [x1, y1, x2, y2], color, width=width)
+
+    def rect(self, x1: int, y1: int, x2: int, y2: int, color: str = "", width: Optional[int] = None) -> Sketch:
+        return self.mark("rect", [x1, y1, x2, y2], color, width=width)
+
+    def box(self, x1: int, y1: int, x2: int, y2: int, color: str = "") -> Sketch:
+        return self.mark("box", [x1, y1, x2, y2], color)
+
+    def circle(self, x: int, y: int, radius: int, color: str = "", width: Optional[int] = None) -> Sketch:
+        return self.mark("circle", [x, y, radius], color, width=width)
+
+    def dot(self, x: int, y: int, radius: int, color: str = "") -> Sketch:
+        return self.mark("dot", [x, y, radius], color)
+
+    def path(self, points: Iterable[int], color: str = "", width: Optional[int] = None) -> Sketch:
+        return self.mark("path", points, color, width=width)
+
+    def polygon(self, points: Iterable[int], color: str = "") -> Sketch:
+        return self.mark("polygon", points, color)
+
+    def curve(self, x1: int, y1: int, cx1: int, cy1: int, cx2: int, cy2: int, x2: int, y2: int,
+              color: str = "", width: Optional[int] = None) -> Sketch:
+        return self.mark("curve", [x1, y1, cx1, cy1, cx2, cy2, x2, y2], color, width=width)
+
+    def arc(self, x: int, y: int, radius: int, start: int, sweep: int,
+            color: str = "", width: Optional[int] = None) -> Sketch:
+        """Degrees run clockwise from three o'clock."""
+        return self.mark("arc", [x, y, radius, start, sweep], color, width=width)
+
+    def text(self, x: int, y: int, text: str, color: str = "") -> Sketch:
+        return self.mark("text", [x, y], color, text)
+
+    def value(self, x: int, y: int, node_id: str, color: str = "") -> Sketch:
+        """Show a node's value as it changes, without having to redraw the artwork."""
+        return self.mark("value", [x, y], color, node_id)
+
+    def badge(self, x: int, y: int, text: str, color: str = "") -> Sketch:
+        return self.mark("badge", [x, y], color, text)
+
+    def glyph(self, x: int, y: int, icon: str, color: str = "") -> Sketch:
+        return self.mark("glyph", [x, y], color, icon)
+
+    def station(self, x: int, y: int, color: str = "") -> Sketch:
+        return self.mark("station", [x, y], color)
+
+    def hotspot(self, x: int, y: int, node: Node) -> Sketch:
+        """Give a physical key a detail, live reading or child panel. A tap only navigates."""
+        if type(x) is not int or type(y) is not int or not (0 <= x < 5 and 0 <= y < 2):
+            raise ValueError("a hotspot needs a column 0–4 and a row 0–1")
+        if any(n["x"] == x and n["y"] == y for n in self._nodes):
+            raise ValueError("use a different key for each hotspot (x=0..4, y=0..1)")
+        self._nodes.append({**copy.deepcopy(node), "x": x, "y": y})
+        return self
+
+    def build(self) -> _Drawing:
+        return {"kind": "sketch", "ink": copy.deepcopy(self._ink), "nodes": copy.deepcopy(self._nodes)}
+
+
+def sketch() -> Sketch:
+    """Start an empty freehand drawing."""
+    return Sketch()
+
+
+class EaselError(RuntimeError):
+    """The host rejected a request or could not run. response holds any structured reply."""
+
+    def __init__(self, message: str, response: Optional[EaselResponse] = None) -> None:
+        super().__init__(message)
+        self.response = response
+
+
+class Easel:
+    """Local client. Pass board data on stdin, never through a shell or an extension's protocol stdout."""
+
+    def __init__(self, executable: Optional[str] = None) -> None:
+        self._executable = executable
+        self._capabilities: Optional[frozenset[str]] = None
+
+    def _execute(self, verb: str, data: object, timeout: int) -> subprocess.CompletedProcess:
+        if verb == "rpc" and self._capabilities is not None and "easelV1" not in self._capabilities:
+            raise EaselError("This host does not advertise easelV1. Update deckd to use Easel.")
+        executable = self._executable or os.environ.get("DECKD_BIN") or "~/.deckd/bin/deckd"
+        raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        if len(raw) > 32 << 10:
+            raise ValueError("Easel messages must fit in 32 KiB")
+        try:
+            return subprocess.run([os.path.expanduser(executable), "easel", verb], input=raw,
+                                  capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise EaselError("Easel timed out. Check status before retrying a write.") from exc
+        except OSError as exc:
+            raise EaselError("Cannot start deckd. Check DECKD_BIN or install the local CLI.") from exc
+
+    def _rpc(self, op: str, *, timeout: int = 5, **payload: Any) -> EaselResponse:
+        result = self._execute("rpc", {"op": op, **payload}, timeout)
+        try:
+            response = json.loads(result.stdout)
+        except ValueError as exc:
+            raise EaselError("Expected an Easel JSON response. Check the deckd version.") from exc
+        if not isinstance(response, dict) or not isinstance(response.get("ok"), bool):
+            raise EaselError("Malformed Easel response")
+        if result.returncode or not response["ok"]:
+            raise EaselError(response.get("error") or response.get("reason") or "deckd rejected the Easel request", response)
+        return response
+
+    def status(self, id: str = "") -> EaselResponse:
+        """Check readiness, optionally including one board's disposition and selected path."""
+        return self._rpc("status", **({"id": id} if id else {}))
+
+    def draw(self, board: Board) -> EaselResponse:
+        """Publish or replace a board. Inspect visible before announcing that it is on the keys."""
+        if "source" in board:
+            raise ValueError("deckd supplies the board source")
+        return self._rpc("draw", board=board)
+
+    def patch(self, id: str, patch: Patch) -> EaselResponse:
+        """Change a node or a trace. Use the last revision to guard against conflicting updates."""
+        return self._rpc("patch", id=id, patch=patch)
+
+    def follow(self, id: str, after: int, seconds: int = 8) -> EaselResponse:
+        """Wait once for navigation. A tap never requests an external action."""
+        if type(after) is not int or after < 0 or type(seconds) is not int or not 1 <= seconds <= 15:
+            raise ValueError("use a nonnegative cursor and a wait of 1 to 15 whole seconds")
+        return self._rpc("follow", id=id, after=after, seconds=seconds, timeout=seconds + 5)
+
+    def clear(self, id: str) -> EaselResponse:
+        """Remove one board by ID."""
+        return self._rpc("clear", id=id)
+
+    def render(self, board: Board) -> bytes:
+        """Return a PNG of the drawing rows offline, without publishing or querying a metric."""
+        if "source" in board:
+            raise ValueError("deckd supplies the board source")
+        result = self._execute("render", board, 10)
+        if result.returncode or not result.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+            error = result.stderr.decode("utf-8", errors="replace").strip()
+            raise EaselError(error[:256] or "deckd did not return a PNG")
+        return result.stdout
+
+
+
 # Pictures
 
 
@@ -514,6 +816,9 @@ class Extension:
         self._more: list = []  # the tiles MORE lists
         self._replaces: dict = {}  # tile -> the home key whose spot it takes
         self.pages: dict = {}  # name -> Page class
+        self._policies: dict = {}
+        self.capabilities: frozenset[str] = frozenset()
+        self.easel = Easel()
         self.settings: dict = {}  # this extension's settings, from deckd's settings file
         self.name = ""  # its name in deckd's settings: the prefix of its tiles in the grid
         self._starts: list = []
@@ -525,7 +830,8 @@ class Extension:
         self._version = ""
         self._deck = Deck()
         self._sent: dict = {}  # what was last sent for each tile and page
-        self._open: dict = {}  # (page, id) -> True for the pages on show
+        self._open: dict = {}  # (page, id) -> instance for each page on show
+        self._suspended: dict = {}  # retain instances without refreshing keys or accepting presses
         self._made: dict = {}  # tile name -> its Key, made once
         self._handlers: dict = {}  # key id -> (on press, on hold), from what was drawn last
         self._due: dict = {}  # what to draw again -> when
@@ -558,14 +864,19 @@ class Extension:
             return c
         return add(cls) if cls is not None else add
 
-    def page(self, cls: Any = None, *, name: str = "") -> Any:
-        """Makes a Page class a page of this extension, which a key opens with opens = ThePage."""
+    def page(self, cls: Any = None, *, name: str = "", on_call: Optional[Literal["yield"]] = None) -> Any:
+        """Register a Page. on_call="yield" asks the host to give the keys to an active call."""
+        if on_call is not None and on_call != "yield":
+            raise ValueError("on_call must be 'yield' or omitted")
+
         def add(c: Any) -> Any:
             if not (isinstance(c, type) and issubclass(c, Page)):
                 raise TypeError("@page goes on a class made from deckd.Page")
             n = self._new_name(name or c.__name__, self.pages)
             c._deckd_layout = self._page_layout(c)
             self.pages[n] = c
+            if on_call is not None:
+                self._policies[n] = {"onCall": on_call}
             c._deckd_name = n
             return c
         return add(cls) if cls is not None else add
@@ -675,7 +986,7 @@ class Extension:
                     log("deckd sent a line that is not JSON")
                     continue
                 self._handle(msg)
-        self._running = False
+        self._end_pages()
         self._stopped.set()
 
     def _note_icon(self, key_id: str, icon: Any) -> None:
@@ -709,12 +1020,25 @@ class Extension:
         method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
         if method == "initialize":
             self.name = params.get("name", "")
+            self.capabilities = frozenset(params.get("capabilities") or ())
+            self.easel._capabilities = self.capabilities
+            needs_lifecycle = any(hasattr(c, event) for c in self.pages.values()
+                                  for event in ("on_suspend", "on_resume"))
+            lifecycle = needs_lifecycle or bool(self._policies) or any(
+                hasattr(c, event) for c in self.pages.values() for event in ("on_show", "on_hide"))
+            for requested, feature in ((self._policies, "pagePolicies"), (needs_lifecycle, "pageLifecycle")):
+                if requested and feature not in self.capabilities:
+                    self._write({"jsonrpc": "2.0", "id": mid, "error": {
+                        "code": -32602, "message": f"Update deckd to use {feature} with this extension."}})
+                    return
             self.settings.clear()
             self.settings.update(params.get("settings") or {})
             self._cache = os.path.join(os.path.expanduser("~"), ".deckd", "extensions", self.name or "extension")
             _tidy_pictures(self._cache)
             self._tidied = time.time()
-            self._reply(mid, _drop({"protocol": PROTOCOL, "version": self._version, "tiles": list(self.tiles),
+            self._reply(mid, _drop({"protocol": PROTOCOL, "version": self._version, "sdkVersion": SDK_VERSION,
+                                    "tiles": list(self.tiles), "pagePolicies": self._policies,
+                                    "pageLifecycle": "pageLifecycle" in self.capabilities and lifecycle,
                                     "more": self._more, "replaces": self._replaces,
                                     "pages": list(self.pages),
                                     "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"},
@@ -735,21 +1059,71 @@ class Extension:
             with self._lock:
                 self._deck = Deck(params)
                 self._draw_all()
-        elif method == "page/open":
-            with self._lock:
-                where = (params.get("page", ""), params.get("id", ""))
-                self._open[where] = True
-                self._draw_page(*where, force=True)
-        elif method == "page/close":
-            with self._lock:
-                page, page_id = params.get("page", ""), params.get("id", "")
-                self._open.pop((page, page_id), None)
-                self._forget_page(page, page_id)
+        elif method in ("page/open", "page/close", "page/suspend", "page/resume"):
+            self._page_event(method, params)
         elif method == "action/run":
             threading.Thread(target=self._press, args=(mid, params), daemon=True).start()
         elif method == "shutdown":
-            self._running = False
+            self._end_pages()
             self._reply(mid, None)
+
+    def _end_pages(self) -> None:
+        self._running = False
+        for page, page_id in [*self._open, *self._suspended]:
+            self._page_event("page/close", {"page": page, "id": page_id, "reason": "shutdown"})
+
+    def _page_event(self, method: str, params: dict) -> None:
+        name, page_id = where = (params.get("page", ""), params.get("id", ""))
+        cls = self.pages.get(name)
+        if cls is None:
+            return
+        showing = method in ("page/open", "page/resume")
+        with self._lock:
+            if showing:
+                if where in self._open:
+                    # A repeated open asks us to resend even an unchanged page.
+                    self._draw_page(*where, force=True)
+                    return
+                pg = self._suspended.pop(where, None)
+                event = "on_resume" if pg is not None else "on_show"
+                if pg is None:
+                    try:
+                        pg = cls(**(json.loads(page_id) if page_id else {}))
+                    except Exception:
+                        self._page_failed(name, page_id, True)
+                        return
+            else:
+                pg = self._open.pop(where, None)
+                suspend = method == "page/suspend"
+                if pg is None and not suspend:
+                    pg = self._suspended.pop(where, None)
+                if pg is None:
+                    if not suspend:
+                        self._forget_page(*where)
+                    return
+                if suspend:
+                    self._suspended[where] = pg
+                self._forget_page(*where, keep_keys=suspend)
+                event = "on_suspend" if suspend else "on_hide"
+        # Run callbacks outside the refresh lock. An async handler runs on
+        # the shared event loop and can itself call refresh().
+        handler = getattr(pg, event, None)
+        if callable(handler):
+            try:
+                args = inspect.signature(handler).parameters
+                if "reason" in args:
+                    kw = {"reason": params.get("reason", "")}
+                    if "deck" in args:
+                        kw["deck"] = self._deck
+                    _settle(handler(**kw))
+                else:
+                    _settle(_call(handler, self._deck))
+            except Exception:
+                log(f"{name}.{event} failed:\n{traceback.format_exc()}")
+        if showing:
+            with self._lock:
+                self._open[where] = pg
+                self._draw_page(*where, force=True)
 
     def _press(self, mid: Any, params: dict) -> None:
         kind, key_id = params.get("kind", ""), params.get("id", "")
@@ -812,7 +1186,7 @@ class Extension:
         where = ("page", name, page_id)
         self._due.pop(where, None)
         try:
-            pg = cls(**(json.loads(page_id) if page_id else {}))
+            pg = self._open[(name, page_id)]
             keys = []
             made = self._page_keys.setdefault((name, page_id), {})  # kept, as a tile is, till the page closes
             for member in vars(cls).values():
@@ -843,10 +1217,15 @@ class Extension:
                             "stay": bool(_value(pg, "stay", self._deck)) or None})
             params["keys"] = [self._key_json(k, key_id, where) for k, key_id in keys]
         except Exception:
-            log(f"page {name} failed:\n{traceback.format_exc()}")
-            params = _drop({"page": name, "id": page_id, "title": "PAGE FAILED", "state": name.upper()})
-            params["keys"] = []
+            self._page_failed(name, page_id, force)
+            return
         self._send_if_new(where, "page/set", params, force)
+
+    def _page_failed(self, name: str, page_id: str, force: bool) -> None:
+        log(f"page {name} failed:\n{traceback.format_exc()}")
+        params = _drop({"page": name, "id": page_id, "title": "PAGE FAILED", "state": name.upper()})
+        params["keys"] = []
+        self._send_if_new(("page", name, page_id), "page/set", params, force)
 
     def _key_json(self, k: Key, key_id: str, where: tuple) -> dict:
         look = {n: _value(k, n, self._deck) for n in LOOKS}
@@ -982,13 +1361,14 @@ class Extension:
                 pass
         return path
 
-    def _forget_page(self, name: str, page_id: str) -> None:
+    def _forget_page(self, name: str, page_id: str, *, keep_keys: bool = False) -> None:
         """Lets go of a closed page's last JSON and its refresh, and, once no page of that name is open, of its keys'
         handlers: an entry for each page id ever opened stayed for the run (growth review of 2026-12-12, S6)."""
         where = ("page", name, page_id)
         self._sent.pop(where, None)
         self._due.pop(where, None)
-        self._page_keys.pop((name, page_id), None)
+        if not keep_keys:
+            self._page_keys.pop((name, page_id), None)
         if not any(p == name for p, _ in self._open):
             prefix = name + "/"
             for key_id in [k for k in self._handlers if k.startswith(prefix)]:
@@ -1161,3 +1541,4 @@ home = _default.home
 run = _default.run
 refresh = _default.refresh
 settings = _default.settings
+easel = _default.easel

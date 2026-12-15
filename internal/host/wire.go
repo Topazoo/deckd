@@ -14,6 +14,12 @@ import (
 // version it speaks, and deckd stops one that speaks another.
 const Protocol = 1
 
+const SDKVersion = "0.3.0"
+
+type PagePolicy struct {
+	OnCall string `json:"onCall,omitempty"`
+}
+
 // The methods, by who sends them.
 const (
 	// deckd to the extension
@@ -21,9 +27,11 @@ const (
 	mInitialized = "initialized" // a notification: deckd has the manifest; the extension's keys show from now
 	mState       = "state"       // a notification: wire.State, when what it subscribed to changes
 	mPageOpen    = "page/open"   // a notification: PageRef, one of its pages is on show
-	mPageClose   = "page/close"  // a notification: PageRef, that page is no longer on show
-	mActionRun   = "action/run"  // a request: ActionRun, answered with a wire.Outcome
-	mShutdown    = "shutdown"    // a request with no params: deckd stops; answer, then exit when standard input closes
+	mPageSuspend = "page/suspend"
+	mPageResume  = "page/resume"
+	mPageClose   = "page/close" // a notification: PageRef, that page is no longer on show
+	mActionRun   = "action/run" // a request: ActionRun, answered with a wire.Outcome
+	mShutdown    = "shutdown"   // a request with no params: deckd stops; answer, then exit when standard input closes
 	// the extension to deckd
 	mTilesSet = "tiles/set" // a notification: TilesSet, a tile's keys from now on
 	mPageSet  = "page/set"  // a notification: PageSet, a page's keys from now on
@@ -31,11 +39,12 @@ const (
 
 // InitializeParams is what deckd sends first.
 type InitializeParams struct {
-	Protocol int             `json:"protocol"`           // the version deckd speaks
-	Deckd    string          `json:"deckd"`              // deckd's version
-	Name     string          `json:"name"`               // the extension's name in the settings: the prefix of its tiles
-	Settings json.RawMessage `json:"settings,omitempty"` // its settings object, as the settings file has it
-	Tiles    []Places        `json:"tiles"`              // its tiles in the grid, with how many places each has
+	Capabilities []string        `json:"capabilities,omitempty"`
+	Protocol     int             `json:"protocol"`           // the version deckd speaks
+	Deckd        string          `json:"deckd"`              // deckd's version
+	Name         string          `json:"name"`               // the extension's name in the settings: the prefix of its tiles
+	Settings     json.RawMessage `json:"settings,omitempty"` // its settings object, as the settings file has it
+	Tiles        []Places        `json:"tiles"`              // its tiles in the grid, with how many places each has
 }
 
 // Places is a tile of the extension in the grid and how many places the grid gives it.
@@ -46,13 +55,16 @@ type Places struct {
 
 // Manifest is an extension's answer to initialize: what it adds.
 type Manifest struct {
-	Protocol  int          `json:"protocol"`            // the version it speaks
-	Version   string       `json:"version,omitempty"`   // its own version, for deckd doctor
-	Tiles     []string     `json:"tiles,omitempty"`     // its tiles: "now" is "<name>:now" in the grid
-	More      []string     `json:"more,omitempty"`      // those of its tiles MORE lists, after MORE's own keys
-	Pages     []string     `json:"pages,omitempty"`     // its pages, which its keys open with a page action
-	Actions   []ActionSpec `json:"actions,omitempty"`   // its kinds of action, each with its effect
-	Subscribe []string     `json:"subscribe,omitempty"` // what of the state it wants (wire.Subscriptions)
+	SDKVersion    string                `json:"sdkVersion,omitempty"`
+	PagePolicies  map[string]PagePolicy `json:"pagePolicies,omitempty"`
+	PageLifecycle bool                  `json:"pageLifecycle,omitempty"`
+	Protocol      int                   `json:"protocol"`            // the version it speaks
+	Version       string                `json:"version,omitempty"`   // its own version, for deckd doctor
+	Tiles         []string              `json:"tiles,omitempty"`     // its tiles: "now" is "<name>:now" in the grid
+	More          []string              `json:"more,omitempty"`      // those of its tiles MORE lists, after MORE's own keys
+	Pages         []string              `json:"pages,omitempty"`     // its pages, which its keys open with a page action
+	Actions       []ActionSpec          `json:"actions,omitempty"`   // its kinds of action, each with its effect
+	Subscribe     []string              `json:"subscribe,omitempty"` // what of the state it wants (wire.Subscriptions)
 	// Layouts lay screens out in its code, as the settings' layouts do: "home", and its pages by their own names. The
 	// settings' layout for a screen wins.
 	Layouts map[string][][]string `json:"layouts,omitempty"`
@@ -140,6 +152,14 @@ func (m Manifest) check() error {
 				return fmt.Errorf("action %q: the name is one of deckd's own (open, copy, page, chat)", n)
 			}
 			seen[n] = true
+		}
+	}
+	for page, policy := range m.PagePolicies {
+		if !slices.Contains(m.Pages, page) {
+			return fmt.Errorf("pagePolicies %q: not one of its pages", page)
+		}
+		if policy.OnCall != "yield" {
+			return fmt.Errorf("pagePolicies %q: onCall must be yield", page)
 		}
 	}
 	for screen, rows := range m.Layouts {

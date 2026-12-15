@@ -1,6 +1,6 @@
 // Package bridge is deckd's end of the deckd calls browser extension (integrations/browser-extension). Google Meet
 // and Microsoft Teams on the web run in a browser tab, where AppleScript cannot see their buttons; the extension
-// reads a call's mic, camera, hand and leave buttons, presses them when deckd asks, and talks to deckd over a
+// reads a call's mic, camera, hand, share and leave buttons, presses them when deckd asks, and talks to deckd over a
 // WebSocket on 127.0.0.1.
 //
 // Only that extension may connect. The server listens on the loopback address only and takes a connection only when
@@ -55,27 +55,35 @@ var teamsLink = regexp.MustCompile(`^https://teams\.(?:cloud\.microsoft|microsof
 
 // report is what the extension says about the call tab it watches in one browser.
 type report struct {
-	Type   string `json:"type"`
-	App    string `json:"app"` // "meet" or "teams"
-	URL    string `json:"url"` // the meeting page, without its query
-	Joined bool   `json:"joined"`
-	Mic    string `json:"mic"`  // "on", "off", or "" when the page did not say
-	Cam    string `json:"cam"`  // the same
-	Hand   string `json:"hand"` // "up", "down", or ""
-	Leave  bool   `json:"leave"`
+	Protocol  int    `json:"protocol,omitempty"`
+	ReloadTab bool   `json:"reloadTab,omitempty"`
+	Ambiguous bool   `json:"ambiguous,omitempty"`
+	Session   string `json:"session,omitempty"`
+	Type      string `json:"type"`
+	App       string `json:"app"` // "meet" or "teams"
+	URL       string `json:"url"` // the meeting page, without its query
+	Joined    bool   `json:"joined"`
+	Mic       string `json:"mic"`  // "on", "off", or "" when the page did not say
+	Cam       string `json:"cam"`  // the same
+	Hand      string `json:"hand"` // "up", "down", or ""
+	Share     string `json:"share"`
+	Focus     bool   `json:"focus"`
+	Leave     bool   `json:"leave"`
 }
 
 // conn is one browser's connection.
 type conn struct {
-	send  chan []byte
-	last  report
-	at    time.Time
-	win   time.Time // the start of the current one-second window
-	count int       // messages in that window
+	target string
+	send   chan []byte
+	last   report
+	at     time.Time
+	win    time.Time // the start of the current one-second window
+	count  int       // messages in that window
 }
 
 // Bridge is deckd's end of the extension's connections.
 type Bridge struct {
+	sequence  uint64   // assigned per tab session under mu
 	ids       []string // the extension ids a connection's Origin may name
 	now       func() time.Time
 	kick      func()
@@ -275,9 +283,9 @@ func ExtensionIDOf(origin string) string {
 // drop forgets a connection that closed.
 func (b *Bridge) drop(cn *conn) {
 	b.mu.Lock()
-	before := b.pick()
+	before := b.seen()
 	delete(b.conns, cn)
-	changed := b.pick() != before
+	changed := b.seen() != before
 	b.mu.Unlock()
 	if changed && b.kick != nil {
 		b.kick()
@@ -293,14 +301,19 @@ func (b *Bridge) receive(cn *conn, data []byte) {
 		return
 	}
 	switch {
+	case m.Ambiguous:
+		m = report{Type: "state", Ambiguous: true}
+	case m.Session != "" && !apps.ValidTabID(m.Session):
+		return
 	case m.URL == "":
-		m = report{Type: "state"}
+		m = report{Type: "state", Protocol: m.Protocol, ReloadTab: m.ReloadTab}
 	case m.App == "meet" && apps.MeetLink.MatchString(m.URL):
 	case m.App == "teams" && teamsLink.MatchString(m.URL):
 	default:
 		return
 	}
-	if !oneOf(m.Mic, "", "on", "off") || !oneOf(m.Cam, "", "on", "off") || !oneOf(m.Hand, "", "up", "down") {
+	if !oneOf(m.Mic, "", "on", "off") || !oneOf(m.Cam, "", "on", "off") || !oneOf(m.Hand, "", "up", "down") ||
+		!oneOf(m.Share, "", "on", "off") || m.Share != "" && !m.Joined {
 		return
 	}
 	b.mu.Lock()
@@ -312,37 +325,58 @@ func (b *Bridge) receive(cn *conn, data []byte) {
 		b.mu.Unlock()
 		return
 	}
-	before, was := b.pick(), b.seen()
+	before := b.seen()
+	previous := cn.last
+	if cn.target == "" || now.Sub(cn.at) > fresh || m.Session != previous.Session || m.ReloadTab != previous.ReloadTab || m.App != previous.App || m.Joined != previous.Joined || m.URL != previous.URL || m.Ambiguous != previous.Ambiguous {
+		b.sequence++
+		cn.target = "bridge:" + strconv.FormatUint(b.sequence, 10)
+	}
 	cn.last, cn.at = m, now
-	changed := b.pick() != before || b.seen() != was
+	changed := b.seen() != before
 	b.mu.Unlock()
 	if changed && b.kick != nil {
 		b.kick()
 	}
 }
 
-// pick is the connection whose call the deck shows: one whose fresh report is a joined call, the latest such;
-// else the latest fresh report of a call page. Hold b.mu.
-func (b *Bridge) pick() *conn {
+// pick returns at most one joined connection. A browser with multiple
+// joined tabs blocks all controls, including those on other connections.
+// Recency breaks ties between unjoined navigation pages only. Hold b.mu.
+func (b *Bridge) pick() (*conn, bool) {
 	now := b.now()
 	var best *conn
 	for cn := range b.conns {
-		if cn.last.URL == "" || now.Sub(cn.at) > fresh {
+		if now.Before(cn.at) || now.Sub(cn.at) > fresh {
 			continue
 		}
-		if best == nil || (cn.last.Joined && !best.last.Joined) || (cn.last.Joined == best.last.Joined && cn.at.After(best.at)) {
+		if cn.last.Ambiguous {
+			return nil, true
+		}
+		if cn.last.URL == "" {
+			continue
+		}
+		if cn.last.Joined && best != nil && best.last.Joined {
+			return nil, true
+		}
+		if best == nil || cn.last.Joined || !best.last.Joined && cn.at.After(best.at) {
 			best = cn
 		}
 	}
-	return best
+	return best, false
 }
 
-// seen is the report of the picked connection, so a change in it counts as a change. Hold b.mu.
+// Include the route identity when comparing snapshots, even on the same URL.
 func (b *Bridge) seen() report {
-	if cn := b.pick(); cn != nil {
-		return cn.last
+	cn, multiple := b.pick()
+	if multiple {
+		return report{Ambiguous: true}
 	}
-	return report{}
+	if cn == nil {
+		return report{}
+	}
+	m := cn.last
+	m.Session = cn.target
+	return m
 }
 
 func oneOf(s string, ok ...string) bool {
@@ -358,23 +392,113 @@ func oneOf(s string, ok ...string) bool {
 func (b *Bridge) Call() (apps.Call, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	cn := b.pick()
+	cn, multiple := b.pick()
+	if multiple {
+		return apps.MultipleCalls(), true
+	}
 	if cn == nil {
 		return apps.Call{}, false
 	}
+	return cn.call(), true
+}
+
+// A 0.4.1 worker ignores URL and state constraints. A 0.5 worker can also
+// still have an older content script connected in a tab opened before reload.
+// Keep either in the joined count, but expose no controls.
+func (m report) reload() string {
+	if m.Ambiguous {
+		return ""
+	}
+	if m.ReloadTab {
+		return apps.ReloadTab
+	}
+	if m.Session == "" && (m.URL != "" || m.Protocol != 5) {
+		return apps.ReloadExtension
+	}
+	return ""
+}
+
+// ReloadNeeded distinguishes a paired legacy worker on a landing page
+// from a current worker with no active call. No page is opened or reloaded.
+func (b *Bridge) ReloadNeeded() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	var reason string
+	for cn := range b.conns {
+		if cn.at.IsZero() || now.Before(cn.at) || now.Sub(cn.at) > fresh {
+			continue
+		}
+		switch cn.last.reload() {
+		case apps.ReloadExtension:
+			return apps.ReloadExtension
+		case apps.ReloadTab:
+			reason = apps.ReloadTab
+		}
+	}
+	return reason
+}
+
+func (cn *conn) call() apps.Call {
 	m := cn.last
-	return apps.Call{App: m.App, URL: m.URL, Joined: m.Joined, Mic: m.Mic, Cam: m.Cam, Hand: m.Hand, Leave: m.Leave}, true
+	if reason := m.reload(); reason != "" {
+		return apps.Call{Target: cn.target, App: m.App, Joined: m.Joined, Err: reason}
+	}
+	return apps.Call{Target: cn.target, App: m.App, URL: m.URL, Joined: m.Joined, Mic: m.Mic, Cam: m.Cam, Hand: m.Hand,
+		Share: m.Share, Focus: m.Focus, Leave: m.Leave}
 }
 
 // Press asks the browser with the call to press one of its buttons (apps.CallSource).
 func (b *Bridge) Press(ctl apps.Control) error {
+	return b.press(nil, ctl)
+}
+
+// PressFor checks what the deck showed against the latest report and sends the
+// same constraints to the browser, where the tab may have changed again.
+func (b *Bridge) PressFor(c apps.Call, ctl apps.Control) error {
+	return b.press(&c, ctl)
+}
+
+func (b *Bridge) press(expected *apps.Call, ctl apps.Control) error {
 	b.mu.Lock()
-	cn := b.pick()
-	b.mu.Unlock()
+	defer b.mu.Unlock()
+	cn, multiple := b.pick()
+	if multiple {
+		return apps.ErrMultipleCalls
+	}
 	if cn == nil {
 		return errors.New("NO CALL")
 	}
-	msg, _ := json.Marshal(map[string]string{"type": "press", "control": string(ctl)})
+	c := cn.call()
+	if c.NeedsReload() {
+		return errors.New(c.Err)
+	}
+	if !c.Joined && ctl != apps.Focus {
+		return errors.New("NO CALL")
+	}
+	m := map[string]string{"type": "press", "control": string(ctl), "session": cn.last.Session}
+
+	if expected != nil && (c.Target != expected.Target || c.App != expected.App || c.URL != expected.URL || c.Joined != expected.Joined ||
+		c.StateOf(ctl) != expected.StateOf(ctl)) {
+		return errors.New("CALL CHANGED")
+	}
+	switch ctl {
+	case apps.Leave:
+		if !c.Leave {
+			return errors.New("NOT THERE")
+		}
+	case apps.Focus:
+		if !c.Focus {
+			return errors.New("NO TAB")
+		}
+	default:
+		if c.StateOf(ctl) == "" {
+			return errors.New("NOT THERE")
+		}
+		m["from"] = c.StateOf(ctl)
+	}
+	m["url"] = c.URL
+	msg, _ := json.Marshal(m)
 	select {
 	case cn.send <- msg:
 		return nil

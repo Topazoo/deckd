@@ -36,6 +36,8 @@ jobs:
       - name: The TypeScript library's own tests
         # The shell lists the files: Node 22 and later take no folder here.
         run: node --test sdk/typescript/*.test.mjs
+      - name: Easel clients share one drawing language and call policy
+        run: ./scripts/test-easel.sh
       - name: The example extension, a module of its own on the public packages only
         working-directory: examples/unread
         run: go vet ./... && go test -race ./... && go build ./...

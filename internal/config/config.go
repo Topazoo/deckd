@@ -24,6 +24,15 @@ import (
 
 // Config is the whole settings file.
 type Config struct {
+	// Easel enables the drawing service independently of the optional dashboard.
+	Easel bool `json:"easel,omitempty"`
+	// ConsoleTimer selects an optional extension tile for the Tools timer.
+	ConsoleTimer string `json:"consoleTimer,omitempty"`
+	// Console selects the live dashboard only for a desk which asked for it.
+	Console      bool  `json:"console,omitempty"`
+	ConsoleStill bool  `json:"consoleStill,omitempty"`
+	CodexRecent  *bool `json:"codexRecent,omitempty"`
+	CodexUsage   *bool `json:"codexUsage,omitempty"`
 	// GitHubLogin is whose PRs the deck may merge. Empty: read from `gh api user` at start, and each minute after
 	// until gh answers.
 	GitHubLogin string `json:"githubLogin,omitempty"`
@@ -175,7 +184,10 @@ func WebURL(u string) bool { return len(u) <= 2000 && webURL.MatchString(u) }
 // KnownTools are the tools whose keys are off until the settings turn them on (see Tools).
 var KnownTools = []string{"atlantis", "aws", "slack", "browser", "docs", "sites"}
 
-// ToolOn reports whether a tool's keys show: "tools" names it, or its own settings are set.
+// EaselEnabled allows a custom grid to opt in without dashboard data sources.
+func (c *Config) EaselEnabled() bool { return c != nil && (c.Easel || c.Console) }
+
+// ToolOn reports whether a tool is on in settings.
 func (c *Config) ToolOn(name string) bool {
 	if c == nil {
 		return false
@@ -570,6 +582,12 @@ func (c *Config) keepLinks(where string, ls []Link) []Link {
 // Check lists the problems that would stop a setting from working.
 func (c *Config) Check() []string {
 	out := append([]string(nil), c.problems...)
+	if c.ConsoleTimer != "" {
+		ext, key, _ := strings.Cut(c.ConsoleTimer, ":")
+		if _, ok := c.Extensions[ext]; !ok || !extensionName.MatchString(key) {
+			out = append(out, "consoleTimer must name a configured extension tile (extension:tile)")
+		}
+	}
 	for _, k := range c.JiraKeys {
 		if !jiraKey.MatchString(k) {
 			out = append(out, fmt.Sprintf("jiraKeys: %q is not a project key (capitals and digits, like SHIP)", k))

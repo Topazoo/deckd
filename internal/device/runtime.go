@@ -24,6 +24,8 @@ import (
 	"github.com/topazoo/deckd/internal/auto"
 	"github.com/topazoo/deckd/internal/calendar"
 	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/easel"
+	"github.com/topazoo/deckd/internal/easelmetrics"
 	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/face"
@@ -57,6 +59,7 @@ type Outcome = layout.Outcome
 // Config wires the runtime to the world. Every func is called from the runtime's own goroutine except Perform,
 // which runs on its own goroutine per action.
 type Config struct {
+	Metrics *easelmetrics.Manager
 	Send    func(msg any) error
 	Backlog func() int // how many messages still wait to go to the app; nil: never behind
 	Draw    func(face.Key) ([]byte, error)
@@ -83,6 +86,7 @@ type Config struct {
 	Sent         func(i int, png []byte)                 // after key i's picture went to the app (deckd mirrors it to a file)
 	Plugin       string                                  // the id the app started the plugin with (-pluginUUID): switchToProfile's context
 	Profile      string                                  // the profile the plugin's manifest bundles (bundle.ProfileName); "": never ask for it
+	Spectrum     SpectrumInput                           // only on a physical console, never a preview
 
 	// Quiet is told when nobody can see the deck (the screen is locked, or no deckd key shows: another profile, or
 	// the device asleep or unplugged), with why, and when it is seen again (why ""). deckd's reads slow down in
@@ -235,9 +239,14 @@ const SignInMax = 10 * time.Minute
 
 // Runtime is the deck's state. All methods are safe to call from any goroutine.
 type Runtime struct {
-	cfg   Config
-	mu    sync.Mutex
-	ctxAt map[string]int // the app's context for a key -> its place
+	tracker    layout.PageTracker
+	boards     easel.Store
+	homeEasel  string // newest eligible drawing waiting for a safe return to Home
+	callActive bool   // provider snapshot used for the last console layout
+	releasing  int    // gestures between key release and action dispatch
+	cfg        Config
+	mu         sync.Mutex
+	ctxAt      map[string]int // the app's context for a key -> its place
 	// atCtx is the contexts showing each place, one for each device: two decks on deckd's profile both show every key.
 	// With one context for each place, the second deck's keys took the first's places and the first went dead (audit
 	// 2026-12-08, lifecycle 9).
@@ -283,6 +292,8 @@ type Runtime struct {
 	dirty     chan struct{}
 	actions   chan func()
 	running   sync.WaitGroup // actions started and not yet queued for their follow-up (Settle)
+
+	spectrumOwner string // context that held Start, including while waiting on permission
 }
 
 type sayFace struct {
@@ -398,6 +409,12 @@ func (r *Runtime) Kick() {
 
 // Run draws frames until ctx ends: on every kick, every Frame while a key is held, and every second otherwise.
 func (r *Runtime) Run(ctx context.Context) {
+	defer func() {
+		r.mu.Lock()
+		r.stopSpectrum()
+		r.cfg.Spectrum = nil
+		r.mu.Unlock()
+	}()
 	tick := time.NewTicker(Frame)
 	defer tick.Stop()
 	anim := time.NewTicker(time.Hour) // the motion clock: it runs only while a key moves, at that key's rate
@@ -420,7 +437,7 @@ func (r *Runtime) Run(ctx context.Context) {
 			r.frame()
 			last = r.cfg.Now()
 		case <-tick.C:
-			if r.holding() || r.cfg.Now().Sub(last) >= time.Second {
+			if r.holding() || r.cfg.Now().Sub(last) >= r.layoutInterval() {
 				r.frame()
 				last = r.cfg.Now()
 			}
@@ -495,6 +512,9 @@ func (r *Runtime) checkIdle() {
 		r.away = false
 	}
 	r.locked = locked
+	if locked {
+		r.homeEasel = ""
+	}
 	r.mu.Unlock()
 	r.tellQuiet()
 	r.Kick()
@@ -514,6 +534,9 @@ func (r *Runtime) tellQuiet() {
 	tell := r.cfg.Quiet
 	changed := quiet != r.quiet
 	r.quiet = quiet
+	if quiet {
+		r.stopSpectrum()
+	}
 	r.mu.Unlock()
 	if changed && tell != nil {
 		tell(quiet, why)
@@ -542,6 +565,9 @@ func (r *Runtime) awayNow(now time.Time) bool {
 // mouse or deck, and those keys are what he presses then, so quiet time is not away: the faces keep showing the mic
 // and the first press acts. A locked screen is still away.
 func (r *Runtime) inCall() bool {
+	if r.callActive && r.cfg.Cfg.EaselEnabled() {
+		return true
+	}
 	for _, k := range r.keys {
 		if strings.HasPrefix(k.Ident, "call:") {
 			return true
@@ -555,6 +581,9 @@ func (r *Runtime) dropCtx(c string) {
 	i, ok := r.ctxAt[c]
 	if !ok {
 		return
+	}
+	if r.spectrumOwner == c {
+		r.stopSpectrum()
 	}
 	delete(r.ctxAt, c)
 	delete(r.ctxDev, c)
@@ -613,6 +642,9 @@ func (r *Runtime) Handle(ev Event) {
 		r.mu.Lock()
 		_, had := r.ctxAt[ev.Context]
 		r.dropCtx(ev.Context)
+		if had {
+			r.homeEasel = ""
+		}
 		gone := had && len(r.ctxAt) == 0
 		r.mu.Unlock()
 		if gone {
@@ -638,6 +670,8 @@ func (r *Runtime) Handle(ev Event) {
 		}
 		if showing {
 			r.gone[ev.Device] = true
+			r.homeEasel = ""
+			r.stopSpectrum()
 		}
 		delete(r.backAt, ev.Device)
 		delete(r.devices, ev.Device)
@@ -652,6 +686,8 @@ func (r *Runtime) Handle(ev Event) {
 		r.mu.Lock()
 		if ev.Event == "deviceDidConnect" {
 			line = r.connected(ev)
+		} else {
+			r.stopSpectrum()
 		}
 		clear(r.sent)
 		r.mu.Unlock()
@@ -692,13 +728,13 @@ func (r *Runtime) keyDown(ctx string) {
 		// likely, and would raise home's chat there and grey it as seen (audit 2026-12-08). It does nothing and
 		// the key says the deck is on home.
 		p.stale, onHome = true, true
-	} else if now.Sub(r.identAt[i]) < layout.TapGuard {
+	} else if now.Sub(r.identAt[i]) < layout.TapGuard && !safeMenuPress(p.key) && !macroHint(p.key) {
 		// BACK sits where home's first chat sits, so one press too many coming back would open a chat. A key
 		// that became something else this recently cannot have been read yet.
 		p.stale = true
 	} else if k := p.key; k.Hold != nil && k.HoldMs > 0 {
 		switch {
-		case now.Sub(r.identAt[i]) < layout.HoldGuard:
+		case now.Sub(r.identAt[i]) < layout.HoldGuard && !(k.Face.Console && k.Ident == "back" && k.Hold.Kind == "home"):
 			p.stop = "WAIT"
 		case r.inflight[k.Ident]:
 			p.stop = busyWord(k.Hold) // it is already running: the press shows that, and does nothing
@@ -717,6 +753,29 @@ func (r *Runtime) keyDown(ctx string) {
 		r.cfg.Memory.Press(i, now) // memory knows which keys are spots (a spot never changes owner just after a press)
 	}
 	r.press[i] = p
+}
+
+// A hint has no external effect. A quick tap may always explain a recipe.
+// A hold still requires the same visible target throughout the guard period.
+func macroHint(k layout.Key) bool {
+	return k.Face.Console && k.Hold != nil && k.Hold.Kind == "macro" && k.Tap != nil && k.Tap.Kind == "say" && k.DoubleTap == nil
+}
+
+func macroMessage(lines []string) face.Key {
+	return face.Key{Kind: face.Flat, Console: true, Icon: "macro-hint", Lines: lines, Lane: face.Work}
+}
+
+// Immediate transitions are safe only for local navigation. A switch, a
+// foreground app, or a command must still pass the target-change guard.
+func safeMenuPress(k layout.Key) bool {
+	if !k.Face.Console || k.Tap == nil || k.DoubleTap != nil || (k.Hold != nil && k.Hold.Kind != "home") {
+		return false
+	}
+	switch k.Tap.Kind {
+	case "view", "back", "page", "homeMode", "skyMode":
+		return true
+	}
+	return false
 }
 
 func (r *Runtime) keyUp(ctx string) {
@@ -750,7 +809,9 @@ func (r *Runtime) keyUp(ctx string) {
 		// its action is running: the press showed that and does nothing
 	case p.key.Hold != nil && now.Sub(p.at) >= TapMax:
 		// a hold let go early: cancelled, nothing happens, and the key says so (silence read as a dead key)
-		if p.armed {
+		if p.stop == "WAIT" && macroHint(p.key) {
+			r.says[i] = sayFace{f: macroMessage([]string{"New target", "Try again", "Hold 1s"}), until: now.Add(CancelFor), ident: p.key.Ident, on: r.view.Entered}
+		} else if p.armed {
 			r.says[i] = sayFace{f: sayOf([]string{"CANCELLED"}), until: now.Add(CancelFor), ident: p.key.Ident, on: r.view.Entered}
 		}
 	case p.key.Hold == nil && p.key.NoHold != nil && now.Sub(p.at) >= TapMax:
@@ -775,9 +836,38 @@ func (r *Runtime) keyUp(ctx string) {
 	if p != nil {
 		key = p.key
 	}
+	if tap != nil && (tap.Kind == "meetingMark" || tap.Kind == "copy" && strings.HasPrefix(key.Ident, "meeting:recap:")) {
+		// Revalidate against the current app snapshot under the same lock as
+		// layout. A new meeting can arrive between a key down and its release.
+		onMeeting := r.view.Name == "consolemeeting" || r.view.Name == "call" && r.cfg.Cfg != nil && r.cfg.Cfg.Console
+		valid := r.cfg.Apps != nil && !r.away && !r.locked && !r.quiet && onMeeting && r.keys[i].Ident == key.Ident
+		if valid {
+			state := r.cfg.Apps()
+			if tap.Kind == "meetingMark" {
+				valid = r.cfg.Memory.MarkMeeting(state, tap.ID, tap.Text, p.at, now)
+				if valid {
+					r.flashes[key.Ident] = flash{word: "MARKED", ok: true, start: now, until: now.Add(QuietFor)}
+				}
+				tap = nil // a mark is memory only
+			} else {
+				// A valid recap proceeds via the ordinary copy handler.
+				valid = tap.Text != "" && r.cfg.Memory.MeetingRecap(state, tap.ID, now) == tap.Text
+			}
+		}
+		if !valid {
+			tap = nil
+			r.flashes[key.Ident] = flash{word: "CHANGED", until: now.Add(QuietFor)}
+		}
+	}
+	if tap != nil {
+		r.releasing++
+	}
 	r.mu.Unlock()
 	if tap != nil {
 		r.act(i, key, tap)
+		r.mu.Lock()
+		r.releasing--
+		r.mu.Unlock()
 	}
 	r.Kick()
 }
@@ -921,12 +1011,23 @@ func (r *Runtime) frame() {
 	r.handBack(r.cfg.Now())
 	r.checkProfileBack(r.cfg.Now())
 	snap := r.cfg.Snap()
-	// A page that stays still goes home in a call: muting has to be one press from home (home.go), and a call's keys
-	// are on home, so the deck's own keys cannot say a call is on while such a page is up.
-	call := r.cfg.Apps != nil && layout.InCall(layout.Input{Apps: r.cfg.Apps()})
 	r.mu.Lock()
 	now := r.cfg.Now()
+	// Decide priority and render from the same provider snapshot. Otherwise
+	// a call can arrive between those reads and leave a stale board on top.
+	var state apps.State
+	if r.cfg.Apps != nil {
+		state = r.cfg.Apps()
+	}
+	call := layout.InCall(layout.Input{Apps: state})
+	r.callActive = call
+	interrupted := call && r.yieldToCall(now)
 	stays := layout.Stays(r.view, r.cfg.Cfg) && !call
+	// The universal call page already has the mic and camera in the Home
+	// positions. Keep it stable through long stretches of quiet listening.
+	if call && (r.view.Name == "consolemeeting" || r.view.Name == "call") {
+		stays = true
+	}
 	if r.view.Name != "home" && !stays && now.Sub(r.view.Entered) > layout.ViewTimeout && now.Sub(r.lastPress) > layout.ViewTimeout && !r.anyPress() {
 		r.view, r.stack = layout.View{Name: "home", Entered: now}, nil
 		r.timedHome = now
@@ -937,12 +1038,21 @@ func (r *Runtime) frame() {
 		}
 		r.popAt = time.Time{}
 	}
-	if r.inCall() && !r.locked {
+	if r.cfg.Cfg.EaselEnabled() {
+		// A fresh keyboard or mouse event can wake the console without
+		// consuming a deck press. Only a frame clears this state, so a
+		// press while the previous blank frame is showing still just wakes.
+		r.away = r.awayNow(now)
+	} else if r.inCall() && !r.locked {
 		r.away = false // a deck that went away before the call wakes once the call's keys are up (inCall)
 	} else {
 		r.away = r.away || r.awayNow(now)
 	}
-	in := layout.Input{Snap: snap, Now: now, View: r.view, Mem: r.cfg.Memory, Cfg: r.cfg.Cfg, Away: r.away}
+	// Settle automatic returns and lock state before deciding what the
+	// very first frame of Home should display.
+	r.easelFrame(now)
+	r.tracker.Observe(r.view, interrupted)
+	in := layout.Input{Snap: snap, Now: now, View: r.view, Mem: r.cfg.Memory, Cfg: r.cfg.Cfg, Away: r.away, Apps: state}
 	if r.cfg.Idle != nil {
 		last := r.lastPress
 		if r.idleAt.After(last) {
@@ -956,9 +1066,15 @@ func (r *Runtime) frame() {
 	if r.cfg.Ext != nil {
 		in.Ext = r.cfg.Ext()
 	}
-	if r.cfg.Apps != nil {
-		in.Apps = r.cfg.Apps()
+	if r.cfg.Cfg.EaselEnabled() && (r.view.Name == "consolesystem" || layout.Policy(r.view.Name).Easel || r.view.Name == "home" && r.cfg.Cfg.Easel) {
+		ext := make(map[string]any, len(in.Ext)+1)
+		for k, v := range in.Ext {
+			ext[k] = v
+		}
+		ext[easel.ExtKey] = r.easelSnapshot()
+		in.Ext = ext
 	}
+	r.spectrumInput(&in)
 	if r.cfg.Auto != nil {
 		in.Auto = r.cfg.Auto()
 	}
@@ -1009,9 +1125,19 @@ func (r *Runtime) frame() {
 			taps, tapKeys = append(taps, i), append(tapKeys, pt.key)
 		}
 	}
+	r.releasing += len(taps)
 	r.mu.Unlock()
 	for j, i := range taps {
 		r.act(i, tapKeys[j], tapKeys[j].Tap)
+	}
+	if len(taps) > 0 {
+		r.mu.Lock()
+		r.releasing -= len(taps)
+		retry := r.homeEasel != ""
+		r.mu.Unlock()
+		if retry {
+			r.Kick()
+		}
 	}
 	for _, i := range fire {
 		r.mu.Lock()
@@ -1037,10 +1163,11 @@ func (r *Runtime) dropEndedFlashes(now time.Time) {
 
 // drawing is a key to draw and the places to send it to; small, to draw it at the device's own size (DrawSmall).
 type drawing struct {
-	i     int
-	f     face.Key
-	ctxs  []string
-	small bool
+	i       int
+	f       face.Key
+	ctxs    []string
+	small   bool
+	private bool
 }
 
 // small says whether to draw at the device's own size: every connected Stream Deck is one deckd's profile is made
@@ -1071,7 +1198,7 @@ func (r *Runtime) changed(i int, f face.Key) (drawing, bool) {
 			to = append(to, c)
 		}
 	}
-	return drawing{i, f, to, small}, len(to) > 0
+	return drawing{i, f, to, small, layout.Policy(r.view.Name).Private}, len(to) > 0
 }
 
 // send draws each key and sends it to its places. A place whose send failed is drawn again next time.
@@ -1102,7 +1229,13 @@ func (r *Runtime) send(out []drawing) {
 			sent = true
 		}
 		if sent && r.cfg.Sent != nil {
-			r.cfg.Sent(o.i, png)
+			if o.private {
+				// Never persist assistant drawings, captions or metric values
+				// in the local last-frame PNG. Preview has no Sent mirror.
+				r.cfg.Sent(o.i, nil)
+			} else {
+				r.cfg.Sent(o.i, png)
+			}
 		}
 	}
 }
@@ -1249,6 +1382,13 @@ func (r *Runtime) moveOwn(f face.Key, now time.Time) face.Key {
 	n := int64(r.motionAt(now).Sub(r.started) / step) // whole frames so far
 	if f.Anim == face.AnimPlay {
 		f.Phase = float64(n) * step.Seconds() // seconds into the picture's animation, in whole frames
+		if len(f.Stack) > 1 {
+			// The carousel rests between transitions. A stable phase reuses the sent image.
+			start := math.Floor(f.Phase/3) * 3
+			if f.Phase-start < 2.52 {
+				f.Phase = start
+			}
+		}
 		return f
 	}
 	f.Phase = math.Mod(float64(n)*step.Seconds()/spinTurn.Seconds(), 1)
@@ -1288,6 +1428,9 @@ func (r *Runtime) AnimFrame() {
 	now := r.cfg.Now()
 	r.tick(now)
 	behind := r.cfg.Backlog != nil && r.cfg.Backlog() > AnimBacklog
+	if !behind && r.spectrumOwner != "" {
+		r.spectrumLevels()
+	}
 	var out []drawing
 	moving := 0
 	for i := range r.keys {
@@ -1380,6 +1523,7 @@ func (r *Runtime) faceStill(i int, now time.Time) face.Key {
 	if p := r.press[i]; p != nil && !p.wake {
 		k = p.key
 		f := k.Face
+		f.Pressed = f.Console && !p.stale
 		switch {
 		case p.fired && doneAtOnce(p.key.Hold) != "":
 			f.Flash, f.FlashOK = doneAtOnce(p.key.Hold), true
@@ -1399,6 +1543,15 @@ func (r *Runtime) faceStill(i int, now time.Time) face.Key {
 		return f
 	}
 	f := k.Face
+	if macroHint(k) && now.Sub(r.identAt[i]) < layout.HoldGuard {
+		f.HoldHint = false
+		if k.Hold.Want == "prep" || k.Hold.Want == "stop" {
+			f.State = "Tap for hint"
+		}
+	}
+	if k.Ident == "macro:step:hold" && now.Sub(r.view.Entered) < layout.HoldGuard {
+		f.State = "Tap for hint"
+	}
 	if fl, ok := r.flashes[k.Ident]; ok && k.Ident != "" {
 		switch {
 		case fl.look != "" && lookOf(k.Face) != fl.look: // the press changed the key: the change is its answer
@@ -1447,6 +1600,7 @@ func firstNonEmpty(vs ...string) string {
 
 // back returns to the page before, or home. Called with mu held.
 func (r *Runtime) back(now time.Time) {
+	r.stopSpectrum()
 	if n := len(r.stack); n > 0 {
 		r.view, r.stack = r.stack[n-1], r.stack[:n-1]
 		r.view.Entered = now
@@ -1466,8 +1620,20 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 	}
 	now := r.cfg.Now()
 	switch a.Kind {
+	case "easelMode", "easelPin", "easelClear", "easelMetric":
+		r.easelAction(a, now)
+		return
+	case "spectrum":
+		r.spectrumAction(i, key, a)
+		return
 	case "view":
 		r.mu.Lock()
+		if layout.Policy(a.View).YieldToCall && r.meetingHasPriority() {
+			// A release can be dispatched just after the meeting took over.
+			r.mu.Unlock()
+			return
+		}
+		r.stopSpectrum()
 		if a.View != r.view.Name || a.ID != r.view.ID {
 			r.stack = append(r.stack, r.view)
 			if len(r.stack) > maxStack {
@@ -1480,6 +1646,7 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 		return
 	case "page": // another part of a long list, in place
 		r.mu.Lock()
+		r.stopSpectrum()
 		r.view.Page, r.view.Entered = a.Page, now
 		r.mu.Unlock()
 		return
@@ -1495,6 +1662,10 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 		return
 	case "back":
 		r.mu.Lock()
+		if id := boardView(r.view); id != "" && (len(r.stack) == 0 || boardView(r.stack[len(r.stack)-1]) != id) {
+			r.boards.Hide(id)
+			r.homeEasel = ""
+		}
 		r.back(now)
 		r.mu.Unlock()
 		return
@@ -1520,8 +1691,31 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 		r.backTry = &profileTry{dev: dev, key: i, ident: key.Ident, at: now.Add(BackLook)}
 		r.mu.Unlock()
 		return
+	case "skyMode":
+		r.mu.Lock()
+		if key.Face.Console && r.view.Name == "consolefun" {
+			r.cfg.Memory.SetSky(a.ID)
+		}
+		r.mu.Unlock()
+		return
+	case "homeMode":
+		if !key.Face.Console || (a.ID != "reduced" && a.ID != "full") {
+			return
+		}
+		r.mu.Lock()
+		r.cfg.Memory.ReducedHome = a.ID == "reduced"
+		r.stopSpectrum()
+		r.view, r.stack = layout.View{Name: "home", Entered: now}, nil
+		r.lastPress = now
+		r.mu.Unlock()
+		return
 	case "home":
 		r.mu.Lock()
+		if id := boardView(r.view); id != "" {
+			r.boards.Hide(id)
+			r.homeEasel = ""
+		}
+		r.stopSpectrum()
 		r.view, r.stack = layout.View{Name: "home", Entered: now}, nil
 		r.mu.Unlock()
 		return
@@ -1533,7 +1727,11 @@ func (r *Runtime) act(i int, key layout.Key, a *layout.Action) {
 	case "say":
 		r.mu.Lock()
 		if !r.showsRun(key.Ident, now) { // a passing word would cover the run's word or its result
-			r.says[i] = sayFace{f: sayOf(a.Lines), until: now.Add(SayFor), ident: key.Ident, on: r.view.Entered}
+			f := sayOf(a.Lines)
+			if macroHint(key) {
+				f = macroMessage(a.Lines)
+			}
+			r.says[i] = sayFace{f: f, until: now.Add(SayFor), ident: key.Ident, on: r.view.Entered}
 		}
 		r.mu.Unlock()
 		return

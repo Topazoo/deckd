@@ -7,7 +7,8 @@
 //	deckd doctor                                             check the settings and what the deck needs
 //	deckd preview [-port 0] [-live] [-live-extensions]       the deck in a browser page on 127.0.0.1 (dry runs unless -live)
 //	deckd bundle [-out dist] [-native]                       build the plugin folder and the profile
-//	deckd install [-yes] [-from dist/...]                    copy the plugin into the Stream Deck app (built here if need be)
+//	deckd install [-yes] [-console] [-from dist/...]         copy this plugin and optionally seed a first Console layout
+//	deckd --version                                         report the build without starting a plugin
 //	deckd statusline                                         Claude Code's statusLine command: keep the usage figures for the deck
 //	deckd replay [-turn-debounce 20s]                        answer the replay harness on stdin and stdout
 //	                                                         (tools/replay/ADAPTER.md: replay.mjs --engine "deckd replay")
@@ -43,6 +44,7 @@ import (
 	"github.com/topazoo/deckd/internal/calendar"
 	"github.com/topazoo/deckd/internal/config"
 	"github.com/topazoo/deckd/internal/device"
+	"github.com/topazoo/deckd/internal/easelmetrics"
 	"github.com/topazoo/deckd/internal/engine/gates"
 	"github.com/topazoo/deckd/internal/engine/github"
 	"github.com/topazoo/deckd/internal/engine/live"
@@ -60,13 +62,20 @@ import (
 	"github.com/topazoo/deckd/internal/replay"
 	"github.com/topazoo/deckd/internal/scripts"
 	"github.com/topazoo/deckd/internal/sources"
+	"github.com/topazoo/deckd/internal/spectrum"
 	"github.com/topazoo/deckd/internal/version"
 	"github.com/topazoo/deckd/internal/wake"
 )
 
 func Main() {
+	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "version") {
+		fmt.Println("deckd", version.Self())
+		return
+	}
 	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
 		switch os.Args[1] {
+		case "easel":
+			os.Exit(easelCmd(os.Args[2:]))
 		case "snap":
 			os.Exit(snap(os.Args[2:]))
 		case "frame":
@@ -115,6 +124,9 @@ func browserProblems(cfg *config.Config) []string {
 // setup loads the config and applies it to the packages that read it.
 func setup(logf func(string, ...any)) *config.Config {
 	cfg, err := config.Load(config.Path())
+	if cfg.EaselEnabled() {
+		render.LoadTheme(filepath.Join(filepath.Dir(config.Path()), "theme"))
+	}
 	if err != nil {
 		logf("config: %v (using defaults)", err)
 		layout.SetSettingsProblem(err.Error()) // MORE and SETTINGS say so on the deck
@@ -233,6 +245,7 @@ func frame(args []string) int {
 	desk := apps.New(cfg, apps.SystemRun, nil, nil).Only("slack", "mic", "aws")
 	go desk.Run(ctx)
 	extSources := sources.Start(ctx, nil)
+	console := startConsole(ctx, cfg, nil, nil, nil)
 	// The extensions in other languages run until the picture is drawn, not only while it waits.
 	extCtx, stopExts := context.WithCancel(context.Background())
 	exts := host.Start(extCtx, cfg, logf, nil)
@@ -247,7 +260,7 @@ func frame(args []string) int {
 	awake := (&actions.Env{AwakePath: filepath.Join(stateDir(), "awake.json"), Run: actions.SystemRunner()}).AwakeUntil(time.Now())
 	input := func() layout.Input {
 		return layout.Input{Snap: h.Snapshot(), Now: time.Now(), View: v, Mem: mem, Cfg: cfg, Auto: approver.State(), Calendar: meetings.State(),
-			Apps: desk.State(), Ext: extSources.Values(), AwakeUntil: awake}
+			Apps: desk.State(), Ext: extOf(extSources.Values, console)(), AwakeUntil: awake}
 	}
 	// Drawn while it waits too, as the deck draws: an extension's page hears it is on show and sends its keys.
 	tick := time.NewTicker(500 * time.Millisecond)
@@ -333,10 +346,11 @@ func previewCmd(args []string) int {
 		AwakePath: filepath.Join(stateDir(), "awake.json"), Apps: desk, Auto: approver}
 	scriptRunner := scripts.New(cfg, kick)
 	extSources := sources.Start(ctx, kick)
+	console := startConsole(ctx, cfg, env, quiet.Load, kick)
 	pics := pictureStore(cfg, kick, logf)
 	r := device.New(device.Config{
 		Quiet:    deckSeen(&quiet, logf, hub, desk),
-		Ext:      extOf(scriptRunner.Results, extSources.Values),
+		Ext:      extOf(scriptRunner.Results, extSources.Values, console),
 		Apps:     desk.State,
 		Auto:     approver.State,
 		Calendar: meetings.State,
@@ -455,16 +469,19 @@ func bundleCmd(args []string) int {
 	return 0
 }
 
-// install copies the built plugin folder into the Stream Deck app's plugins folder. Without -yes it only says what it
-// would do. With no -from and no dist folder here (a deckd installed by Homebrew, say), it first builds the plugin
-// around this binary in a folder of its own, as deckd bundle would, so one command sets the deck up. The app loads a
-// new plugin when it starts again; importing the profile is a double click on it.
+// Install the running binary unless the user explicitly picked another bundle.
+// A dist folder in the working directory may belong to an older checkout.
 func install(args []string) int {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
-	from := fs.String("from", filepath.Join("dist", bundle.PluginUUID+".sdPlugin"), "the built plugin folder; without one, this deckd builds it")
+	from := fs.String("from", "", "install a built plugin folder instead of the running deckd")
+	console := fs.Bool("console", false, "create the Console layout only if there are no settings yet")
 	yes := fs.Bool("yes", false, "really copy it")
 	extOnly := fs.Bool("extension", false, "write only the browser extension for Meet and Teams, not the plugin")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	if *console && *extOnly {
+		fmt.Fprintln(os.Stderr, "-console needs a plugin install, remove -extension")
+		return 1
+	}
 	ext := filepath.Join(stateDir(), bundle.ExtensionDir)
 	if *extOnly {
 		if err := bundle.Extension(ext); err != nil {
@@ -474,14 +491,13 @@ func install(args []string) int {
 		extensionSteps(ext)
 		return 0
 	}
-	given := false
-	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "from" })
 	to := pluginDir()
-	if _, err := os.Stat(filepath.Join(*from, "manifest.json")); err != nil {
-		if given {
+	if *from != "" {
+		if _, err := os.Stat(filepath.Join(*from, "manifest.json")); err != nil {
 			fmt.Fprintln(os.Stderr, "no built plugin at", *from, "(run deckd bundle first)")
 			return 1
 		}
+	} else {
 		tmp, err := os.MkdirTemp("", "deckd-install-")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -499,9 +515,18 @@ func install(args []string) int {
 		fmt.Println("built the plugin around this deckd:", self)
 	}
 	fmt.Printf("copy %s\n  to %s\nand write the browser extension for Meet and Teams to %s\n", *from, to, ext)
+	if *console {
+		fmt.Println("create the Console layout only if missing:", config.Path())
+	}
 	if !*yes {
 		fmt.Println("not copied: run again with -yes, then quit and reopen the Stream Deck app")
 		return 0
+	}
+	if *console {
+		if err := installConsole(config.Path()); err != nil {
+			fmt.Fprintln(os.Stderr, "Console settings:", err)
+			return 1
+		}
 	}
 	if err := os.RemoveAll(to); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -890,7 +915,7 @@ func doctor() int {
 		}
 		fmt.Printf("     %-16s %s\n", "paired browsers", orNone(strings.Join(names, ", "))+"; deckd unpair lists and forgets them")
 	}
-	fmt.Printf("     %-16s %s\n", "granola", granolaWord(apps.New(cfg, nil, nil, nil).ReadGranola()))
+	fmt.Printf("     %-16s %s\n", "granola", granolaWord(apps.New(cfg, nil, nil, nil).ReadGranola(), cfg.Console))
 	say(render.FontError() == nil, "fonts", errText(render.FontError()))
 	_, err = exec.LookPath("claude")
 	say(err == nil, "claude", errText(err))
@@ -1204,11 +1229,29 @@ func plugin(args []string) int {
 			r.Kick()
 		}
 	})
+	console := startConsole(ctx, cfg, env, quiet.Load, func() {
+		if r := rt.Load(); r != nil {
+			r.Kick()
+		}
+	})
+	// Only the plugin gets a monitor. Construction performs no permission check
+	// or capture. The physical console's Start hold is the sole entry point.
+	var inputMeter device.SpectrumInput
+	if cfg.Console {
+		inputMeter = spectrum.New()
+		defer inputMeter.Stop()
+	}
 	leave := takeHandOver(dir, time.Now()) // the decks the last run left on another profile, if it started deckd again
 	r := device.New(device.Config{
-		LeaveAlone:   leave,
+		LeaveAlone: leave,
+		Metrics: easelmetrics.New(ctx, func() {
+			if v := rt.Load(); v != nil {
+				v.Kick()
+			}
+		}),
+		Spectrum:     inputMeter,
 		Quiet:        deckSeen(&quiet, logf, hub, desk),
-		Ext:          extOf(scriptRunner.Results, extSources.Values),
+		Ext:          extOf(scriptRunner.Results, extSources.Values, console),
 		Apps:         desk.State,
 		Auto:         approver.State,
 		Calendar:     meetings.State,
@@ -1234,6 +1277,13 @@ func plugin(args []string) int {
 		Relaunch: startAgain,
 	})
 	rt.Store(r)
+	if cfg.EaselEnabled() {
+		go func() {
+			if err := serveEasel(ctx, easelSocket(), r.Easel); err != nil {
+				logf("easel: %s", err)
+			}
+		}()
+	}
 	scriptRunner.Start(ctx)
 	exts := host.Start(ctx, cfg, logf, func() {
 		if r := rt.Load(); r != nil {
@@ -1437,6 +1487,21 @@ func extensionLine(r host.Report) string {
 	}
 	line := fmt.Sprintf("%s: protocol %d, version %s; tiles %s; pages %s; actions %s", r.Name, m.Protocol, orNone(m.Version),
 		orNone(strings.Join(m.Tiles, ", ")), orNone(strings.Join(m.Pages, ", ")), orNone(strings.Join(kinds, ", ")))
+	if m.SDKVersion != "" {
+		line += "; SDK " + clipWord(m.SDKVersion)
+		if m.SDKVersion != host.SDKVersion {
+			line += " (bundled SDK " + host.SDKVersion + ")"
+		}
+	}
+	if r.UnversionedSDK {
+		line += "; SDK version unknown (check the extension's local copy)"
+	}
+	if m.PageLifecycle {
+		line += "; page lifecycle"
+	}
+	if len(m.PagePolicies) > 0 {
+		line += "; call policies " + strconv.Itoa(len(m.PagePolicies))
+	}
 	if len(r.Missing) > 0 {
 		line += "; the grid or place names " + strings.Join(r.Missing, ", ") + ", which it does not have"
 	}
@@ -1491,8 +1556,18 @@ func loadPictures(pics *pictures.Store, faces []face.Key, d time.Duration) {
 	}
 }
 
-// granolaWord is doctor's line for Granola: whether it is on this Mac and records now, and how the deck can tell.
-func granolaWord(g apps.Granola) string {
+// Core Audio sees input activity, not the state of a transcript.
+func granolaWord(g apps.Granola, console bool) string {
+	if console && g.Installed {
+		switch {
+		case !g.Known:
+			return "installed, input state unavailable. Transcribe is disabled"
+		case g.Recording:
+			return "input active. Open Granola to check or stop transcription"
+		default:
+			return "installed, input idle. Hold Transcribe for a new note with audio"
+		}
+	}
 	switch {
 	case !g.Installed:
 		return "not on this Mac: no Granola keys"

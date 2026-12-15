@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.topazoo.deckd</string>
+    <key>CFBundleName</key>
+    <string>deckd</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Show live microphone levels on the Stream Deck Spectrum page. Audio stays in memory and is never saved or sent.</string>
+</dict>
+</plist>

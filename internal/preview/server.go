@@ -180,7 +180,7 @@ const pageHTML = `<!DOCTYPE html>
   p { text-align: center; margin-top: 14px; }
 </style></head><body><div>
 <div class="deck" id="deck"></div>
-<p>Click to tap. Press and hold for a hold. The bottom-right key is HOME in every view.</p>
+<p>Tap a key to use it. The two short bars mean hold. Back is at the top left.</p>
 </div>
 <script>
 const token = "{{TOKEN}}", deck = document.getElementById("deck"), keys = []

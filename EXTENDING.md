@@ -43,10 +43,108 @@ Name the program in your settings, and its tiles in the grid after its name:
 }
 ```
 
-With `"counter:count"` in the grid, the key shows. deckd sends the program `initialize`, and it answers with what it
-adds (its tiles, pages and actions, each action with its effect); it sends its keys when they change, and deckd asks it
-to run its actions after deckd's own checks. [docs/protocol.md](docs/protocol.md) has every message with an example,
-and what deckd does when an extension stops or sends what it cannot use.
+Place `"counter:count"` in the grid to show the key. The host starts with `initialize` and advertises
+its capabilities. The extension replies with its manifest, sends changed keys and runs actions after
+deckd's checks. See [the protocol](docs/protocol.md#initialize) for the handshake and error behavior.
+
+## Reusable extensions and local setup
+
+Keep grid choices, account names, optional integrations and private artwork in your local settings
+directory. Share code and synthetic examples separately. The Go package and both scripting libraries
+can register pages and call policies without enabling a dashboard.
+
+- Set `"easel": true` in `~/.config/deckd/config.json` to use drawings with your existing layout.
+  The optional `"easel"` tile opens the library. Add it to a chosen position in your grid.
+- Set `"console": true` if you also want the [Console dashboard](docs/console.md). That setting
+  includes Easel. The [drawing guide](docs/easel.md) covers local chat integrations.
+- Use SDK files from the same release as the executable. `deckd doctor` reports `sdkVersion` when
+  the extension provides it and shows the bundled version if they differ. Update each extension's
+  local library copy alongside your own script. Check the TypeScript declarations as well.
+
+### Give meetings priority
+
+Register the call behavior before the first draw. With `onCall` set to `"yield"`, the host protects
+the controls even while the script is busy. A call cancels outstanding presses from that page,
+shows the meeting controls and makes Back return to Home. The user can return to the page
+after the call. The `stay` option controls the ordinary idle timeout separately.
+
+The Python SDK accepts `on_call` on the page decorator. This example exposes a page from a tile.
+
+```python
+import deckd
+
+@deckd.page(on_call="yield")
+class Queue(deckd.Page):
+    title = "Queue"
+    stay = True
+
+    def keys(self, deck):
+        return [deckd.Key(title="Waiting", subtitle=str(len(deck.waiting_chats)), style="note")]
+
+@deckd.tile
+class Overview(deckd.Key):
+    title = "Overview"
+    opens = Queue
+
+deckd.run()
+```
+
+JavaScript and TypeScript take `onCall` in the third argument to `page`.
+
+```js
+import { page, run, tile } from "./deckd.mjs";
+
+const queue = page("queue", (deck) => ({
+  title: "Queue", stay: true,
+  keys: [{ title: "Waiting", subtitle: String(deck.waitingChats.length), style: "note" }],
+}), { onCall: "yield" });
+tile("overview", () => ({ title: "Overview", opens: queue }));
+run();
+```
+
+In Go, `deck.NewPageWithOptions(name, opts, draw, rows...)` accepts the same optional layout
+as `deck.NewPage` and returns a `deck.Opening`. Import `github.com/topazoo/deckd/deck` and
+`strconv` for this example.
+
+```go
+var queue = deck.NewPageWithOptions("queue", deck.PageOptions{OnCall: "yield"},
+	func(d deck.Deck, _ deck.Args) deck.Page {
+		return deck.Page{Title: "Queue", Stay: true, Keys: []deck.Key{
+			{Title: "Waiting", Subtitle: strconv.Itoa(len(d.WaitingChats)), Style: deck.Note},
+		}}
+	})
+
+func init() {
+	deck.Tile("overview", func(deck.Deck) deck.Key {
+		return deck.Key{Title: "Overview", Opens: queue}
+	})
+}
+```
+
+| Transition | Python page method | JavaScript page option | Go `deck.PageOptions` |
+| --- | --- | --- | --- |
+| Open a page instance | `on_show` | `onShow` | `OnShow` |
+| Pause during a call | `on_suspend` | `onSuspend` | `OnSuspend` |
+| Explicitly return to the same instance | `on_resume` | `onResume` | `OnResume` |
+| Retire the instance | `on_hide` | `onHide` | `OnHide` |
+
+Callbacks observe transitions. Use them to start and stop subscriptions. Keep the handlers short
+and synchronize shared state. Go observers receive a `deck.PageEvent` with `Page`, `Args` and `Reason`
+on a separate worker. The host handles input cancellation without waiting for a callback.
+The [wire lifecycle](docs/protocol.md#meeting-interruptions) describes how instance IDs work.
+
+### Draw on the Easel
+
+For a diagram, use the [Go client](deck/easel/easel.go), [Python SDK](sdk/python/README.md#draw-custom-easel-boards)
+or [JavaScript SDK](sdk/typescript/README.md#custom-easel-drawings). The same drawing model lets you
+place custom paths, filled polygons, curves, glyphs and live readings across a 100 × 40 canvas.
+Bind a cell on the 5 × 2 drawing area to a detail or a child panel. Taps only navigate.
+
+Start with the [Python queue](sdk/python/examples/easel_queue.py) or [JavaScript cache map](sdk/typescript/examples/cache.mjs).
+Render offline before publishing. Supply a stable ID and purpose, then patch the same board as
+measurements change. Run the client from a worker or at a milestone so rendering a key never waits
+for another process. During a call, accepted drawings remain in the library. Check visibility before
+saying a drawing appeared on the keys.
 
 ## Your own deckd
 

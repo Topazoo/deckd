@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 import zlib
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -36,7 +37,8 @@ class Deck:
                                        daemon=True)
         self.thread.start()
         self.from_ext = os.fdopen(r_out, "r")
-        threading.Thread(target=self._read, args=(self.from_ext,), daemon=True).start()
+        self.reader = threading.Thread(target=self._read, args=(self.from_ext,), daemon=True)
+        self.reader.start()
         self.next_id = 0
 
     def _read(self, f: io.TextIOBase) -> None:
@@ -65,8 +67,9 @@ class Deck:
                 return m
         raise AssertionError(f"no {want} within {timeout} s")
 
-    def start(self, settings: object = None) -> dict:
+    def start(self, settings: object = None, capabilities: object = None) -> dict:
         i = self.send("initialize", {"protocol": 1, "deckd": "test", "name": "sky", "settings": settings or {},
+                                     "capabilities": capabilities or [],
                                      "tiles": [{"tile": "count", "places": 1}]}, request=True)
         manifest = self.expect(str(i))["result"]
         self.send("initialized", {})
@@ -84,6 +87,8 @@ class Deck:
         self.thread.join(timeout=5)
         for f in self.ends:
             f.close()
+        self.reader.join(timeout=5)
+        self.from_ext.close()
 
 
 HELLO = """
@@ -181,7 +186,7 @@ class ExtensionTest(unittest.TestCase):
         ext.on_start(lambda: started.append(dict(ext.settings)))
         deck = Deck(ext)
         m = deck.start(settings={"start": 5})
-        self.assertEqual(m, {"protocol": 1, "version": "1.0", "tiles": ["count"], "pages": ["counter"],
+        self.assertEqual(m, {"protocol": 1, "version": "1.0", "sdkVersion": "0.3.0", "tiles": ["count"], "pages": ["counter"],
                              "actions": [{"kind": "press", "effect": "go"}, {"kind": "hold", "effect": "do"},
                                          {"kind": "doubletap", "effect": "go"}],
                              "subscribe": ["chats", "pullRequests", "commands", "usage", "aws", "call", "granola",
@@ -480,6 +485,146 @@ class ExtensionTest(unittest.TestCase):
         deck.stop()
         self.assertEqual(manifest["more"], ["radar"])
         self.assertEqual(manifest["tiles"], ["radar", "now"])
+
+    def test_page_policy_and_lifecycle_on_a_call(self) -> None:
+        ext = deckd.Extension()
+        history = []
+
+        @ext.page(on_call="yield")
+        class Detail(deckd.Page):
+            stay = True
+
+            def on_show(self, deck):
+                self._visits = 1
+                history.append(("show", self.item))
+
+            async def on_suspend(self, reason):
+                history.append(("suspend", self.item, reason))
+                ext.refresh()  # async callbacks must never deadlock the reader
+
+            def on_resume(self, deck, reason):
+                self._visits += 1
+                history.append(("resume", self.item, reason))
+
+            def on_hide(self):
+                history.append(("hide", self.item))
+
+            class Seen(deckd.Key):
+                refresh = 60
+
+                def title(self):
+                    return str(self.page._visits)
+
+                def on_press(self):
+                    return "ALIVE"
+
+        deck = Deck(ext)
+        self.addCleanup(deck.stop)
+        manifest = deck.start(capabilities=["pagePolicies", "pageLifecycle", "easelV1"])
+        self.assertEqual(manifest["pagePolicies"], {"detail": {"onCall": "yield"}})
+        self.assertTrue(manifest["pageLifecycle"])
+        self.assertEqual(manifest["sdkVersion"], deckd.SDK_VERSION)
+        ref = {"page": "detail", "id": json.dumps({"item": "one"})}
+        call = {**ref, "reason": "call"}
+        deck.send("page/open", ref)
+        p = deck.expect("page/set")["params"]
+        self.assertEqual(p["keys"][0]["face"]["words"], "1")
+        self.assertTrue(p["stay"])
+        deck.send("page/suspend", call)
+        deck.send("state", {"call": {"inCall": True}})
+        self.assertEqual(deck.press("detail/seen"), {"ok": False, "word": "GONE"})
+        self.assertFalse(ext._open)
+        self.assertFalse(ext._due)
+        self.assertEqual(len(ext._suspended), 1)
+        deck.send("state", {"call": {"inCall": False}})
+        deck.send("page/resume", call)
+        self.assertEqual(deck.expect("page/set")["params"]["keys"][0]["face"]["words"], "2")
+        self.assertEqual(deck.press("detail/seen")["word"], "ALIVE")
+        deck.send("page/suspend", call)
+        deck.send("page/close", ref)
+        deck.send("page/close", ref)
+        deck.press("none")
+        self.assertEqual(history, [("show", "one"), ("suspend", "one", "call"), ("resume", "one", "call"),
+                                   ("suspend", "one", "call"), ("hide", "one")])
+        self.assertFalse(ext._suspended)
+        self.assertFalse(ext._page_keys)
+
+    def test_page_policies_never_silently_degrade(self) -> None:
+        for feature in ("pagePolicies", "pageLifecycle"):
+            ext = deckd.Extension()
+            if feature == "pagePolicies":
+                @ext.page(on_call="yield")
+                class Alert(deckd.Page):
+                    title = "Alert"
+            else:
+                @ext.page
+                class Listen(deckd.Page):
+                    def on_resume(self):
+                        pass
+
+            out = io.StringIO()
+            ext.run(stdin=io.StringIO('{"method":"initialize","id":8,"params":{"protocol":1}}\n'), stdout=out)
+            reply = json.loads(out.getvalue())
+            self.assertEqual(reply["id"], 8)
+            self.assertEqual(reply["error"]["code"], -32602)
+            self.assertIn(feature, reply["error"]["message"])
+        with self.assertRaises(ValueError):
+            ext.page(on_call="force")
+
+    def test_old_host_can_still_show_and_hide_a_page(self) -> None:
+        ext = deckd.Extension()
+        events = []
+
+        @ext.page
+        class History(deckd.Page):
+            def on_show(self):
+                events.append("open")
+
+            def on_hide(self, reason):
+                events.append(reason)
+
+        deck = Deck(ext)
+        manifest = deck.start()
+        self.assertNotIn("pageLifecycle", manifest)
+        self.assertNotIn("pagePolicies", manifest)
+        with self.assertRaisesRegex(deckd.EaselError, "easelV1"):
+            ext.easel.status()
+        deck.send("page/open", {"page": "history"})
+        deck.expect("page/set")
+        deck.send("page/open", {"page": "history"})
+        deck.expect("page/set")
+        deck.stop()
+        self.assertEqual(events, ["open", "shutdown"])
+
+    def test_lifecycle_harness_and_no_live_writes(self) -> None:
+        import deckd_testing
+
+        ext = deckd.Extension()
+        events = []
+
+        @ext.page(on_call="yield")
+        class Monitor(deckd.Page):
+            def on_show(self):
+                events.append(self.type)
+
+            def on_suspend(self):
+                events.append("saved")
+
+            def on_resume(self):
+                events.append("restored")
+
+            def on_hide(self):
+                events.append("closed")
+
+        harness = deckd_testing.Harness(ext, "test")
+        harness.page("monitor", type="demo")
+        harness.suspend("monitor", type="demo")
+        harness.resume("monitor", type="demo")
+        harness.close("monitor", type="demo")
+        self.assertEqual(events, ["demo", "saved", "restored", "closed"])
+        with self.assertRaisesRegex(deckd.EaselError, "easelV1"):
+            ext.easel.draw({"id": "test", "title": "Offline"})
+
 
     def test_a_page_that_stays(self) -> None:
         ext = deckd.Extension()
@@ -1082,6 +1227,111 @@ class LayoutTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             deckd.Named("")
         self.assertEqual(ext.pages, {})
+
+
+class EaselTest(unittest.TestCase):
+    def test_all_shapes_and_independent_board_snapshots(self) -> None:
+        node = {"id": "delay", "label": "p95", "value": "38 ms",
+                "child": {"title": "Trace", "kind": "list", "nodes": [{"label": "API"}]}}
+        drawing = (deckd.sketch().line(1, 1, 5, 5).arrow(2, 2, 5, 5, "violet", 2)
+                   .rect(10, 5, 30, 24).box(8, 2, 13, 20).circle(20, 8, 5).dot(40, 20, 3)
+                   .path([3, 8, 9, 7]).polygon([14, 33, 16, 30, 19, 34], "#FF5544")
+                   .curve(1, 3, 2, 9, 5, 6, 8, 2, "#33EE99", 4).arc(90, 30, 8, 180, 300)
+                   .text(50, 31, "p95").glyph(30, 10, "server").badge(10, 30, "API")
+                   .station(70, 30).value(90, 30, "delay", "mint").hotspot(4, 1, node))
+        node["child"]["nodes"].clear()
+        image = drawing.build()
+        self.assertEqual([m["op"] for m in image["ink"]], [
+            "line", "arrow", "rect", "box", "circle", "dot", "path", "polygon", "curve", "arc",
+            "text", "glyph", "badge", "station", "value"])
+        self.assertEqual(image["ink"][8], {"op": "curve", "points": [1, 3, 2, 9, 5, 6, 8, 2],
+                                           "color": "#33EE99", "width": 4})
+        self.assertEqual(image["ink"][-1]["text"], image["nodes"][0]["id"])
+        self.assertEqual(image["nodes"][0]["child"]["nodes"], [{"label": "API"}])
+        image["nodes"][0]["child"]["nodes"].clear()
+        image["ink"][0]["points"].clear()
+        self.assertEqual(drawing.build()["ink"][0]["points"], [1, 1, 5, 5])
+        self.assertTrue(drawing.build()["nodes"][0]["child"]["nodes"])
+        for x, y in [(4, 1), (5, 1), (1, 2), (-1, 0), (0.5, 1), (False, 0)]:
+            with self.assertRaises(ValueError):
+                drawing.hotspot(x, y, node)
+        with self.assertRaises(TypeError):
+            drawing.line(0.1, 2, 9, 7)
+        with self.assertRaises(ValueError):
+            drawing.circle(1, 2, 3, width=7)
+
+    def test_cli_rpc_and_render(self) -> None:
+        # A separate process checks the transport path, including spaces in the executable's filename.
+        png = deckd.png(1, 1, bytes([0, 0, 0, 255]))
+        with tempfile.TemporaryDirectory(prefix="deckd local ") as tmp:
+            cli = os.path.join(tmp, "deckd")
+            with open(cli, "w") as f:
+                f.write(f"#!{sys.executable}\n" + """
+import sys, json, os
+assert sys.argv[1:] in (["easel", "rpc"], ["easel", "render"])
+data = json.load(sys.stdin)
+assert os.environ["DECKD_EXTENSION_NAME"] == "panel"
+with open(os.path.join(os.path.dirname(sys.argv[0]), "calls"), "a") as out:
+    print(json.dumps(data), file=out)
+if sys.argv[2] == "render":
+    sys.stdout.buffer.write(""" + repr(png) + """)
+elif data.get("id") == "old":
+    print(json.dumps({"ok": False, "error": "revision changed"}))
+    sys.exit(1)
+else:
+    print(json.dumps({"ok": True, "connected": True, "ready": True, "visible": False, "revision": 8,
+                      "queued": True, "disposition": "library_only", "reason": "meeting has priority"}))
+""")
+            os.chmod(cli, 0o700)
+            board = {"id": "trigger", "kind": "sketch", "title": "Shipping",
+                     "ink": [{"op": "value", "points": [10, 10], "text": "rate"}],
+                     "nodes": [{"id": "rate", "x": 0, "y": 0, "label": "Rate", "value": "5/s"}]}
+            sample = {"at": "2026-01-01T08:00:00Z", "unit": "ms", "values": [8, 11, 9]}
+            update = {"path": ["a", "b"], "revision": 8, "sample": sample, "state": "active"}
+            trace = {"path": [], "revision": 9, "trace": ["in", "out"]}
+            with patch.dict(os.environ, DECKD_BIN=cli, DECKD_EXTENSION_NAME="panel"):
+                e = deckd.Easel()
+                self.assertTrue(e.status()["ready"])
+                self.assertEqual(e.status("trigger")["revision"], 8)
+                self.assertEqual(e.draw(board)["disposition"], "library_only")
+                self.assertFalse(e.patch("trigger", update)["visible"])
+                e.patch("trigger", trace)
+                e.follow("trigger", 0)
+                e.clear("trigger")
+                self.assertEqual(e.render(board), png)
+                with self.assertRaisesRegex(deckd.EaselError, "revision changed") as ctx:
+                    e.patch("old", update)
+                self.assertFalse(ctx.exception.response["ok"])
+            with open(os.path.join(tmp, "calls")) as f:
+                self.assertEqual([json.loads(line) for line in f], [
+                    {"op": "status"}, {"op": "status", "id": "trigger"}, {"op": "draw", "board": board},
+                    {"op": "patch", "id": "trigger", "patch": update},
+                    {"op": "patch", "id": "trigger", "patch": trace},
+                    {"op": "follow", "id": "trigger", "after": 0, "seconds": 8},
+                    {"op": "clear", "id": "trigger"}, board, {"op": "patch", "id": "old", "patch": update}])
+
+    def test_transport_errors_and_input_limits(self) -> None:
+        e = deckd.Easel("/nonexistent/deckd")
+        with self.assertRaisesRegex(deckd.EaselError, "DECKD_BIN"):
+            e.status()
+        with patch.object(subprocess, "run") as run:
+            for board in ({"source": "Claude"}, {"title": "X" * 33000}, {"value": float("nan")}):
+                with self.assertRaises(ValueError):
+                    e.draw(board)
+            for after, wait in [(-1, 1), (0, 16), (True, 8), (0, 0)]:
+                with self.assertRaises(ValueError):
+                    e.follow("test", after, wait)
+            run.assert_not_called()
+            run.return_value = subprocess.CompletedProcess([], 0, b"[]", b"")
+            with self.assertRaisesRegex(deckd.EaselError, "Malformed"):
+                e.status()
+            with self.assertRaisesRegex(deckd.EaselError, "PNG"):
+                e.render({"id": "test", "title": "Offline"})
+            run.side_effect = subprocess.TimeoutExpired([], 1)
+            with self.assertRaisesRegex(deckd.EaselError, "timed out"):
+                e.follow("test", 3, 15)
+            self.assertEqual(run.call_args.kwargs["timeout"], 20)
+
 
 
 class StdoutTest(unittest.TestCase):

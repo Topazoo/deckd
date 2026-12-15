@@ -213,25 +213,26 @@ type ext struct {
 	kick     func()
 	t        timing
 
-	mu      sync.Mutex
-	status  status
-	why     string // why it stopped
-	man     Manifest
-	c       *conn // nil while it is not running
-	tiles   map[string][]wire.Key
-	pages   map[PageRef]PageSet
-	order   []PageRef  // the pages in the order they came, to drop the oldest
-	open    PageRef    // the page on show, as page/open said; zero when none
-	drawn   time.Time  // when that page was last drawn
-	view    wire.State // the state as it subscribed to it, from the latest frame
-	viewSet bool
-	sent    *wire.State     // the state last sent; nil before the first
-	stale   map[string]bool // kinds whose effect changed since deckd registered them
-	bad     int
-	warned  map[string]bool
-	silent  bool            // past maxWarned problems: the log has said so once, and says no more until a restart
-	checked map[vetted]bool // keys already checked for what would not draw: checking one draws it
-	changed chan struct{}   // a file its command names changed (watchFiles); one waiting is enough
+	mu        sync.Mutex
+	status    status
+	why       string // why it stopped
+	man       Manifest
+	c         *conn // nil while it is not running
+	tiles     map[string][]wire.Key
+	pages     map[PageRef]PageSet
+	order     []PageRef // the pages in the order they came, to drop the oldest
+	suspended PageRef
+	open      PageRef    // the page on show, as page/open said; zero when none
+	drawn     time.Time  // when that page was last drawn
+	view      wire.State // the state as it subscribed to it, from the latest frame
+	viewSet   bool
+	sent      *wire.State     // the state last sent; nil before the first
+	stale     map[string]bool // kinds whose effect changed since deckd registered them
+	bad       int
+	warned    map[string]bool
+	silent    bool            // past maxWarned problems: the log has said so once, and says no more until a restart
+	checked   map[vetted]bool // keys already checked for what would not draw: checking one draws it
+	changed   chan struct{}   // a file its command names changed (watchFiles); one waiting is enough
 }
 
 // vetted is what decides whether a key draws whole: its face and its actions' kinds and links, as JSON.
@@ -350,7 +351,10 @@ func (x *ext) launch() (*session, error) {
 	}
 	cmd := exec.Command(argv[0], argv[1:]...) // #nosec G204 -- the person's own command from their private settings file; no shell
 	cmd.Dir = home()
-	cmd.Env = append(os.Environ(), "DECKD_PROTOCOL="+strconv.Itoa(Protocol))
+	cmd.Env = append(os.Environ(), "DECKD_PROTOCOL="+strconv.Itoa(Protocol), "DECKD_EXTENSION_NAME="+x.name)
+	if bin, err := os.Executable(); err == nil {
+		cmd.Env = append(cmd.Env, "DECKD_BIN="+bin)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // its own process group, so what it starts stops with it
 	if err := cmd.Start(); err != nil {
@@ -429,7 +433,7 @@ func (s *session) finish(d time.Duration) error {
 func (x *ext) initialize(ctx context.Context, s *session) (Manifest, error) {
 	ctx, cancel := context.WithTimeout(ctx, x.t.initialize)
 	defer cancel()
-	res, err := s.c.call(ctx, mInitialize, InitializeParams{Protocol: Protocol, Deckd: version.Self().String(), Name: x.name,
+	res, err := s.c.call(ctx, mInitialize, InitializeParams{Capabilities: []string{"pagePolicies", "pageLifecycle", "easelV1"}, Protocol: Protocol, Deckd: version.Self().String(), Name: x.name,
 		Settings: x.settings, Tiles: x.places})
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = fmt.Errorf("no answer to initialize in %s", x.t.initialize)
@@ -466,9 +470,9 @@ func (x *ext) once(ctx context.Context) error {
 		_ = s.finish(x.t.shutdown)
 		return fmt.Errorf("initialize: %w", err)
 	}
+	s.c.notify(mInitialized, struct{}{})
 	x.accept(s.c, m)
 	close(s.c.ready)
-	s.c.notify(mInitialized, struct{}{})
 	go x.keepUp(s.c)
 	select {
 	case err := <-s.read:
@@ -598,8 +602,20 @@ func commandFiles(command []string) map[string]bool {
 // accept takes a manifest: it registers the pages and actions deckd has not seen, and the extension's keys show from
 // now on.
 func (x *ext) accept(c *conn, m Manifest) {
+	for _, p := range x.man.Pages {
+		if !slices.Contains(m.Pages, p) {
+			layout.SetPagePolicy(x.name+":"+p, layout.PagePolicy{})
+			layout.SetStays(x.name+":"+p, false)
+		}
+	}
 	for _, p := range m.Pages {
 		full := x.name + ":" + p
+		policy := layout.PagePolicy{YieldToCall: m.PagePolicies[p].OnCall == "yield"}
+		if m.PageLifecycle {
+			policy.Notify = x.leavePage
+		}
+		layout.SetPagePolicy(full, policy)
+		layout.SetStays(full, false)
 		regMu.Lock()
 		known := pagesReg[full]
 		pagesReg[full] = true
@@ -656,7 +672,8 @@ func (x *ext) accept(c *conn, m Manifest) {
 	x.mu.Lock()
 	x.man, x.c, x.status, x.why = m, c, running, ""
 	x.tiles, x.pages, x.order = map[string][]wire.Key{}, map[PageRef]PageSet{}, nil
-	x.open, x.sent, x.stale, x.bad = PageRef{}, nil, stale, 0
+	x.open, x.suspended, x.sent, x.stale, x.bad = PageRef{}, PageRef{}, nil, stale, 0
+	x.viewSet = false
 	x.mu.Unlock()
 	x.kick()
 }
@@ -683,7 +700,7 @@ func (x *ext) keepUp(c *conn) {
 			state, x.sent = &v, &v
 		}
 		var gone *PageRef
-		if x.open != (PageRef{}) && time.Since(x.drawn) > x.t.pageGone {
+		if !x.man.PageLifecycle && x.open != (PageRef{}) && time.Since(x.drawn) > x.t.pageGone {
 			p := x.open
 			gone, x.open = &p, PageRef{}
 		}
@@ -799,15 +816,22 @@ func (x *ext) pageKeys(page string, s wire.State) (title, state string, keys []w
 		x.mu.Unlock()
 		return title, "NO PAGE", nil
 	}
-	var c *conn
-	if x.open != ref {
-		x.open, c = ref, x.c
+	if x.open != ref && x.c != nil {
+		if x.man.PageLifecycle && x.open != (PageRef{}) {
+			x.c.notify(mPageClose, x.open)
+		}
+		if x.suspended == ref {
+			x.c.notify(mPageResume, pageTransition{PageRef: ref, Reason: "call"})
+		} else {
+			if x.suspended != (PageRef{}) {
+				x.c.notify(mPageClose, x.suspended)
+			}
+			x.c.notify(mPageOpen, ref)
+		}
+		x.open, x.suspended = ref, PageRef{}
 	}
 	ps, ok := x.pages[ref]
 	x.mu.Unlock()
-	if c != nil {
-		c.notify(mPageOpen, ref)
-	}
 	if !ok {
 		return title, "LOADING", nil
 	}
@@ -1119,10 +1143,11 @@ func printable(s string) string {
 
 // Report is what deckd doctor says of one extension.
 type Report struct {
-	Name     string
-	Manifest Manifest
-	Err      error
-	Missing  []string // tiles the grid or the settings' place names that it does not have
+	UnversionedSDK bool
+	Name           string
+	Manifest       Manifest
+	Err            error
+	Missing        []string // tiles the grid or the settings' place names that it does not have
 }
 
 // Check starts each extension in cfg, reads its manifest and stops it: what deckd doctor shows.
@@ -1133,6 +1158,14 @@ func Check(ctx context.Context, cfg *config.Config) []Report {
 		r := Report{Name: x.name}
 		r.Manifest, r.Err = x.probe(ctx)
 		if r.Err == nil {
+			if r.Manifest.SDKVersion == "" {
+				for _, arg := range config.ExpandArgs(x.command) {
+					switch filepath.Ext(arg) {
+					case ".py", ".js", ".ts", ".mjs", ".mts":
+						r.UnversionedSDK = true
+					}
+				}
+			}
 			declareLayouts(x.name, r.Manifest)
 			for _, p := range x.places {
 				if !slices.Contains(r.Manifest.Tiles, p.Tile) {
@@ -1181,4 +1214,30 @@ func vettedOf(k wire.Key) vetted {
 		Tap, Hold, DoubleTap string
 	}{k.Face, actionKey(k.Tap), actionKey(k.Hold), actionKey(k.DoubleTap)})
 	return vetted(b)
+}
+
+type pageTransition struct {
+	PageRef
+	Reason string `json:"reason"`
+}
+
+// Only enqueue a notification on the render path. The script's event loop
+// can be busy or absent without holding up the physical transition.
+func (x *ext) leavePage(e layout.PageEvent) {
+	if e.Kind != "suspend" && e.Kind != "hide" {
+		return
+	}
+	ref := PageRef{Page: strings.TrimPrefix(e.Page, x.name+":"), ID: e.ID}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.c == nil || !x.man.PageLifecycle || x.open != ref {
+		return
+	}
+	if e.Kind == "suspend" {
+		x.suspended = ref
+		x.c.notify(mPageSuspend, pageTransition{PageRef: ref, Reason: e.Reason})
+	} else {
+		x.c.notify(mPageClose, ref)
+	}
+	x.open = PageRef{}
 }

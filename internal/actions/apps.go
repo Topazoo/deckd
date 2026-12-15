@@ -2,10 +2,12 @@ package actions
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/topazoo/deckd/internal/apps"
 	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/engine/live"
 	"github.com/topazoo/deckd/internal/layout"
 )
 
@@ -19,6 +21,7 @@ func init() {
 	Register("callfront", Handler{Effect: Go, Run: callFront})
 	Register("leave", Handler{Effect: Do, Run: leaveCall})
 	Register("settings", Handler{Effect: Go, Run: openSettings})
+	Register("meetingApp", Handler{Effect: Go, Run: openMeetingApp})
 }
 
 // refusedLines says what to turn on when macOS or the app refused, in words for the key.
@@ -35,18 +38,36 @@ func refusedLines(word string) []string {
 // focusTab brings a browser tab forward in its own browser. a.ID is the tab's apps.Tab.Ref: browser, window, tab.
 func focusTab(ctx context.Context, e *Env, a layout.Action) Result {
 	app, w, t, ok := apps.ParseRef(a.ID)
-	if !ok {
+	console := e.Cfg != nil && e.Cfg.Console
+	if !ok || (console || app == "Safari") && (a.TabURL == "" || !apps.GuardsTabURL(app)) {
 		return Result{Word: "NO TAB"}
 	}
 	cmd := []string{osascript, "(focus " + app + " tab " + w + "/" + t + ")"}
 	if e.DryRun {
 		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
 	}
-	if err := apps.FocusTab(ctx, e.Run.Output, app, w, t); err != nil {
-		return Result{Word: "NO TAB", Lines: refusedLines(err.Error()), Cmd: cmd, Out: err.Error()}
+	// Older third-party browser scripts accept only the window and tab.
+	if !apps.GuardsTabURL(app) {
+		a.TabURL = ""
 	}
+	selected, err := apps.SelectTab(ctx, e.Run.Output, app, w, t, a.TabURL)
 	if e.Apps != nil {
 		e.Apps.Refresh("browser")
+	}
+	if errors.Is(err, apps.ErrTabChanged) {
+		return Result{Word: "TAB CHANGED", Cmd: cmd}
+	}
+	if err != nil {
+		return Result{Word: "NO TAB", Lines: refusedLines(err.Error()), Cmd: cmd, Out: err.Error()}
+	}
+	if console {
+		// A browser can report its selected tab while another app remains in front.
+		if selected {
+			if front, err := live.FrontApp(ctx, e.Run.Output); err == nil && front == app {
+				return Result{OK: true, Word: "FOCUSED", Cmd: cmd}
+			}
+		}
+		return Result{OK: true, Word: "REQUEST SENT", Cmd: cmd}
 	}
 	return Result{OK: true, Cmd: cmd}
 }
@@ -90,7 +111,17 @@ func callControl(ctx context.Context, e *Env, a layout.Action) Result {
 	if e.Apps == nil {
 		return Result{Word: "NO CALL", Cmd: cmd}
 	}
-	now, want := callState(e.Apps.State().Call, ctl), a.Want
+	call := e.Apps.State().Call
+	if call.NeedsReload() {
+		return Result{Word: call.Err, Cmd: cmd}
+	}
+	if call.Multiple() {
+		return Result{Word: apps.ErrMultipleCalls.Error(), Cmd: cmd}
+	}
+	if !call.Joined || e.Cfg.Console && (a.ID == "" || a.Want == "") || a.ID != "" && a.ID != call.ID() {
+		return Result{Word: "CALL CHANGED", Cmd: cmd}
+	}
+	now, want := callState(call, ctl), a.Want
 	switch {
 	case now == "":
 		return Result{Word: "CAN'T TELL", Cmd: cmd} // never flip what the deck cannot read (layout's cantTell)
@@ -98,14 +129,28 @@ func callControl(ctx context.Context, e *Env, a layout.Action) Result {
 		want = otherState(ctl, now)
 	case want == now:
 		return Result{OK: true, Word: "ALREADY", Cmd: cmd, Out: "already " + string(ctl) + " " + want}
+	case want != otherState(ctl, now):
+		return Result{Word: "NO CONTROL", Cmd: cmd}
 	}
 	if e.DryRun {
 		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
 	}
-	if err := e.Apps.Press(ctx, ctl); err != nil {
+	if err := e.Apps.PressFor(ctx, call, ctl); err != nil {
 		return Result{Word: err.Error(), Lines: refusedLines(err.Error()), Cmd: cmd, Out: err.Error()}
 	}
 	if ctl == apps.Share && want == "on" {
+		if e.Cfg.Console {
+			return Result{OK: true, Word: "CHECK PICKER", Cmd: cmd, Out: "requested share picker"}
+		}
+		// A browser may still ask for a physical click to open its picker.
+		// Report the request, never claim the screen is already shared.
+		if call.App != "zoom" {
+			word := "CHECK MEET"
+			if call.App == "teams" {
+				word = "CHECK TEAMS"
+			}
+			return Result{OK: true, Word: word, Cmd: cmd, Out: "requested share picker"}
+		}
 		// Zoom opens its picker of what to show; sharing starts when you pick, on the Mac, so there is no state to
 		// wait for here.
 		return Result{OK: true, Word: "PICK IN ZOOM", Cmd: cmd, Out: "opened zoom's share picker"}
@@ -116,8 +161,12 @@ func callControl(ctx context.Context, e *Env, a layout.Action) Result {
 	for {
 		c := e.Apps.State().Call
 		switch {
+		case c.Multiple():
+			return Result{Word: apps.ErrMultipleCalls.Error(), Cmd: cmd}
 		case c.App == "":
 			return Result{Word: "CALL ENDED", Cmd: cmd}
+		case c.ID() != call.ID():
+			return Result{Word: "CALL CHANGED", Cmd: cmd}
 		case callState(c, ctl) == want:
 			return Result{OK: true, Word: "DONE", Cmd: cmd, Out: string(ctl) + " " + want}
 		case !time.Now().Before(deadline):
@@ -137,17 +186,7 @@ func callControl(ctx context.Context, e *Env, a layout.Action) Result {
 
 // callState is a call control's state as last read: "on" or "off" (mic, camera), "up" or "down" (hand), "" unread.
 func callState(c apps.Call, ctl apps.Control) string {
-	switch ctl {
-	case apps.Mic:
-		return c.Mic
-	case apps.Cam:
-		return c.Cam
-	case apps.Hand:
-		return c.Hand
-	case apps.Share:
-		return c.Share
-	}
-	return ""
+	return c.StateOf(ctl)
 }
 
 func otherState(ctl apps.Control, s string) string {
@@ -163,21 +202,27 @@ func otherState(ctl apps.Control, s string) string {
 }
 
 func leaveCall(ctx context.Context, e *Env, a layout.Action) Result {
-	return pressCall(ctx, e, apps.Leave)
-}
-
-func pressCall(ctx context.Context, e *Env, ctl apps.Control) Result {
-	cmd := []string{"(call " + string(ctl) + ")"}
+	cmd := []string{"(call leave)"}
 	if e.Apps == nil {
 		return Result{Word: "NO CALL", Cmd: cmd}
+	}
+	c := e.Apps.State().Call
+	if c.NeedsReload() {
+		return Result{Word: c.Err}
+	}
+	if c.Multiple() {
+		return Result{Word: apps.ErrMultipleCalls.Error(), Cmd: cmd}
+	}
+	if !c.Joined || !c.Leave || e.Cfg.Console && a.ID == "" || a.ID != "" && a.ID != c.ID() {
+		return Result{Word: "CALL CHANGED", Cmd: cmd}
 	}
 	if e.DryRun {
 		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
 	}
-	if err := e.Apps.Press(ctx, ctl); err != nil {
+	if err := e.Apps.PressFor(ctx, c, apps.Leave); err != nil {
 		return Result{Word: err.Error(), Lines: refusedLines(err.Error()), Cmd: cmd, Out: err.Error()}
 	}
-	return Result{OK: true, Cmd: cmd}
+	return Result{OK: true, Word: "REQUEST SENT", Cmd: cmd}
 }
 
 // callFront brings the call forward: the meeting's browser tab, or Zoom.
@@ -186,17 +231,43 @@ func callFront(ctx context.Context, e *Env, a layout.Action) Result {
 		return Result{Word: "NO CALL"}
 	}
 	c := e.Apps.State().Call
+	if c.NeedsReload() {
+		return Result{Word: c.Err}
+	}
+	if c.Multiple() {
+		return Result{Word: apps.ErrMultipleCalls.Error()}
+	}
+	if e.Cfg.Console && a.ID == "" || a.ID != "" && a.ID != c.ID() {
+		return Result{Word: "CALL CHANGED"}
+	}
 	switch c.App {
 	case "meet", "teams":
-		t, ok := e.Apps.CallTab()
+		if c.Focus && c.Browser == "" {
+			if e.DryRun {
+				return Result{OK: true, Word: "DRY RUN"}
+			}
+			if err := e.Apps.PressFor(ctx, c, apps.Focus); err != nil {
+				return Result{Word: err.Error()}
+			}
+			return Result{OK: true, Word: "SENT"}
+		}
+		if !e.DryRun && c.Joined {
+			if err := e.Apps.VerifyCall(ctx, c); err != nil {
+				return Result{Word: err.Error()}
+			}
+		}
+		t, ok := e.Apps.CallTabFor(c)
 		if !ok {
 			return Result{Word: "NO TAB"}
 		}
-		return focusTab(ctx, e, layout.Action{ID: t.Ref()})
+		return focusTab(ctx, e, layout.Action{ID: t.Ref(), TabURL: t.URL})
 	case "zoom":
 		cmd := []string{open, "-a", "zoom.us"}
 		if e.DryRun {
 			return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
+		}
+		if err := e.Apps.VerifyCall(ctx, c); err != nil {
+			return Result{Word: err.Error()}
 		}
 		if out, err := e.Run.Output(ctx, open, "-a", "zoom.us"); err != nil {
 			return Result{Word: "FAILED", Cmd: cmd, Out: string(out)}
@@ -210,6 +281,29 @@ func callFront(ctx context.Context, e *Env, a layout.Action) Result {
 var settingsPanes = map[string]string{
 	"accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
 	"automation":    "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
+	"sound":         "x-apple.systempreferences:com.apple.Sound-Settings.extension",
+	"camera":        "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
+	"screen":        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+}
+
+// Open only the meeting utilities named by these fixed keys. No address,
+// invocation flags or application path can come from a meeting or a page.
+func openMeetingApp(ctx context.Context, e *Env, a layout.Action) Result {
+	bundle := map[string]string{"calendar": "com.apple.iCal", "notes": "com.apple.Notes", "zoom": "us.zoom.xos"}[a.Text]
+	if bundle == "" {
+		return Result{Word: "NO APP"}
+	}
+	cmd := []string{open, "-b", bundle}
+	if e.DryRun {
+		return Result{OK: true, Word: "DRY RUN", Cmd: cmd}
+	}
+	if out, err := e.Run.Output(ctx, open, cmd[1:]...); err != nil {
+		if a.Text == "zoom" {
+			return openURL(ctx, e, layout.Action{URL: "https://zoom.us/join"})
+		}
+		return Result{Word: "NO APP", Cmd: cmd, Out: string(out)}
+	}
+	return Result{OK: true, Word: "OPENED", Cmd: cmd}
 }
 
 func openSettings(ctx context.Context, e *Env, a layout.Action) Result {
@@ -233,10 +327,28 @@ func openTab(ctx context.Context, e *Env, u string) (Result, bool) {
 	if e.Apps == nil || !e.Cfg.OpensInBrowser(u) {
 		return Result{}, false
 	}
-	t, ok := apps.TabFor(e.Apps.State().Browser, u)
+	b := e.Apps.State().Browser
+	if e.Cfg.Console {
+		// A refused browser keeps old rows. Exclude those before ranking so a
+		// fresh matching tab in a different browser can still win.
+		fresh := make(map[string]bool)
+		now := e.now()
+		for _, r := range b.Browsers {
+			fresh[r.App] = r.Running && r.Err == "" && !r.At.IsZero() && !r.At.After(now) &&
+				now.Sub(r.At) <= 35*time.Second && apps.GuardsTabURL(r.App)
+		}
+		tabs := b.Tabs[:0]
+		for _, t := range b.Tabs {
+			if fresh[t.App] {
+				tabs = append(tabs, t)
+			}
+		}
+		b.Tabs = tabs
+	}
+	t, ok := apps.TabFor(b, u)
 	if !ok {
 		return Result{}, false
 	}
-	r := focusTab(ctx, e, layout.Action{ID: t.Ref()})
+	r := focusTab(ctx, e, layout.Action{ID: t.Ref(), TabURL: t.URL})
 	return r, r.OK
 }

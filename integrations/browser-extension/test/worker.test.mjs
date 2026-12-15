@@ -72,11 +72,11 @@ function worker ({ stored = { id: ID, key: KEY }, zeros = false } = {}) {
   ctx.self = ctx
   vm.runInNewContext(src, ctx)
   // tab is a call tab's content script: it connects, then reports the call.
-  function tab (id) {
+  function tab (id, name = 'call-v5') {
     const pressed = []
     let onMsg
     onConnect({
-      name: 'call',
+      name,
       sender: { tab: { id } },
       postMessage: m => pressed.push(m),
       onMessage: { addListener: f => { onMsg = f } },
@@ -157,8 +157,8 @@ test('with the shared vector it pairs, then reports and takes presses', async ()
   assert.deepEqual(s.sent[1], { type: 'auth', proof: 'HcUNxV3KQ1b9fCKeE_xsemsZAfOMoCk96HpVDE5uBKc' })
   assert.equal(s.sent[2].type, 'state')
   assert.equal(s.sent[2].url, CALL.url)
-  s.hear({ type: 'press', control: 'mic' })
-  assert.equal(JSON.stringify(t.pressed), '[{"type":"press","control":"mic"}]') // made in the worker's realm
+  s.hear({ type: 'press', control: 'mic', session: s.sent[2].session, url: CALL.url, from: CALL.mic })
+  assert.equal(JSON.stringify(t.pressed), '[{"type":"press","control":"mic","url":"https://meet.google.com/abc-defg-hij","from":"on"}]') // made in the worker's realm
   assert.deepEqual(w.badges.at(-1), '')
 })
 
@@ -173,6 +173,39 @@ test('a deckd that does not keep its id makes it forget the pairing and ask for 
   assert.equal(s.closed, true)
   assert.equal(w.store.pairing, undefined)
   assert.equal(w.badges.at(-1), 'PAIR')
+})
+
+test('paired share and focus commands are bound to the reporting call', async () => {
+  const w = worker({ zeros: true })
+  const focused = []
+  w.ctx.chrome.tabs.update = async id => { focused.push(id); return { windowId: 24 } }
+  w.ctx.chrome.windows = { update: async id => focused.push(id) }
+  const t = w.tab(5)
+  const s = await until(() => w.sockets[0])
+  s.open()
+  s.hear({ type: 'hello', nonce: 'B'.repeat(22), proof: 'FhvKFHdTsP_N6UkqhOuaM09Ld0jR6E9RL7-0b6yD-C4' })
+  await until(() => s.sent[2])
+  t.say({ ...CALL, share: 'off' })
+  assert.equal(s.sent.at(-1).focus, true)
+  assert.equal(s.sent.at(-1).share, 'off')
+  const start = { type: 'press', control: 'share', url: CALL.url, from: 'off' }
+  s.hear({ ...start, session: s.sent.at(-1).session, url: CALL.url + 'x' })
+  s.hear({ ...start, session: s.sent.at(-1).session, from: 'on' })
+  s.hear({ type: 'press', control: 'share' })
+  s.hear({ type: 'press', control: 'focus', url: CALL.url + 'x' })
+  assert.deepEqual(t.pressed, [])
+  assert.deepEqual(focused, [])
+  s.hear({ ...start, session: s.sent.at(-1).session })
+  await until(() => t.pressed[0])
+  assert.deepEqual({ ...t.pressed[0] }, start)
+  assert.deepEqual(focused, [5, 24])
+  s.hear({ type: 'press', control: 'focus', url: CALL.url, session: s.sent.at(-1).session, id: 999 })
+  await settle()
+  assert.deepEqual(focused, [5, 24, 5, 24])
+  t.say({ ...CALL, joined: false, leave: false, share: 'on' })
+  assert.equal(s.sent.at(-1).share, '')
+  s.hear({ type: 'press', control: 'mic' })
+  assert.equal(t.pressed.length, 1)
 })
 
 test('with no pairing it opens no connection, shows PAIR, and its install opens the pairing page', async () => {
@@ -293,4 +326,58 @@ test('deckd closing right after paired still leaves the page saying paired, neve
   const words = p.heard.map(m => m.type)
   assert.deepEqual(words.filter(x => x !== 'code'), ['paired'])
   assert.deepEqual(w.store.pairing, { id, key: deck.key })
+})
+
+
+test('two joined tabs block dispatch, and a recycled tab cannot inherit an earlier press', async () => {
+  const w = worker({ zeros: true })
+  const a = w.tab(1)
+  const s = await until(() => w.sockets[0])
+  s.open()
+  s.hear({ type: 'hello', nonce: 'B'.repeat(22), proof: 'FhvKFHdTsP_N6UkqhOuaM09Ld0jR6E9RL7-0b6yD-C4' })
+  await until(() => s.sent[2])
+  const request = { type: 'press', control: 'mic', url: CALL.url, from: 'on', session: s.sent.at(-1).session }
+  const b = w.tab(2)
+  assert.equal(s.sent.at(-1).ambiguous, true)
+  s.hear(request)
+  assert.deepEqual(a.pressed, [])
+  assert.deepEqual(b.pressed, [])
+  b.say({ ...CALL, joined: false, leave: false })
+  assert.equal(s.sent.at(-1).session, request.session)
+  s.hear(request)
+  assert.equal(a.pressed.length, 1)
+  const replacement = w.tab(1)
+  assert.notEqual(s.sent.at(-1).session, request.session)
+  a.say(CALL)
+  s.hear(request)
+  s.hear({ ...request, session: undefined })
+  assert.deepEqual(replacement.pressed, [])
+  s.hear({ ...request, session: s.sent.at(-1).session })
+  assert.equal(replacement.pressed.length, 1)
+})
+
+
+test('a reloaded worker only observes a 0.4.1 content script until the page refreshes', async () => {
+  const w = worker({ zeros: true })
+  const old = w.tab(1, 'call')
+  const s = await until(() => w.sockets[0])
+  s.open()
+  s.hear({ type: 'hello', nonce: 'B'.repeat(22), proof: 'FhvKFHdTsP_N6UkqhOuaM09Ld0jR6E9RL7-0b6yD-C4' })
+  await until(() => s.sent[2])
+  const report = s.sent.at(-1)
+  assert.equal(report.reloadTab, true)
+  assert.equal(report.joined, true)
+  for (const control of ['mic', 'cam', 'hand', 'leave', 'focus', 'share']) {
+    s.hear({ type: 'press', control, session: report.session, url: CALL.url, from: CALL[control] })
+  }
+  assert.deepEqual(old.pressed, [])
+  const current = w.tab(1)
+  const session = s.sent.at(-1).session
+  assert.equal(s.sent.at(-1).reloadTab, false)
+  assert.notEqual(session, report.session)
+  s.hear({ type: 'press', control: 'mic', session, url: CALL.url })
+  s.hear({ type: 'press', control: 'mic', session, from: 'on' })
+  assert.deepEqual(current.pressed, [])
+  s.hear({ type: 'press', control: 'mic', session, url: CALL.url, from: 'on' })
+  assert.equal(current.pressed.length, 1)
 })

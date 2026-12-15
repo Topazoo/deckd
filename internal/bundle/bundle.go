@@ -24,7 +24,7 @@ import (
 const (
 	PluginUUID = "com.topazoo.deckd"
 	ActionUUID = PluginUUID + ".tile"
-	Version    = "0.2.0.0"
+	Version    = "0.3.0.0"
 	// ProfileName is the profile the plugin bundles, as its manifest names it: profiles/deckd.streamDeckProfile in the
 	// plugin folder. The app switches a device only to a profile its plugin's manifest lists, never to one imported by
 	// hand (Elgato's SDK, switchToProfile), so the deck asks for this one when it starts to a device showing none of

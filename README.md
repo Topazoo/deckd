@@ -1,5 +1,7 @@
 # deckd
 
+[Install on macOS](#install) · [Console layout](docs/console.md) · [Draw with Claude Code or Codex](docs/easel.md#local-client-configuration) · [Build your own keys](EXTENDING.md)
+
 deckd runs an Elgato Stream Deck MK.2 as a live panel for development work on a Mac. It shows what needs you now
 and makes the usual next step one press:
 
@@ -25,8 +27,8 @@ keys and pages. It is early software, used daily by its author, macOS only, and 
 
 ## What you see
 
-Every picture on this page is drawn by deckd's own code from an invented day, so it is what the device shows
-([how](#see-it-without-a-device)).
+These examples show the classic layout with [sample data](#see-it-without-a-device).
+For the dashboard with **Waiting**, **Macros** and **Tools**, see [Console](docs/console.md).
 
 ### Home
 
@@ -145,42 +147,51 @@ show status and copy commands.
 
 ## Install
 
-With [Homebrew](https://brew.sh):
+### Install with Homebrew
+
+For the dashboard in the demo, use a release with Console support (0.3.0 or later).
+Check the installed version before choosing a layout.
 
 ```sh
 brew tap topazoo/deckd
 brew trust --formula topazoo/deckd/deckd   # Homebrew loads formulae from other taps only once trusted
 brew install topazoo/deckd/deckd
-deckd install -yes                         # builds the Stream Deck plugin around deckd and copies it into the app
+deckd --version
+deckd install -console -yes
 ```
 
-The formula builds deckd from its tagged source with Go. Run `deckd install -yes` again after each `brew upgrade`.
+**Quit and reopen the Stream Deck app**, then accept the deckd profile if prompted. Run `deckd doctor`
+to check the plugin. You can also try `deckd preview` without the hardware.
 
-Or from source:
+`-console` sets up the 15-key dashboard and Easel only when there's no settings file. If you already
+have one, [merge the Console layout](docs/console.md#existing-settings) to keep your other settings.
+For the classic layout on a new Mac, use `deckd install -yes`.
+
+After `brew upgrade topazoo/deckd/deckd`, run `deckd install -yes` again and restart the Stream Deck app.
+Your layout stays in place. [Chat integrations](docs/easel.md#local-client-configuration),
+[call permissions](#permissions-macos-will-ask-for) and [merge permissions](docs/settings.md) are separate choices.
+
+### Build from source
 
 ```sh
 git clone https://github.com/Topazoo/deckd && cd deckd
-go build -trimpath -o bin/deckd ./cmd/deckd
-bin/deckd install -yes      # builds the plugin around bin/deckd and copies it into the app's plugin folder
+./scripts/build-console-macos.sh
+bin/deckd-console install -console -yes
 ```
 
-`bin/deckd bundle` writes the plugin and its profile to `dist` instead, to look at or to copy by hand.
+Restart the Stream Deck app. Use `bin/deckd-console` in place of `deckd` for the commands below.
+By default, `install` builds the plugin around the executable you ran. To install a prebuilt bundle,
+use `deckd install -from dist/com.topazoo.deckd.sdPlugin -yes` after `deckd bundle`.
 
-Either way, quit and reopen the Stream Deck app. The plugin carries its own profile: the first time deckd starts with none
-of its keys on the device, it asks the app to show that profile, and the app asks you once to install it.
-`bin/deckd doctor` checks the setup and prints what is missing; `bin/deckd preview` draws the deck in a browser
-window without the hardware.
+### First launch
 
-The deck draws only while the device shows a profile holding its keys: on any other profile the Stream Deck app never
-tells deckd its keys are there. When a 5 x 3 Stream Deck shows none of them 30 seconds after it connects, deckd asks
-the app for its profile, once each time the app starts deckd; a profile you pick yourself after that stays, also when
-deckd starts itself again (after a settings change or a new time zone), so it never takes the deck back from a profile
-you or a Smart Profile chose. If the keys stay
-dark, pick deckd in the profile menu at the top of the Stream Deck window, and make it the default profile: the app
-goes back to its default profile whenever the app in front has no profile of its own, so another default takes the
-deck from deckd each time you change apps. `bin/deckd doctor` says which profile the app has set for the device and
-which profile is the default, and `~/.deckd/deckd.log` says when deckd's keys appear and go.
-`dist/deckd.streamDeckProfile` is the same profile, to import by hand with a double-click.
+deckd draws only when its keys are visible. If none appear within 30 seconds of connecting the deck,
+deckd asks the app for its profile once. It respects later profile changes, including Smart Profiles.
+If the keys stay dark, select **deckd** in the Stream Deck app's profile menu. Make it the default
+to return to deckd whenever the foreground app has no profile of its own.
+
+`deckd doctor` reports the current and default profiles. `~/.deckd/deckd.log` records when the keys
+appear and disappear. For manual import, run `deckd bundle` and double-click `dist/deckd.streamDeckProfile`.
 
 ### deckd and your other profiles
 
@@ -208,15 +219,36 @@ deckd runs inside the Stream Deck app, so macOS asks on the app's behalf:
 | Slack | none | the unread badge comes from the Dock; channels open through `slack://` links |
 | Granola | none | macOS's audio system says which apps take audio input (macOS 14.2 and later); a recording starts with Granola's own `granola://` link |
 
-Meet and Teams run inside a browser tab, where AppleScript cannot see their buttons. The small extension in
-`integrations/browser-extension` reads and presses them and talks to deckd on 127.0.0.1 only, after the two prove they
-share a key. `deckd install -yes` writes it to `~/.deckd/browser-extension`; load that folder unpacked in each browser
-you join calls from (`dia://extensions`, `chrome://extensions`; see its README), then pair each once: its page shows
-six digits, the deck's bottom-right key shows the same, and a hold on that key pairs it. Until it reports, a Meet meeting open in the browser
-gets one key, GO TO MEET (NO DECK EXTENSION), which brings its tab forward so you can mute there, and
-`bin/deckd doctor` says whether the extension has reached the deck since it started.
+For Meet and Teams in Chromium browsers, load `~/.deckd/browser-extension` unpacked in each browser
+you use. Both install options write the files. After an upgrade, reload the extension.
+To pair, match the six digits in the browser with the key under **Meeting → Setup** in Console
+or the bottom-right key on classic Home. Hold the matching key to confirm. `deckd doctor` reports
+whether the extension has connected. See the [browser setup guide](integrations/browser-extension/README.md).
+
+## Easel and optional Console
+
+Turn on `"easel": true` in your settings to use the [drawing service](docs/easel.md) with your
+existing grid. An optional `easel` tile opens the local library. The [Console dashboard](docs/console.md)
+is a separate opt-in that includes Easel, meeting controls and live integrations.
+
+![Custom orbital relay with three live measurements and tap targets](docs/media/easel-relay.png)
+
+One display-only language supports freehand paths, polygons, curves, arcs, text, live values and
+tappable child views. [Claude Code and Codex](integrations/deck-easel/SKILL.md) share it with
+[Python](sdk/python/README.md), [JavaScript and TypeScript](sdk/typescript/README.md) and
+[Go](deck/easel/easel.go). A drawing can update in the background during a meeting. Extension pages
+can [yield to a call](EXTENDING.md) before their first frame, even if a script is busy.
 
 ## Make it yours
+
+For a Homebrew build of 0.3.0 or later, find the [SDKs](sdk/), demo widgets and [extension guide](EXTENDING.md) here.
+
+```sh
+share="$(brew --prefix topazoo/deckd/deckd)/share/deckd"
+ls "$share/sdk" "$share/examples/tour"
+```
+
+Copy an example into your own project before editing it. Homebrew replaces package files on upgrade.
 
 ### Settings
 

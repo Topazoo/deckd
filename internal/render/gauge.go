@@ -456,7 +456,7 @@ func (d *drawer) levels(k face.Key) {
 	if titled && k.Col == 0 && k.Row == 0 {
 		d.gaugeTitle(k.Name, k.Mark, wordCol)
 	}
-	if state && k.Row == tall-1 && k.Col == wide/2 {
+	if state && k.Row == tall-1 && (k.Console || k.Col == wide/2) {
 		d.bottomLine(k.State, wordCol)
 	}
 	if k.Mark != "" && k.Row == 0 && k.Col == wide-1 {

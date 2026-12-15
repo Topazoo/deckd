@@ -293,7 +293,12 @@ func (p *Poller) reads() []read {
 			changed := p.readAWS(ctx, now)
 			return changed, p.awsNext()
 		}},
-		{name: "mic", run: func(ctx context.Context, now time.Time) (bool, time.Duration) { return p.readMic(ctx), micEvery }},
+		{name: "mic", run: func(ctx context.Context, now time.Time) (bool, time.Duration) {
+			if p.cfg.Console {
+				return p.readMic(ctx), 2 * time.Second
+			}
+			return p.readMic(ctx), micEvery
+		}},
 		{name: "granola", run: func(ctx context.Context, now time.Time) (bool, time.Duration) {
 			return p.readGranola(ctx, now), granolaEvery
 		}},

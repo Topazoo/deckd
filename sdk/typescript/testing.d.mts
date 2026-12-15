@@ -51,6 +51,8 @@ export interface Harness {
   tile(name: string, deck?: Record<string, unknown>): Drawn;
   /** The page, opened and drawn now for deck; args are what a key's opens gives a page for one of many things. */
   page(name: string, deck?: Record<string, unknown>, args?: Record<string, string | number | boolean>): DrawnPage;
+  /** Suspend, resume or close a page by its original name and arguments. */
+  lifecycle(event: "suspend" | "resume" | "close", page: string, args?: Record<string, string | number | boolean>, reason?: string): void;
   /** Presses a key as deckd does and gives the word it answered; a press your code failed throws. */
   press(key: Drawn, how?: { hold?: boolean; double?: boolean }): Promise<string>;
   /** Runs each function given to every() once, then draws the keys again. */

@@ -1,0 +1,9 @@
+{
+  "console": true,
+  "callRow": -1,
+  "grid": [
+    ["consoleagents", "consoleclaude", "consolecodex", "consolemacros", "consoleusage"],
+    ["consoleslack", "consolemeeting", "consolegithub", "consolebrowsers", "consoletools"],
+    ["consoleaws", "consoledocker", "consolefun", "consolecamera", "consolemic"]
+  ]
+}

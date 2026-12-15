@@ -237,13 +237,21 @@ func home(in Input) [N]Key {
 			}
 		}
 	}
-	for _, p := range callRowKeys(in) {
-		k[p.at] = p.key
+	if in.Cfg.Console && in.Mem != nil && in.Mem.ReducedHome {
+		reduceHome(in, &k)
+	}
+	if !in.Cfg.Console {
+		for _, p := range callRowKeys(in) {
+			k[p.at] = p.key
+		}
 	}
 	// A browser waiting to pair takes the bottom right while it waits (2 minutes at most): the pairing was asked for in
 	// that browser just then, and its page says where to look.
 	if p, ok := pairKey(in); ok {
-		k[N-1] = p
+		// Console pairing is explicit in Meeting → Setup, never a takeover.
+		if !in.Cfg.Console {
+			k[N-1] = p
+		}
 	}
 	return k
 }

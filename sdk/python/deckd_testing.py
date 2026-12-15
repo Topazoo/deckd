@@ -98,6 +98,7 @@ class Harness:
         self._every, ext._every = list(ext._every), []  # every() runs on tick(), not on a clock
         self._id = 0
         self.manifest: dict = self._request("initialize", {"protocol": deckd.PROTOCOL, "deckd": "test", "name": name,
+                                                           "capabilities": ["pagePolicies", "pageLifecycle"],
                                                            "settings": settings or {}, "tiles": []})
         ext._cache = tempfile.mkdtemp(prefix="deckd-testing-")  # pictures it writes stay out of your home folder
         weakref.finalize(self, shutil.rmtree, ext._cache, True)
@@ -124,6 +125,28 @@ class Harness:
         with _as_deckd(self.ext):
             self.ext._handle({"method": "page/open", "params": {"page": name, "id": page_id}})
         return DrawnPage(self._last("page/set", lambda p: p.get("page") == name and p.get("id", "") == page_id))
+
+    def suspend(self, name: str, **args: Any) -> None:
+        """Simulate the host yielding this page to a call."""
+        self._event("suspend", name, args)
+
+    def resume(self, name: str, **args: Any) -> DrawnPage:
+        """Simulate reopening this page after a call."""
+        page_id = self._event("resume", name, args)
+        return DrawnPage(self._last("page/set", lambda p: p.get("page") == name and p.get("id", "") == page_id))
+
+    def close(self, name: str, **args: Any) -> None:
+        """Simulate leaving a page."""
+        self._event("close", name, args)
+
+    def _event(self, event: str, name: str, args: dict) -> str:
+        if name not in self.ext.pages:
+            raise KeyError(name)
+        page_id = json.dumps(args, sort_keys=True) if args else ""
+        params = {"page": name, "id": page_id, "reason": "call" if event != "close" else ""}
+        with _as_deckd(self.ext):
+            self.ext._handle({"method": "page/" + event, "params": params})
+        return page_id
 
     def press(self, key: Any, hold: bool = False, double: bool = False) -> str:
         """Presses a key that tile() or page() gave, as deckd does (a tap, a hold, or a double tap), and gives the
@@ -178,7 +201,7 @@ def _as_deckd(ext: deckd.Extension, run: Optional[Callable] = None) -> Any:
     """While your code runs, deckd's own names (deckd.settings, deckd.refresh, deckd.tile...) are this extension's, as
     they are when deckd runs your file; after, they are what they were."""
     names = {"tile": ext.tile, "page": ext.page, "on_start": ext.on_start, "every": ext.every, "home": ext.home,
-             "refresh": ext.refresh, "settings": ext.settings}
+             "refresh": ext.refresh, "settings": ext.settings, "easel": ext.easel}
     if run is not None:
         names["run"] = run
     saved = {n: getattr(deckd, n) for n in names}
@@ -196,6 +219,7 @@ def load(path: str, settings: Optional[dict] = None) -> Harness:
     at once while the file runs, and the file's keys go to a fresh extension, so each load starts clean."""
     path = os.path.abspath(path)
     ext = deckd.Extension()
+    ext.easel._capabilities = frozenset()  # even top-level code in the example must not publish a live drawing
     run_was = deckd.Extension.run
     deckd.Extension.run = lambda self, *a, **k: None  # an extension of its own, run at the end of the file, too
     try:

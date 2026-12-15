@@ -50,14 +50,22 @@ In your settings (`~/.config/deckd/config.json`):
   argument is your home folder. Name the program by its full path: the Stream Deck app starts deckd with a short
   PATH. `command -v python3` in Terminal prints the full path.
 - `settings` is any JSON object. The extension gets it as it starts, in `initialize`.
-- deckd starts it in your home folder, with deckd's own environment and `DECKD_PROTOCOL=1`.
+- deckd starts it in your home folder with its own environment, `DECKD_PROTOCOL=1` and
+  `DECKD_EXTENSION_NAME` set to the extension's name. When the executable path is available,
+  `DECKD_BIN` points to the running host's binary for [Easel requests](#easel-requests).
 - A change to the settings starts deckd again, and with it every extension.
 
-`deckd doctor` starts each extension once, reads what it adds and stops it:
+`deckd doctor` starts each extension once, reads its manifest and stops it. This example declares one call policy.
 
 ```text
-ok   extension        counter: protocol 1, version 1.0.0; tiles count; pages count; actions add (go), reset (do)
+ok   extension        counter: protocol 1, version 1.0.0; tiles count; pages count; actions add (go), reset (do); SDK 0.3.0; page lifecycle; call policies 1
 ```
+
+The extension's `version` and its library's `sdkVersion` are independent. When the reported SDK differs from
+the bundled one, the report lists both. Older libraries can omit the SDK version. Check the copy beside the
+extension, especially if you have several copies of `deckd.py` or `deckd.mjs`. Update the matching SDK files
+from the same deckd release, preserve your script and settings, then restart the extension. A version
+difference alone does not prevent startup.
 
 ## Messages
 
@@ -67,47 +75,64 @@ extension's standard input and reads its standard output. What it prints on stan
 
 | Method | Sent by | Kind | What it carries | Answer |
 | --- | --- | --- | --- | --- |
-| `initialize` | deckd | request | deckd's protocol and version, the extension's name, settings and tiles in the grid | the manifest: what it adds |
+| `initialize` | deckd | request | protocol, version, capabilities, name, settings and tiles in the grid | extension manifest |
 | `initialized` | deckd | notification | nothing | |
 | `tiles/set` | extension | notification | a tile's keys | |
 | `page/open` | deckd | notification | one of its pages is on show | |
 | `page/set` | extension | notification | a page's title, line and keys | |
+| `page/suspend` | deckd | notification | a meeting interrupted this page instance | |
+| `page/resume` | deckd | notification | the user returned to the suspended instance | |
 | `page/close` | deckd | notification | that page is no longer on show | |
 | `state` | deckd | notification | what it subscribed to, when it changes | |
 | `action/run` | deckd | request | one of its actions, after deckd's checks | what happened |
 | `shutdown` | deckd | request | nothing | `null` |
 
-deckd answers any request from an extension with error -32601: it takes notifications only.
+On this channel deckd accepts notifications and replies to its own requests. A request initiated by the
+extension receives error `-32601`.
 
 ### initialize
 
 The first message. Answer within 10 seconds.
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1,"deckd":"v1.2.3, commit 24990bb39b35, sha256 a31362f60e9c6589","name":"counter","settings":{"start":10},"tiles":[{"tile":"count","places":1}]}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1,"deckd":"v0.3.0","capabilities":["pagePolicies","pageLifecycle","easelV1"],"name":"counter","settings":{"start":10},"tiles":[{"tile":"count","places":1}]}}
 ```
 
-`tiles` are its tiles the grid names, with how many places each has (a name repeated in the grid gets more). The
-answer is the manifest:
+`tiles` gives each tile's name and the number of places it occupies in the grid. `capabilities` lists the
+features the host supports. Treat a missing list as empty and ignore unknown entries.
+
+| Host capability | What the extension can use |
+| --- | --- |
+| `pagePolicies` | A registration-time policy for each named page |
+| `pageLifecycle` | Immediate page transitions, including suspension and resumption |
+| `easelV1` | The local Easel CLI. Use `status` to check whether a device can accept drawings now. |
+
+Answer with a manifest. This example opts in to meeting priority and lifecycle events.
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"protocol":1,"version":"1.0.0","tiles":["count"],"pages":["count"],"actions":[{"kind":"add","effect":"go"},{"kind":"reset","effect":"do"}],"subscribe":["chats"]}}
+{"jsonrpc":"2.0","id":1,"result":{"protocol":1,"version":"1.0.0","sdkVersion":"0.3.0","tiles":["count"],"pages":["count"],"pagePolicies":{"count":{"onCall":"yield"}},"pageLifecycle":true,"actions":[{"kind":"add","effect":"go"},{"kind":"reset","effect":"do"}],"subscribe":["chats"]}}
 ```
 
 | Field | What it is |
 | --- | --- |
 | `protocol` | the version it speaks: 1. deckd stops an extension that speaks another |
 | `version` | its own version, for `deckd doctor` |
+| `sdkVersion` | optional version of the library loaded by this extension |
 | `tiles`, `pages` | its tiles and pages, each named once: lower-case letters, digits and dashes, at most 32 |
+| `pagePolicies` | Optional map keyed by a name from `pages`, without the extension prefix. The only accepted policy is `{"onCall":"yield"}`. Omit a page to keep ordinary navigation. |
+| `pageLifecycle` | Set `true` to receive transition notifications for all pages of this extension. Omission retains the legacy close timer. |
 | `more` | those of its tiles MORE lists after its own keys, for a key that needs no spot on home: the tile's first key, unless the grid puts the tile on home |
 | `actions` | its kinds of action, named the same way, each with its `effect`: `go` for one that opens, brings forward or copies, which a tap may run; `do` for one that changes something, which only a completed hold runs |
 | `replaces` | its tiles in the spot of deckd's keys on the home deckd lays out (no grid in the settings): `{"radar": "plans"}`, or `"blank"` for the first empty spot. The settings' `place`, `grid` and `layouts` win |
 | `layouts` | screens laid out in its code: `"home"`, as rows of tile names (its own as `<name>:<tile>`), and its pages by their own names, as rows of `back`, `title`, the page's keys by name (the part of a key's `id` after `<page>/`, or the whole `id`), `blank` for a key left empty, and `""` for a spot its other keys fill in reading order; each 3 rows of 5. The settings' `layouts` for a screen win |
 | `subscribe` | what it wants of deckd's state, any of: `chats`, `pullRequests`, `commands`, `usage`, `aws`, `call`, `granola`, `slack`, `badges`, `tabs`, `meetings`, `mac` (see [state](#state)) |
 
-Then deckd sends `initialized`, and the extension's keys show. Send keys only after the answer: deckd does not yet
-know the extension's tiles before it, so it drops any keys that come earlier and counts each toward the 100 lines that
-stop an extension (below).
+The Python and JavaScript SDKs return initialization error `-32602` if a requested call policy or
+suspend/resume callback requires a missing capability. A custom client that depends on the same guarantees
+should also reject an unsupported host. Legacy show/hide callbacks can use open/close alone.
+
+After accepting the manifest, deckd sends `initialized`. Send keys only after registration. The host drops
+early messages and counts them toward the 100 invalid lines that stop an extension.
 
 ### Keys: tiles/set and page/set
 
@@ -218,20 +243,76 @@ path next to your script and send it in full. The libraries export these sizes (
 
 ### page/open and page/close
 
-When one of its pages comes on show, deckd sends `page/open`; answer with `page/set` for that page and id. Until then
-the page shows LOADING. A page goes home a minute after the last press; `"stay": true` in its `page/set` keeps it on
-show until a press leaves it, for a dashboard or a timer.
+When a page comes into view, deckd sends `page/open`. Reply with `page/set` for that page and ID. A page
+without cached keys shows LOADING. Normally a minute of inactivity returns to Home. Use `"stay": true`
+in `page/set` to keep a dashboard or timer open outside calls. A call overrides that idle preference.
+Only the registration policy `onCall: "yield"` requests immediate interruption.
 
 ```json
 {"jsonrpc":"2.0","method":"page/open","params":{"page":"count"}}
 {"jsonrpc":"2.0","method":"page/set","params":{"page":"count","title":"COUNTER","state":"1 CHATS WAIT","keys":[{"face":{"icon":"plus-circle","words":"ADD ONE"},"tap":{"kind":"add"},"id":"add"},{"face":{"icon":"clock-counter-clockwise","words":"RESET","state":"HOLD 1 SECOND"},"hold":{"kind":"reset"},"id":"reset"}]}}
 ```
 
-`page/close` comes a second after the page was last drawn. Keep a page fresh between the two.
+Without `pageLifecycle`, deckd uses its legacy timer to send `page/close` about a second after the page
+was last drawn. With `pageLifecycle: true`, leaving a page ordinarily sends `page/close` on the transition.
+The identity of an instance is the pair `page` and `id`. A missing ID means the empty string.
+
+### Meeting interruptions
+
+The host applies `onCall: "yield"` when a call takes priority, even if the extension has not yet sent its
+first keys. It cancels old gestures, switches to the call controls and makes Back return to Home. While the
+call is active, a navigation request for that yielding page cannot take over. The extension can request
+this behavior without subscribing to meeting data.
+
+For clients that opted in to lifecycle events, an interruption sends `page/suspend` in place of
+`page/close`. Stop refreshing the affected page, release its handlers and retain any state needed later.
+The following lines show the two possible transitions for the same instance, separated by the user's return.
+
+```json
+{"jsonrpc":"2.0","method":"page/suspend","params":{"page":"count","id":"north","reason":"call"}}
+{"jsonrpc":"2.0","method":"page/resume","params":{"page":"count","id":"north","reason":"call"}}
+```
+
+Hanging up never reopens the page. If the user returns to that instance, `page/resume` replaces
+`page/open`. Send a fresh `page/set` with the same ID, even if the contents are unchanged. If the user
+first opens a different page or ID of the same extension, the suspended instance receives `page/close`
+before the new `page/open`. A restarted extension starts with a fresh manifest.
 
 The deck draws BACK, the title (with `state` as its line), then the keys in reading order, with NEXT when they do
 not fit. A page with a layout, in the manifest's `layouts` or the settings', is drawn by it instead: BACK, the title
 and the keys it names where it says, and the page's other keys in its `""` spots in reading order.
+
+### Easel requests
+
+Set `"easel": true` in the user's local deckd settings to enable drawings on an existing layout. The
+optional `"easel"` tile opens the library from the grid. The separate `"console": true` dashboard also
+enables Easel. Page policies work independently of either setting.
+
+For an extension in another language, run the executable in `DECKD_BIN` with arguments `easel`, `rpc`.
+Pass one JSON object on the child process's standard input, capture its standard output and inherit
+`DECKD_EXTENSION_NAME`. Keep this traffic separate from your extension's JSON-RPC stream. The host
+assigns the board namespace. A standalone script without an extension name shares the Local namespace,
+so use an ID specific to your script.
+
+```json
+{"op":"draw","board":{"id":"demo","title":"Example","purpose":"Which check is active?","kind":"plan","nodes":[{"id":"collect","label":"Collect","state":"done"},{"id":"test","label":"Test","state":"active"}]}}
+```
+
+| Operation | Other request fields |
+| --- | --- |
+| `status` | Optional board `id` |
+| `draw` | `board` containing the ID, title and drawing data |
+| `patch` | Board `id` and `patch` containing the node path, changes and optional revision guard |
+| `follow` | Board `id`, cursor `after` and optional `seconds` from 1 to 15, default 8 |
+| `clear` | Board `id` |
+
+Read the JSON result even on a nonzero exit. Inspect `ok`, `error` and `reason` for failures. For a
+published board, check `visible` and `disposition`. A board `waiting_for_home` may appear automatically.
+A `library_only` board stays available for manual viewing. Other dispositions include `visible`,
+`dismissed` and `unavailable`. During a call, accepted revisions stay in the library.
+
+Use `deckd easel render` with the board itself on stdin for an offline PNG. See the [Easel guide](easel.md)
+for custom vector marks, live values, nested panels, limits and navigation.
 
 ### state
 
@@ -289,7 +370,7 @@ subscribed to it. Times are RFC 3339, and one that is not known is left out.
 | `call` | the Zoom, Meet or Teams call you are in |
 | --- | --- |
 | `app` | `zoom`, `meet` or `teams`; `""` when there is no call |
-| `inCall` | in the call itself, not a waiting room: deckd shows its keys |
+| `inCall` | The host is protecting call controls. Multiple calls and some provider errors also set this flag. A normal Meet or Teams lobby alone leaves it false. |
 | `link` | Meet and Teams: the call page's address |
 | `mic`, `camera` | `on` or `off`; `""` when deckd cannot tell |
 | `hand` | `up` or `down`; `""` when the call shows no hand |

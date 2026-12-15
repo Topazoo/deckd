@@ -11,12 +11,13 @@
 // keeps the key on both sides; the worker keeps it in this browser's extension storage, which web pages cannot read.
 
 const DECKD = 'ws://127.0.0.1:47391/meet'
-const CONTROLS = ['mic', 'cam', 'hand', 'leave']
+const CONTROLS = ['mic', 'cam', 'hand', 'share', 'leave', 'focus']
 const NONCE = /^[A-Za-z0-9_-]{22}$/
 const ID = /^[A-Za-z0-9_-]{22}$/
 
 let ws = null // the connection that carries the call; its .paired is set once deckd has proved the key
-const tabs = new Map() // tab id -> { port, state, at }
+const tabs = new Map() // tab id -> { port, state, at, session }
+let nextSession = 0 // local to this worker, never a meeting URL or browser tab ID
 let pairingRead = null // the pairing ({ id, key }) this browser keeps, once read; null when it has none
 let pairer = null // the pairing under way: { socket, page }
 
@@ -89,9 +90,31 @@ function hello (p) {
     let m
     try { m = JSON.parse(ev.data) } catch (e) { return }
     if (step === 'paired') {
-      if (!m || m.type !== 'press' || !CONTROLS.includes(m.control)) return
-      const t = tabs.get(pick())
-      if (t) t.port.postMessage({ type: 'press', control: m.control })
+      if (ws !== s || !m || m.type !== 'press' || !CONTROLS.includes(m.control)) return
+      const id = pick()
+      const t = tabs.get(id)
+      if (!t || !t.state || t.legacy || t.session !== m.session || !t.state.url || t.state.url !== m.url) return
+      if (m.control === 'focus') {
+        if (m.url && t.state.focus) focusTab(id)
+        return
+      }
+      if (!t.state.joined) return
+      if (m.control === 'leave' ? !t.state.leave : (!m.from || t.state[m.control] !== m.from)) return
+      if (m.control === 'share' && (!m.url || !m.from)) return
+      const msg = { type: 'press', control: m.control }
+      if (m.url) msg.url = t.state.url
+      if (m.from) msg.from = t.state[m.control]
+      if (m.control === 'share' && m.from === 'off' && t.state.focus) {
+        // The picker may need a real user gesture in the foreground. Give
+        // the user the right window even if the site declines the click.
+        focusTab(id).then(ok => {
+          const current = tabs.get(id)
+          if (ok && ws === s && pick() === id && current?.port === t.port && current.session === m.session && current.state?.joined &&
+              current.state.url === msg.url && current.state.share === msg.from) current.port.postMessage(msg)
+        })
+        return
+      }
+      t.port.postMessage(msg)
       return
     }
     if (step === 'hello' && m && m.type === 'unpaired') {
@@ -218,14 +241,29 @@ async function pair (page) {
   s.onerror = () => {}
 }
 
-// pick is the tab deckd sees: the latest to report among tabs in a call, else the latest to report.
+// Focus only a tab that connected this call script. Its id comes from the
+// browser, never from a page or from a message on the local socket.
+async function focusTab (id) {
+  try {
+    const tab = await chrome.tabs.update(id, { active: true })
+    await chrome.windows.update(tab.windowId, { focused: true })
+    return true
+  } catch (e) {
+    warn('the call tab could not be focused')
+    return false
+  }
+}
+
+// Never route a press by heartbeat order among joined tabs. Browser tab IDs are non-negative.
 function pick () {
   let best = null
   let bestAt = -1
   let joined = false
   for (const [id, t] of tabs) {
+    if (!t.state || !t.state.url || Date.now() - t.at > 25000) continue
     const j = !!(t.state && t.state.joined)
-    if ((j && !joined) || (j === joined && t.at > bestAt)) {
+    if (j && joined) return -1
+    if (j || (!joined && t.at > bestAt)) {
       best = id
       bestAt = t.at
       joined = j
@@ -236,10 +274,11 @@ function pick () {
 
 function report () {
   const id = pick()
-  const t = id === null ? null : tabs.get(id)
-  const msg = t && t.state
-    ? { type: 'state', ...t.state }
-    : { type: 'state', app: '', url: '', joined: false, mic: '', cam: '', hand: '', leave: false }
+  const t = tabs.get(id)
+  let msg = { type: 'state', protocol: 5, app: '', url: '', joined: false, mic: '', cam: '', hand: '', leave: false }
+  if (id === -1) msg.ambiguous = true
+  else if (t?.state) msg = { type: 'state', protocol: 5, session: t.session, ...t.state, reloadTab: t.legacy }
+  else msg.reloadTab = [...tabs.values()].some(v => v.legacy)
   if (ws && ws.paired && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
 }
 
@@ -253,6 +292,8 @@ function clean (m) {
     mic: one(m.mic, ['on', 'off']),
     cam: one(m.cam, ['on', 'off']),
     hand: one(m.hand, ['up', 'down']),
+    share: m.joined === true ? one(m.share, ['on', 'off']) : '',
+    focus: !!(chrome.tabs?.update && chrome.windows?.update),
     leave: m.leave === true
   }
 }
@@ -274,17 +315,25 @@ chrome.runtime.onConnect.addListener(port => {
     })
     return
   }
-  if (port.name !== 'call' || !port.sender || !port.sender.tab) return
+  if (!['call', 'call-v5'].includes(port.name) || !port.sender || !port.sender.tab) return
+  const legacy = port.name !== 'call-v5'
   const id = port.sender.tab.id
-  tabs.set(id, { port, state: null, at: Date.now() })
+  tabs.set(id, { port, legacy, state: null, at: Date.now() })
   connect()
   port.onMessage.addListener(m => {
-    if (!m || m.type !== 'state') return
-    tabs.set(id, { port, state: clean(m), at: Date.now() })
+    const prev = tabs.get(id)
+    if (!m || m.type !== 'state' || prev?.port !== port) return
+    const state = clean(m)
+    const at = Date.now()
+    const same = prev.state && prev.state.app === state.app && prev.state.url === state.url &&
+      prev.state.joined === state.joined && at - prev.at <= 25000
+    const session = same ? prev.session : String(++nextSession)
+    tabs.set(id, { port, legacy, state, at, session })
     connect()
     report()
   })
   port.onDisconnect.addListener(() => {
+    if (tabs.get(id)?.port !== port) return
     tabs.delete(id)
     report()
     if (tabs.size === 0 && ws) ws.close()

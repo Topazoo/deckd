@@ -274,7 +274,8 @@ type rawPR struct {
 				CommittedDate     string `json:"committedDate"`
 				StatusCheckRollup *struct {
 					Contexts struct {
-						Nodes []struct {
+						TotalCount *int `json:"totalCount"` // the account inbox also asks whether every context fit
+						Nodes      []struct {
 							Name        string `json:"name"`
 							Conclusion  string `json:"conclusion"`
 							Status      string `json:"status"`

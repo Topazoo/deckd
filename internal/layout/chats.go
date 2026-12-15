@@ -49,6 +49,10 @@ func chatKey(in Input, s live.SessionSnap, name string) Key {
 func tabKey(in Input, s live.SessionSnap, name string) Key {
 	seen := in.Mem.seen(s)
 	f := face.Key{Kind: face.Chat, Name: name, State: chatState(s, in.Now), Lane: chatLane(s, seen)}
+	if in.Cfg != nil && in.Cfg.Console && in.View.Name != "home" && in.View.Name != "" && !s.Since.IsZero() {
+		f.Age = Age(max(0, in.Now.Sub(s.Since)))
+		f.State = strings.TrimSuffix(f.State, " "+strings.ToUpper(f.Age))
+	}
 	if in.Mem.setAside(s) {
 		f.Lane = face.Quiet
 	}

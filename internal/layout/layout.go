@@ -56,21 +56,23 @@ const (
 // folder), resume (claude --resume in a new window), sso (the AWS sign-in), refresh; and only on a hold: gate (merge
 // or apply), awake, run (a script tile's hold).
 type Action struct {
-	Kind    string            `json:"kind"`
-	Session string            `json:"session,omitempty"`
-	Tty     string            `json:"tty,omitempty"`
-	URL     string            `json:"url,omitempty"`
-	Path    string            `json:"path,omitempty"`
-	View    string            `json:"view,omitempty"`
-	Page    int               `json:"page,omitempty"`
-	ID      string            `json:"id,omitempty"`
-	Gate    *gates.Gate       `json:"gate,omitempty"`
-	Heads   map[string]string `json:"heads,omitempty"`
-	Hours   int               `json:"hours,omitempty"`
-	Text    string            `json:"text,omitempty"`
-	Want    string            `json:"want,omitempty"`  // for call: the state the press is for (mic off, hand up...)
-	Lines   []string          `json:"lines,omitempty"` // for say: words shown on the key for a moment
-	Label   string            `json:"label,omitempty"` // for the receipt
+	InputTarget string            `json:"-"`
+	TabURL      string            `json:"-"`
+	Kind        string            `json:"kind"`
+	Session     string            `json:"session,omitempty"`
+	Tty         string            `json:"tty,omitempty"`
+	URL         string            `json:"url,omitempty"`
+	Path        string            `json:"path,omitempty"`
+	View        string            `json:"view,omitempty"`
+	Page        int               `json:"page,omitempty"`
+	ID          string            `json:"id,omitempty"`
+	Gate        *gates.Gate       `json:"gate,omitempty"`
+	Heads       map[string]string `json:"heads,omitempty"`
+	Hours       int               `json:"hours,omitempty"`
+	Text        string            `json:"text,omitempty"`
+	Want        string            `json:"want,omitempty"`  // for call: the state the press is for (mic off, hand up...)
+	Lines       []string          `json:"lines,omitempty"` // for say: words shown on the key for a moment
+	Label       string            `json:"label,omitempty"` // for the receipt
 }
 
 // Outcome is what an action reports back to its key.
@@ -144,6 +146,9 @@ func Layout(in Input) [N]Key {
 	}
 	in.Mem.observe(in)
 	keys := page(in)
+	if in.Cfg.Console || Policy(in.View.Name).Easel {
+		consoleFinish(in, &keys)
+	}
 	if in.Away {
 		for i := range keys {
 			keys[i].Face.Away = true
@@ -172,7 +177,9 @@ func SetStays(view string, stay bool) {
 // (customization review, S4).
 func Stays(view View, cfg *config.Config) bool {
 	switch {
-	case view.Name == "gallery":
+	case view.Name == "consoleeasel" || view.Name == "consoleeaseldetail":
+		return true
+	case view.Name == "gallery" || view.Name == "consolefun" || view.Name == "consolecity" || view.Name == "consolegame" || view.Name == "consolespectrum" || view.Name == "landscape":
 		return true
 	case strings.HasPrefix(view.Name, "page:"):
 		return cfg != nil && cfg.Pages[strings.TrimPrefix(view.Name, "page:")].Stay
