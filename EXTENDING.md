@@ -1,51 +1,55 @@
 # Extending deckd
 
-An extension adds keys on home, pages and actions. There are two ways to write one, and they add the same things:
+Choose the smallest integration that fits your idea. A **tile** occupies one or more Home keys.
+A **page** can place up to 15 buttons on screen at a time, with navigation for larger lists.
+An **Easel board** draws across ten keys and opens more detail on a tap.
 
-- **In any language:** a program deckd runs for as long as it runs, which talks to deckd in JSON on its standard input
-  and output. A library does the talking: in Python, [`sdk/python`](sdk/python/README.md) makes a key a class, its
-  attributes what it shows and its methods what a press does; in JavaScript or TypeScript,
-  [`sdk/typescript`](sdk/typescript/README.md) makes a key an object and a page a function returning its keys. For
-  another language, [docs/protocol.md](docs/protocol.md) is the whole protocol, and
-  [`examples/protocol/counter.py`](examples/protocol/counter.py) speaks it by hand in under 100 lines.
-- **In Go:** code that declares its keys and pages with package `deck`, the public package for extensions, built into
-  a deckd of your own. A `deck.Key` says what a key shows and what a press does; the Python and TypeScript libraries
-  use the same names. The rest of this page is about this way.
-
-The deck's rules (a tap never changes anything, a change only from a completed hold, a receipt before it runs, a crash
-contained to its own keys) live in deckd itself, so an extension gets them without writing them and cannot switch them
-off, in either language.
-
-There are also two smaller ways in: a **script key** (any program that prints one key as JSON, run every so often) and
-a **browser** (two AppleScript scripts). Both are below.
-
-Package `deck` is at v0: its names may still change while deckd's own keys move onto it.
-
-Words used here:
-
-- A **key** is one of the Stream Deck's 15 buttons, each a small screen. **Home** is the screen of keys deckd shows
-  first; a **page** is another screen of keys, which a key opens.
-- A **tile** puts keys on home, in the places the settings' grid gives it.
-- A **source** reads something now and then (a count, a status) for keys to show.
-- A **tap** is a short press; a **hold** is a press kept down for a set time, one second unless the key says
-  otherwise. Only a hold may change something.
-- A **receipt** is a line deckd writes to `~/.deckd/receipts.jsonl` before an action runs, and another after.
+| Build | Start here |
+| --- | --- |
+| A page with a timer, live meter or test progress | [Tour examples](examples/tour/README.md) in Python, JavaScript and TypeScript |
+| A key in a running script | [Python](sdk/python/README.md) or [JavaScript and TypeScript](sdk/typescript/README.md) SDK |
+| An extension in another language | [JSON-RPC protocol](docs/protocol.md) and [Ruby clock](examples/tour/utc.rb) |
+| A Go extension linked into the app | [Build your own deckd](#your-own-deckd) and [GitHub notifications example](examples/unread/unread.go) |
+| A drawing with live data | [Easel](#draw-on-the-easel) for Go, Python, JavaScript or TypeScript |
+| A periodically refreshed command or custom browser | [Script keys](#a-key-without-go-script-keys) or [browser scripts](#a-browser) |
 
 ## An extension in any language
 
-Name the program in your settings, and its tiles in the grid after its name:
+[Install deckd](README.md#install). With the Mac installer, download the [tour examples](examples/tour/README.md)
+and run `python3 timer.py` inside the extracted directory. For deckd 0.3.0 or later installed via Homebrew, find the matching
+libraries and examples below. From a checkout, set `share="$PWD"` at the repository root instead.
+
+```sh
+deckd --version
+share="$(brew --prefix topazoo/deckd/deckd)/share/deckd"
+ls "$share/sdk" "$share/examples/tour"
+python3 "$share/examples/tour/timer.py"
+```
+
+The last command prints a registration example. Merge the `timer` entry into `extensions` in
+`~/.config/deckd/config.json`, using the full script path it printed.
 
 ```json
 {
   "extensions": {
-    "counter": {"command": ["/usr/bin/python3", "~/deck/counter.py"]}
+    "timer": {"command": ["python3", "/path/to/share/deckd/examples/tour/timer.py"]}
   }
 }
 ```
 
-Place `"counter:count"` in the grid to show the key. The host starts with `initialize` and advertises
-its capabilities. The extension replies with its manifest, sends changed keys and runs actions after
-deckd's checks. See [the protocol](docs/protocol.md#initialize) for the handshake and error behavior.
+Put `timer:open` in one cell of your `grid` or `layouts.home`. In the Console preset, try replacing
+`consolefun`. If you use the classic Home without a custom grid, add `"place": {"timer:open": "blank"}`
+for the first empty position. Run `deckd doctor` to check the manifest. Tap **Focus** to try the timer.
+
+deckd starts the configured program and exchanges [JSON-RPC messages](docs/protocol.md#initialize)
+over stdin and stdout. Protocol 1 supports optional capabilities for page events, call policies and
+Easel. The SDK handles negotiation. For manual implementations, answer `initialize` with the manifest,
+wait for `initialized`, then publish your first keys.
+
+**Trust the code you install.** An extension runs as your user. The host enforces holds for actions declared
+as `do` and records receipts in `~/.deckd/receipts.jsonl`. It cannot control arbitrary work inside a script.
+Use a tap for navigation and a completed hold for changes outside the extension. Even a dry-run preview
+starts your processes and data sources.
 
 ## Reusable extensions and local setup
 
@@ -55,8 +59,9 @@ can register pages and call policies without enabling a dashboard.
 
 - Set `"easel": true` in `~/.config/deckd/config.json` to use drawings with your existing layout.
   The optional `"easel"` tile opens the library. Add it to a chosen position in your grid.
-- Set `"console": true` if you also want the [Console dashboard](docs/console.md). That setting
-  includes Easel. The [drawing guide](docs/easel.md) covers local chat integrations.
+- For a new installation, `deckd install -console -yes` creates the [Console dashboard](docs/console.md)
+  with Easel. An existing config stays intact. To switch, [merge the preset grid](docs/console.md#existing-settings)
+  into your settings. Connect [Claude Code or Codex](docs/easel.md#local-client-configuration) separately.
 - Use SDK files from the same release as the executable. `deckd doctor` reports `sdkVersion` when
   the extension provides it and shows the bundled version if they differ. Update each extension's
   local library copy alongside your own script. Check the TypeScript declarations as well.
@@ -141,7 +146,20 @@ place custom paths, filled polygons, curves, glyphs and live readings across a 1
 Bind a cell on the 5 × 2 drawing area to a detail or a child panel. Taps only navigate.
 
 Start with the [Python queue](sdk/python/examples/easel_queue.py) or [JavaScript cache map](sdk/typescript/examples/cache.mjs).
-Render offline before publishing. Supply a stable ID and purpose, then patch the same board as
+Hosted scripts receive `DECKD_BIN`. For standalone clients, point it at the current executable.
+These examples render PNGs locally without publishing drawings or requesting live data.
+
+```sh
+export DECKD_BIN="$(command -v deckd)"
+python3 "$share/sdk/python/examples/easel_queue.py" --render queue.png
+node "$share/sdk/typescript/examples/cache.mjs" > cache.png
+```
+
+In Go, use `easel.Sketch(title).Add(mark).Hotspot(column, row, node).Board(id, purpose)`.
+Check the result with `easel.Validate`, then use `easel.Client{}` to render, draw or patch it.
+The client looks for its explicit absolute `Executable`, then `DECKD_BIN`, then `~/.deckd/bin/deckd`.
+
+Supply a stable ID and purpose, then patch the same board as
 measurements change. Run the client from a worker or at a milestone so rendering a key never waits
 for another process. During a call, accepted drawings remain in the library. Check visibility before
 saying a drawing appeared on the keys.
@@ -163,17 +181,24 @@ import (
 func main() { app.Main() }
 ```
 
-Its `go.mod` requires a deckd that has package `deck` (`go get github.com/topazoo/deckd@main` gets the newest).
-Build it, then put it on the Stream Deck in place of deckd:
+Replace the example import with your own package path. In a module of your own, pin the matching
+deckd release. Build on macOS using the [project toolchain](go.mod). The commands below target 0.3.0.
 
 ```sh
-go build -o bin/mydeck ./cmd/mydeck
-bin/mydeck install -yes     # builds the Stream Deck plugin around bin/mydeck and copies it into the app
+go get github.com/topazoo/deckd@v0.3.0
+go mod tidy
+go build -trimpath -o bin/mydeck ./cmd/mydeck
+bin/mydeck install
 ```
 
-Then quit and reopen the Stream Deck app. (A `dist` folder where you run `install`, from `mydeck bundle`, is copied
-instead.) `examples/unread` in this repository is such a module, built and tested in
-CI against this checkout (its `go.mod` points at it with a `replace`, which your module leaves out).
+The last command previews the destination. To install the custom build in place of the current plugin,
+run `bin/mydeck install -yes`, then quit and reopen the Stream Deck app. The installer bundles the
+executable you ran. Only an explicit `-from` selects a prebuilt plugin. If your build uses Spectrum,
+embed the microphone purpose string as in [the macOS build script](scripts/build-console-macos.sh).
+
+To try a working module directly from the source tree, use [examples/unread](examples/unread).
+Its [go.mod](examples/unread/go.mod) includes a local `replace` for CI. Leave that directive out when
+depending on a published tag.
 
 An extension can also live inside this repository: a file in `internal/extensions` that registers from its `init`
 function. Package `app` links that package in, so nothing else needs editing.
@@ -205,8 +230,7 @@ var Notifications = deck.NewPage("unread", func(d deck.Deck, _ deck.Args) deck.P
 ```
 
 Then place it on home: the `grid` in your settings (`~/.config/deckd/config.json`) is three rows of five tile names.
-A grid replaces the default whole, so start from the default. This is the default with UNREAD in place of PLANS (a
-name repeated gets more places; `deckd doctor` lists the tile names):
+For a custom layout, replace one cell with `"unread"`. This classic grid shows Unread in place of Plans.
 
 ```json
 {
@@ -274,13 +298,17 @@ func Tile(d deck.Deck) deck.Key {
 }
 ```
 
-A `deck.Key`:
+To drive a dial from application state, send `Progress: deck.Share(float64(done) / float64(total))`
+when `total > 0`. Use `Loading: true` when the total is unknown. The host interpolates between readings
+at up to 60 FPS by default. The `frameRate` setting caps rendering independently of input sampling.
+
+#### Key fields
 
 | Field | What it is |
 | --- | --- |
 | `Title` | its words, at most two lines; deckd picks the size and never cuts a word, so shorten text you do not control (a volume or branch name) |
 | `Subtitle` | the bottom line |
-| `Icon` | an icon's name; `deck.Icons()` lists the 58 there are, so check before you plan a key around one |
+| `Icon` | Use `deck.Icons()` to list available names |
 | `Image` | a picture where the icon would go: a file, an https address, or `deck.ImageOf(img)` for one your code drew. An animated GIF plays at its own speed. Draw it at `deck.IconPixels` (58), `deck.KeyPixels` (144) for a whole key, or `deck.BlockPixels(wide, tall)` across keys |
 | `Animation` | `&deck.Animation{Frames: ..., Fps: 12}`: pictures shown in turn, which deckd plays, and sends to the device only when the frame changes |
 | `Answer` | what a press that worked shows where the icon was, in place of deckd's check, with `OnPress`'s word under it: a `*deck.Animation`, of one frame for a picture, played from its first frame |
@@ -366,12 +394,12 @@ func MarkAllRead() string {
 }
 ```
 
-What deckd does around every press, whatever your code says:
+The host applies the following rules when dispatching presses.
 
 - `OnHold` never runs from a tap: a tap on such a key is refused with HOLD IT.
-- A receipt is written to `~/.deckd/receipts.jsonl` before `OnPress` or `OnHold` runs, and again after with the word
-  it returned. If the first receipt cannot be written, `OnHold` does not run.
-- In `deckd preview` no press runs your code: the key says DRY RUN.
+- The host tries to record receipts in `~/.deckd/receipts.jsonl` before and after dispatch. A failed start
+  receipt blocks `OnHold`. A tap can proceed even if logging fails.
+- Plain `deckd preview` dry-runs press handlers. `-live-extensions` enables extension actions, including Go handlers. `-live` also enables built-in actions.
 - A press that panics reports FAILED; a tile that panics shows TILE FAILED in red in its own place. The deck goes on.
 - The first press after the Mac was locked or idle for 10 minutes only wakes the deck.
 - A press on a key whose code is still running shows that it is running and does nothing.
@@ -449,10 +477,10 @@ The `browser` setting names the browser the deck reads tabs from and opens links
 
 ## Reaching the network
 
-Only `app` (the program), `internal/device`, `internal/preview` and `internal/bridge` may import Go's network packages,
-and `app/boundary_test.go` fails the build if any other package does, even through what it imports. An extension
-reaches the network through a program you already trust (`gh`, `curl`, `aws`), run with `deck.RunProgram`, the way
-the example uses `gh`.
+For code contributed to this repository, [the boundary test](app/boundary_test.go) restricts network imports
+to the application entry points, device, preview, browser bridge and media tooling. The Go example runs
+`gh` through `deck.RunProgram`. External programs and independent modules run with their own permissions.
+Keep network calls off the render path.
 
 ## Trying it
 

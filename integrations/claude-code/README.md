@@ -1,11 +1,15 @@
-# deck-state
+# deck-state for Claude Code
 
-A Claude Code plugin that keeps one small JSON file about each running
-session up to date: whether it is busy, waiting on you or idle, what it waits
-for, what started and ended its last turn, and how much of your rate limits is
-used. It is for programs that want those states exactly instead of inferring
-them from transcripts. deckd itself reads Claude Code's own session list and
-transcripts, and runs without this plugin.
+This optional plugin writes one JSON file per active Claude Code session for local programs
+that need session events. Its own [version](.claude-plugin/plugin.json) is 0.1.0. You can
+use deckd 0.3.0 with either layout without installing this plugin.
+
+| What you want | Where to start |
+| --- | --- |
+| See which sessions need you | **Waiting** on [Console](../../docs/console.md#reading-the-deck) or the chat row on classic Home. deckd reads Claude Code's session list and transcripts. |
+| Show usage and reset times | Set up [`deckd statusline`](../../docs/integrations.md#claude-usage). |
+| Draw interactive diagrams from Claude Code | Register [Easel and its prompt hook](../../docs/easel.md#local-client-configuration). |
+| Export session events to your own program | [Install deck-state](#install) from this folder. |
 
 ## Where it writes
 
@@ -15,8 +19,8 @@ One file per running session:
 ~/.deckd/live/<sessionId>.json
 ```
 
-Nothing else is written anywhere: no settings, no plugin data folder, no logs
-of its own, and no network calls (`plugin.json` declares an empty host list).
+The [hook module](hooks/register.ts) writes its snapshots locally. The manifest allows no network hosts.
+The file includes the working directory and any custom session name. Treat both as private.
 
 ## What the file holds
 
@@ -101,26 +105,28 @@ Claude Code, the file is stale and the reader may delete it.
 
 ## Install
 
-```
-claude plugin install deck-state --marketplace /path/to/deckd/integrations/claude-code
+From the root of a deckd source checkout, point Claude Code at the local marketplace.
+These commands use Claude Code 2.1.346. Use `claude --version` to check your CLI.
+
+```sh
+claude plugin install deck-state --marketplace "$PWD/integrations/claude-code"
 ```
 
-This adds the folder as a marketplace named `deckd` (see
-`.claude-plugin/marketplace.json`) and installs the plugin for your user.
-Installing copies the folder into Claude Code's plugin cache under its version,
-so to pick up a later change, raise `version` in `.claude-plugin/plugin.json`
-and run `claude plugin update deck-state@deckd`, then restart Claude Code.
+This adds the [local marketplace](.claude-plugin/marketplace.json) named `deckd` and installs
+the plugin for your user. Start a fresh Claude Code session and check `~/.deckd/live/` while it runs.
+For a newer plugin version, update your source checkout, run `claude plugin update deck-state@deckd`
+and restart Claude Code.
 
-To try it for one session without installing it:
+To try the source directly for one session, skip the install step and run this from the same root.
 
-```
-claude --plugin-dir /path/to/claude-plugin
+```sh
+claude --plugin-dir "$PWD/integrations/claude-code"
 ```
 
 ## Tests
 
-```
-claude plugin test /path/to/claude-plugin
+```sh
+claude plugin test "$PWD/integrations/claude-code"
 ```
 
 The tests in `tests/` drive the plugin's hooks with made-up sessions and check

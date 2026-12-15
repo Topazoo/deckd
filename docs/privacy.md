@@ -1,47 +1,63 @@
-# Privacy: the deckd calls browser extension
+# Privacy for the deckd calls browser extension
 
-deckd calls is the browser extension that lets deckd, a program on your Mac, show and press the buttons of your
-Google Meet and Microsoft Teams calls. This page says what it reads, where that goes, and what is kept.
+The Chromium extension reads the controls of Google Meet and Microsoft Teams tabs and relays button
+presses from deckd on the same Mac. This page covers the [browser extension](../integrations/browser-extension/).
+The [macOS plugin](../SECURITY.md) can separately read tabs through AppleScript, monitor microphone
+levels with Spectrum, or ask Granola to start recording.
 
 ## What it reads
 
-On `meet.google.com`, `teams.cloud.microsoft`, `teams.microsoft.com` and `teams.live.com` pages only:
+The content script runs on HTTPS pages on `meet.google.com`, `teams.cloud.microsoft`,
+`teams.microsoft.com` and `teams.live.com`. It inspects button identifiers, labels and attributes
+to infer whether you have joined and which controls are available. It looks for a Meet meeting
+path. On Teams the script also checks pages outside an active call.
 
-- whether the call's microphone and camera are on, whether your hand is raised, and whether the page offers to leave;
-- which of those sites the call is on, whether you have joined, and the call page's address.
-
-When you pair a browser with deckd, the extension also tells deckd the browser's name (such as Google Chrome), so
-`deckd doctor` can list the paired browsers.
-
-It reads nothing on any other site, and nothing else on these: not who is in the call, the chat, the sound or the
-picture.
+- A report can include the site, page origin and path, joined status, mic, camera, raised hand,
+  screen sharing and availability of a leave button. **Paths can include meeting or other identifiers.**
+  The extension leaves out the query string and fragment.
+- The browser worker uses tab IDs locally. It sends a temporary session number, whether it can focus
+  the tab and whether the script needs reloading. When it sees multiple joined tabs, it reports
+  ambiguity instead of picking one to control.
+- Pairing sends the browser brand so you can recognize the pairing in `deckd unpair`.
+- The extension does not capture audio, camera images or screen contents. It does not collect
+  chat messages or participant lists.
 
 ## Where it goes
 
-Only to deckd on the same Mac, over a connection to 127.0.0.1, which is the Mac itself: it never leaves the machine.
-The extension sends nothing to any server, its developers' included, and has no analytics, advertising or tracking.
-deckd uses what it hears to draw the deck's call keys. It also gives the call's state and address to the deckd
-extensions you install that ask for calls: programs on your Mac that you chose to run, which may do with it what
-their own code does. deckd itself sends none of it off your Mac.
+The worker communicates with the calls bridge at `127.0.0.1:47391`. It verifies the pairing before
+sending call reports. Reports update on changes and about every ten seconds while connected.
+The extension has no analytics or remote reporting service.
+
+The Mac plugin uses the report for call keys. A press can bring the matching tab and window forward,
+toggle a recognized control, open the browser's sharing picker, stop sharing or leave a call.
+You choose what to share in the browser. Actions in the meeting are visible to the meeting service.
+
+**Other software may receive this data.** A deckd extension you install can subscribe to `call`,
+including the page address. The separate `tabs` subscription can include tab titles and URLs from
+configured browsers. Extensions run with your user account and control their own storage and network
+access. Review their code before installing them.
 
 ## What is kept
 
-- In the browser, in the extension's own storage, which web pages cannot read: this browser's pairing id and the key
-  from pairing. Removing the extension deletes both.
-- On your Mac, in deckd's folder `~/.deckd`, readable only by you: each paired browser's name, the date it was paired
-  and its key, in `pairings.json`, until `deckd unpair` forgets it; a line in deckd's log when a browser connects,
-  disconnects or pairs; and, for each press on a call key, a receipt of which control it pressed (the mic, say).
-
-deckd keeps no record of a call's address or of anything said or shown in it.
+- The worker keeps tab state in memory. Disconnecting a content script removes that tab's entry.
+  The extension stores its pairing ID and key in browser-local extension storage. Removing the
+  extension clears that storage.
+- The Mac stores each browser's pairing ID, name, date and key in `~/.deckd/pairings.json`.
+  Run `deckd unpair` to list pairings, then `deckd unpair <id>` to forget one on the Mac.
+- The plugin can log connections, pairing events and action receipts, including which call control
+  you used. The last-frame image can show the meeting status. Other features such as opening a meeting
+  link can write a URL to an action receipt. See [local files](../SECURITY.md#files-the-deck-writes).
+- Console's Decision and Action keys keep elapsed-time markers in memory. A completed review expires
+  after an hour, when replaced by a new session or when the plugin restarts. A copied recap stays on
+  your clipboard according to your Mac's settings.
 
 ## Permissions
 
-- **storage**, to keep the key from pairing.
-- **Access to the four call sites above**, to read the call's buttons and press them when you press a deck key.
-
-It asks for nothing else: not your tabs, your history, or any other site.
+The [manifest](../integrations/browser-extension/manifest.json) requests `storage` and installs a content
+script on the four sites above. The worker uses browser tab and window functions to focus a connected
+call and to open the pairing page. It does not request the general `tabs` or `history` permissions.
 
 ## Changes and questions
 
-This policy changes only in this file, so the repository's history shows every change. For questions, open an issue
-at https://github.com/Topazoo/deckd/issues.
+The repository history records changes to this policy. For general questions, [open an issue](https://github.com/Topazoo/deckd/issues).
+For security concerns, [report privately](../SECURITY.md#reporting-a-problem). Leave meeting URLs and pairing details out of public reports.
