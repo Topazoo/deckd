@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080f1a">
+  <title>deckd — A Stream Deck for developers</title>
+  <meta name="description" content="Turn your Stream Deck into a live dashboard for Claude Code, Codex and GitHub. Try the interactive demo and install the open-source macOS plugin.">
+  <link rel="canonical" href="https://topazoo.github.io/deckd/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://topazoo.github.io/deckd/">
+  <meta property="og:title" content="deckd — A Stream Deck for developers">
+  <meta property="og:description" content="See what’s waiting, step through diagrams and build your own keys. Free and open source for macOS.">
+  <meta property="og:image" content="https://topazoo.github.io/deckd/social.png">
+  <meta property="og:image:alt" content="deckd running on a 15-key Stream Deck">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="deckd — A Stream Deck for developers">
+  <meta name="twitter:description" content="Try the interactive demo and install the open-source macOS plugin.">
+  <meta name="twitter:image" content="https://topazoo.github.io/deckd/social.png">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <link rel="preload" as="image" href="cache.png">
+  <script defer src="deck.js"></script>
+</head>
+<body>
+  <header class="wrap">
+    <a class="brand" href="./"><img src="icon.svg" width="43" height="32" alt="">deckd</a>
+    <nav aria-label="Resources">
+      <a href="https://github.com/Topazoo/deckd/tree/main/examples/tour">Examples</a>
+      <a href="https://github.com/Topazoo/deckd">GitHub ↗</a>
+    </nav>
+  </header>
+  <main>
+    <div class="hero wrap">
+      <div class="pitch">
+        <div class="eyebrow"><i></i> Open source / macOS</div>
+        <h1>A Stream Deck<br><span>for developers.</span></h1>
+        <p>See which chats need you, merge a pull request or follow a diagram as Claude Code and Codex draw it across your keys.</p>
+        <a class="cta" href="#install">Install for macOS <span aria-hidden="true">↓</span></a>
+        <small>Elgato Stream Deck MK.2 · 15 keys</small>
+      </div>
+      <figure>
+        <div class="demo-options" hidden>
+          <div class="choices" role="group" aria-label="Choose a demo">
+            <button data-scene="cache" aria-pressed="true">Cache</button>
+            <button data-scene="relay" aria-pressed="false">Relay</button>
+            <button data-scene="call" aria-pressed="false">Call</button>
+          </div>
+          <span class="label">Sample data</span>
+        </div>
+        <div class="case">
+          <div class="deck">
+            <img src="cache.png" alt="A sample cache diagram across the lower ten keys. A hit takes 2 milliseconds and a miss takes 84." width="760" height="452">
+          </div>
+        </div>
+        <figcaption aria-live="polite" aria-atomic="true">Sample data · A cache hit takes 2 ms. A miss takes 84 ms.</figcaption>
+      </figure>
+    </div>
+    <section id="install" tabindex="-1" aria-labelledby="install-title">
+      <div class="wrap">
+        <div class="intro">
+          <h2 id="install-title">Install deckd</h2>
+          <p>macOS 13+ &nbsp;·&nbsp; Stream Deck app 7.1+ &nbsp;·&nbsp; 15-key MK.2</p>
+        </div>
+        <div class="setup">
+          <ol>
+            <li><h3>Check for Homebrew</h3>
+              <p>If you don’t have it, follow the instructions at <a href="https://brew.sh/" target="_blank" rel="noopener">brew.sh ↗</a> first.</p>
+            </li>
+            <li><h3>Run the four commands</h3>
+              <p>Open Terminal on your Mac. Paste all four lines and press Return. This trusts the deckd formula and installs the plugin.</p>
+            </li>
+            <li><h3>Restart the Stream Deck app</h3>
+              <p>Quit and reopen the app. Accept the deckd profile if prompted. If the keys stay dark, select <strong>deckd</strong> in the profile menu.</p>
+            </li>
+          </ol>
+          <div class="commands">
+            <div class="terminal">
+              <div class="bar">
+                <span>Terminal</span>
+                <button id="copy" hidden>Copy commands</button>
+              </div>
+              <pre><code id="code">brew tap topazoo/deckd
+brew trust --formula topazoo/deckd/deckd
+brew install topazoo/deckd/deckd
+deckd install -console -yes</code></pre>
+              <div id="notice" role="status"></div>
+            </div>
+            <p>Already using deckd? Your settings stay intact. <a href="https://github.com/Topazoo/deckd/blob/main/docs/console.md#existing-settings">Add the Console layout ↗</a></p>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="next wrap" aria-labelledby="next-title">
+      <h2 id="next-title">Try your first diagram</h2>
+      <p>Open <strong>Tools → Easel → Night Shift</strong> on the deck. If you’ve saved drawings, look under <strong>Examples</strong>.</p>
+      <div class="links">
+        <a href="https://github.com/Topazoo/deckd/blob/main/docs/easel.md#local-client-configuration">Connect Claude Code or Codex ↗</a>
+        <a href="https://github.com/Topazoo/deckd/tree/main/examples/tour">Build your own keys ↗</a>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap"><span>deckd · MIT license</span><a href="https://github.com/Topazoo/deckd/issues">Report an issue ↗</a></footer>
+</body>
+</html>
