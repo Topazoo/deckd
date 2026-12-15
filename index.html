@@ -26,7 +26,7 @@
   <header class="wrap">
     <a class="brand" href="./"><img src="icon.svg" width="43" height="32" alt="">deckd</a>
     <nav aria-label="Resources">
-      <a href="https://github.com/Topazoo/deckd/tree/main/examples/tour">Examples</a>
+      <a href="https://github.com/Topazoo/deckd/tree/v0.3.0-rc.1/sdk">Examples</a>
       <a href="https://github.com/Topazoo/deckd">GitHub ↗</a>
     </nav>
   </header>
@@ -36,7 +36,7 @@
         <div class="eyebrow"><i></i> Open source / macOS</div>
         <h1>A Stream Deck<br><span>for developers.</span></h1>
         <p>See which chats need you, merge a pull request or follow a diagram as Claude Code and Codex draw it across your keys.</p>
-        <a class="cta" href="#install">Install for macOS <span aria-hidden="true">↓</span></a>
+        <a class="cta" href="#install">Install on Mac <span aria-hidden="true">↓</span></a>
         <small>Elgato Stream Deck MK.2 · 15 keys</small>
       </div>
       <figure>
@@ -59,9 +59,10 @@
     <section id="install" tabindex="-1" aria-labelledby="install-title">
       <div class="wrap">
         <div class="intro">
-          <h2 id="install-title">Install deckd</h2>
+          <h2 id="install-title">Install deckd 0.2.0</h2>
           <p>macOS 13+ &nbsp;·&nbsp; Stream Deck app 7.1+ &nbsp;·&nbsp; 15-key MK.2</p>
         </div>
+        <p style="max-width:825px;margin:-5px 0 32px">Homebrew installs the classic layout. The interactive diagrams, Console and live CloudWatch keys shown in the demo are in the separate <a href="https://github.com/Topazoo/deckd/releases/tag/v0.3.0-rc.1">0.3 preview ↗</a>.</p>
         <div class="setup">
           <ol>
             <li><h3>Check for Homebrew</h3>
@@ -83,20 +84,20 @@
               <pre><code id="code">brew tap topazoo/deckd
 brew trust --formula topazoo/deckd/deckd
 brew install topazoo/deckd/deckd
-deckd install -console -yes</code></pre>
+deckd install -yes</code></pre>
               <div id="notice" role="status"></div>
             </div>
-            <p>Already using deckd? Your settings stay intact. <a href="https://github.com/Topazoo/deckd/blob/main/docs/console.md#existing-settings">Add the Console layout ↗</a></p>
+            <p>Already using deckd? Run <code>brew upgrade topazoo/deckd/deckd</code> and then <code>deckd install -yes</code>.</p>
           </div>
         </div>
       </div>
     </section>
     <section class="next wrap" aria-labelledby="next-title">
-      <h2 id="next-title">Try your first diagram</h2>
-      <p>Open <strong>Tools → Easel → Night Shift</strong> on the deck. If you’ve saved drawings, look under <strong>Examples</strong>.</p>
+      <h2 id="next-title">Try the preview</h2>
+      <p>For the demo layout, <a href="https://github.com/Topazoo/deckd/blob/v0.3.0-rc.1/docs/console.md#build-and-configure">set up Console</a> on the preview, then open <strong>Tools → Easel → Night Shift</strong>.</p>
       <div class="links">
-        <a href="https://github.com/Topazoo/deckd/blob/main/docs/easel.md#local-client-configuration">Connect Claude Code or Codex ↗</a>
-        <a href="https://github.com/Topazoo/deckd/tree/main/examples/tour">Build your own keys ↗</a>
+        <a href="https://github.com/Topazoo/deckd/blob/v0.3.0-rc.1/docs/easel.md#local-client-configuration">Connect Claude Code or Codex ↗</a>
+        <a href="https://github.com/Topazoo/deckd/tree/v0.3.0-rc.1/sdk">Build your own keys ↗</a>
       </div>
     </section>
   </main>
