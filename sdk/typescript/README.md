@@ -1,9 +1,81 @@
 # deckd for JavaScript and TypeScript
 
-Write Stream Deck keys for [deckd](../../README.md) in JavaScript or TypeScript. A key is an object: what it shows,
-and what a press does. A page is a function that returns its title and its keys. `deckd.mjs` is one file, for Node 20
-or later, with nothing to install; `deckd.d.mts` holds its types. The Python library and Go's package `deck` use the
-same names.
+Build a key that opens a page, draw live gauges from your app, or use ten keys as a canvas.
+This guide uses **deckd 0.3.0** and **Node.js 20+**. JavaScript needs no npm dependencies.
+TypeScript uses the same runtime with [declarations](deckd.d.mts).
+
+[First page](#your-first-page) · [Layouts](#a-layout) · [Calls](#pages-that-yield-to-a-call) · [Custom drawings](#custom-easel-drawings) · [Testing](#testing-your-extension)
+
+## Set up a project
+
+[Install deckd](../../README.md#install) and use the SDK from the same release. For Homebrew, copy the
+files into a project you own so upgrades leave your code alone. From a source checkout, set
+`sdk="$PWD/sdk/typescript"` instead of the Homebrew path below.
+
+```sh
+deckd --version
+node --version
+command -v node
+sdk="$(brew --prefix topazoo/deckd/deckd)/share/deckd/sdk/typescript"
+mkdir -p "$HOME/deckd-lab"
+cd "$HOME/deckd-lab"
+cp "$sdk/deckd.mjs" "$sdk/deckd.d.mts" "$sdk/testing.mjs" "$sdk/testing.d.mts" .
+```
+
+## Your first page
+
+Save this as `tests.mjs`. Tap **Tests** to watch 40 simulated tests run. The dial shows the fraction
+complete and the meter displays the count. **Replay** starts another run. No network, microphone or
+test runner is needed. For five suites running at once, see the [TypeScript demo](../../examples/tour/tests.mts).
+
+```js
+import { page, run, tile } from "./deckd.mjs";
+
+let start = 0;
+const restart = () => { start = Date.now(); };
+const tests = page("tests", () => {
+  const total = 40;
+  const done = Math.min(total, Math.floor((Date.now() - start) / 200));
+  const progress = done / total;
+  return {
+    title: "Tests",
+    keys: [
+      { id: "api", title: "API", style: "dial", progress,
+        colors: ["#9E75FF", "#00DCFF", "#41F7A4"], refresh: done < total ? 0.2 : 0 },
+      { id: "total", title: "Done", style: "meter", progress, reading: `${done}/${total}` },
+      { title: "Replay", icon: "clock-counter-clockwise", onPress: restart },
+    ],
+  };
+}, { onShow: restart, onCall: "yield" });
+
+tile("open", () => ({ title: "Tests", icon: "list-checks", opens: tests }));
+run();
+```
+
+For a real test run, keep the latest counts in memory and call `refresh()` when new results arrive.
+Use `LOADING` while the total is unknown. deckd animates the dial between readings at up to 60 FPS by
+default. Keep each key’s `id` stable so it retains its animation as the value changes.
+
+### Put Tests on Home
+
+Merge the `tests` entry into `extensions` in `~/.config/deckd/config.json`. Use the full Node path
+from `command -v node` if your installation differs. deckd expands `~/` in the script path.
+
+```json
+{
+  "extensions": {
+    "tests": {"command": ["/opt/homebrew/bin/node", "~/deckd-lab/tests.mjs"]}
+  }
+}
+```
+
+- **Console or a custom layout** — Replace one cell in your existing `grid` or `layouts.home` with
+  `"tests:open"`. In the [Console preset](../../docs/console.md#existing-settings), try replacing `"consolefun"`.
+- **Classic Home with no explicit layout** — Add `"place": {"tests:open": "plans"}` at the top level.
+
+`tests:open` joins the extension name in your settings and the name passed to `tile()`. Save the
+settings and run `deckd doctor` to check registration. deckd starts the script and reloads saved
+changes. To check the page without a deck, [run the test](#testing-your-extension).
 
 ## A key
 
@@ -20,36 +92,14 @@ tile("hello", (deck) => ({                   // on home, where the grid names it
 run();
 ```
 
-Put `deckd.mjs` next to your file (take it from the release your deckd is, as `deckd doctor`'s version line says: a
-newer library may ask for what an older deckd does not have), then name your file in deckd's settings
-(`~/.config/deckd/config.json`) and its key in the grid:
-
-```json
-{
-  "extensions": {"hello": {"command": ["/opt/homebrew/bin/node", "~/deck/hello.mjs"]}},
-  "grid": [
-    ["chats", "chats", "chats", "allchats", "newchat"],
-    ["aws", "commands", "hello:hello", "prs", "usage"],
-    ["slack", "browser", "mic", "camera", "more"]
-  ]
-}
-```
-
-With those settings, the deck draws the HELLO key in the middle of home. The picture's other keys show a day with
-the AWS, Slack and browser tools on; with them off, as in the settings above, those keys say AWS IS OFF, SLACK IS OFF
-and BROWSER IS OFF, and a tap on one opens your settings ([settings.md](../../docs/settings.md)):
+This standalone extension defines one tile. Save it as `hello.mjs` and use the
+[same registration steps](#put-tests-on-home) with extension name `hello` and Home tile
+`hello:hello`. The picture shows the classic layout with the tile in the center.
 
 ![Home with the example's HELLO key in the middle, saying how many chats wait on you](../../docs/media/sdk-key.png)
 
-The Stream Deck app starts deckd with a short PATH, so when that has no `node`, deckd looks in /opt/homebrew/bin,
-/usr/local/bin, /usr/bin and /bin; name it by its full path if it is somewhere else (`which node` prints it). A
-change to the settings starts deckd again, with your file, and saving your file starts your extension again with it.
-`deckd doctor` says whether it started and what it adds. One key needs no grid of your own:
-`"place": {"hello:hello": "plans"}` in the settings puts it where PLANS is on the home deckd lays out (`"blank"`: the
-first empty spot), and `tile("hello", draw, { replaces: Plans })` asks for that spot from your code.
-A key that needs no spot on home can live on MORE: `tile("radar", draw, { more: true })` lists it there, after
-MORE's own keys.
-Once `run()` runs, `console.log` writes to deckd's log (`~/.deckd/deckd.log`).
+On classic Home, `tile("hello", draw, { more: true })` also lists the tile on **More**.
+After `run()`, `console.log` writes to `~/.deckd/deckd.log`. Standard output carries the protocol.
 
 ## A page
 
@@ -163,32 +213,64 @@ A script relying on `deck.call.inCall` alone can draw before the first state upd
 
 ## Custom Easel drawings
 
-Use the asynchronous `easel` client from an extension or a standalone Node script. The same data works in
-Claude and Codex through `deck_draw`. Call `render` for an offline PNG of the ten drawing keys. Call `draw`
-to publish. Keep these requests outside tile and page draw functions, and use a stable ID for updates.
+An Easel board can have its own shapes, labels, curves and tap targets. Save this standalone
+script as `queue.mjs` beside `deckd.mjs`. Without arguments it renders a PNG with an illustrative
+queue depth. Pass a current count to publish the board, then pass a new count to patch only the
+reading. No extension registration or `run()` is needed for a standalone script.
 
 ```js
 import { easel, sketch } from "./deckd.mjs";
 
+const id = "worker-queue";
+const live = process.argv[2] !== undefined;
+const count = live ? Number(process.argv[2]) : 28;
+if (!Number.isSafeInteger(count) || count < 0) throw new Error("Expected a queue depth");
+const value = `${count} jobs`;
 const board = {
-  id: "demo-queue",
-  title: "Demo queue",
-  purpose: "Where did the backlog peak?",
+  id, title: "Work queue", purpose: "How much work is waiting for a worker?",
   ...sketch()
-    .polygon([2, 35, 30, 7, 75, 30, 98, 35], "#15344a")
-    .curve(2, 35, 15, 34, 18, 7, 30, 7, "cyan", 2)
-    .curve(30, 7, 48, 7, 52, 35, 98, 35, "mint", 2)
-    .dot(30, 7, 1, "amber").value(30, 14, "peak", "white")
-    .hotspot(1, 0, { id: "peak", label: "Peak", value: "28 jobs",
-      detail: "Illustration. Arrivals outpaced the worker." })
+    .polygon([2, 36, 30, 25, 50, 32, 70, 26, 98, 36], "#15344a")
+    .glyph(10, 8, "api", "cyan").text(10, 16, "Input")
+    .arrow(16, 8, 42, 8, "cyan", 2)
+    .glyph(50, 8, "queue", "amber").text(50, 16, "Queue")
+    .value(50, 28, "depth", "white")
+    .curve(57, 8, 65, 8, 70, 28, 82, 28, "mint", 2)
+    .glyph(90, 28, "server", "mint").text(90, 36, "Worker")
+    .hotspot(2, 1, { id: "depth", label: "Waiting", value,
+      detail: "Jobs still waiting for a worker. Excludes running jobs." })
     .build(),
 };
 
-const saved = await easel.draw(board);
-if (saved.revision) {
-  await easel.patch(board.id, { path: ["peak"], revision: saved.revision, value: "31 jobs" });
+if (!live) {
+  process.stdout.write(await easel.render(board));
+} else {
+  const state = await easel.status(id);
+  if (!state.ready || state.disposition === "dismissed") {
+    console.log(state.reason ?? state.disposition);
+  } else {
+    const result = state.revision
+      ? await easel.patch(id, { path: ["depth"], revision: state.revision, value })
+      : await easel.draw(board);
+    console.log(result.disposition, result.revision);
+  }
 }
 ```
+
+On Homebrew, set `DECKD_BIN` to the absolute path of the installed CLI. The first two commands work
+without a deck. To publish, enable `"easel": true` or `"console": true` in your settings, open the
+deckd profile in Stream Deck and run the remaining commands.
+
+```sh
+export DECKD_BIN="$(command -v deckd)"
+node queue.mjs > queue.png
+deckd easel status
+node queue.mjs 28
+node queue.mjs 11
+```
+
+The counts above are examples. Feed the script a safe aggregate from your queue for real readings.
+Tap the count for details. A patch keeps the original drawing, so use `draw` again if the artwork changes.
+[Connect Claude Code or Codex](../../docs/easel.md#local-client-configuration) separately to use the same drawing model in chat.
 
 Ink coordinates are integers across a 100 × 40 canvas. Each 20 × 20 cell maps to one physical key. Put a
 hotspot on column 0–4 and row 0–1. Use a node's `child` to open a custom sketch or standard scene. Taps
@@ -214,9 +296,9 @@ Check `visible` before claiming a drawing is on screen. During a meeting `dispos
 `library_only`. Continue updating the same board. A rejected request throws `EaselError` with the
 host's structured `response` when available. Re-read status after a revision conflict.
 
-The host supplies `DECKD_BIN` and a namespace for each extension. Standalone scripts default to
-`~/.deckd/bin/deckd` and share the Local namespace, so prefix IDs with your script name. For a different
-installation use `new Easel("/absolute/path/to/deckd")`. Keep secrets, personal details and raw logs off the deck.
+The host supplies `DECKD_BIN` and a namespace for each extension. Standalone scripts share the
+Local namespace. Give each board a distinct ID and set `DECKD_BIN` or pass an absolute path to
+`new Easel("/absolute/path/to/deckd")`. Keep credentials, personal data and raw logs off the deck.
 
 ## Gauges
 
@@ -350,47 +432,58 @@ whose code throws shows TILE FAILED (a page, PAGE FAILED), and the error goes to
 
 ## TypeScript
 
-`deckd.d.mts` gives every name its type, so a TypeScript file that imports `./deckd.mjs` is checked against it:
+You can save the [first page](#your-first-page) as `tests.mts` instead of `tests.mjs`. Keep the
+`./deckd.mjs` import. TypeScript resolves it to `deckd.d.mts`. With TypeScript installed, compile
+from the project folder and keep the extension command pointed at the emitted `tests.mjs`.
 
-```ts
-import { page, tile, type Key } from "./deckd.mjs";
-
-const hello: Key = { title: "HELLO", icon: "sparkle", onPress: () => "HI" };
-tile("hello", () => hello);
+```sh
+tsc --strict --target es2022 --module nodenext tests.mts
 ```
 
-Name it `hello.mts` and Node 22 or 24 runs it directly (checked with 22.23 and 24.22), so the settings can name
-`hello.mts`. Node 20 cannot: there, compile it with `tsc` first and name the `.mjs` file it writes.
+For a typed gauge, return a `Key` and use `LOADING` until a suite reports a total.
+
+```ts
+import { LOADING, type Key } from "./deckd.mjs";
+
+type Suite = { name: string; done: number; total: number };
+const gauge = (s: Suite): Key => ({
+  id: s.name, title: s.name, style: "dial",
+  progress: s.total > 0 ? s.done / s.total : LOADING,
+});
+```
 
 ## Testing your extension
 
-`testing.mjs`, next to `deckd.mjs`, runs your file in your own tests without deckd: it loads the file (its `run()`
-returns at once), starts it with your settings, draws a key for a deck you describe, and presses it.
+Save `tests.test.mjs` next to the first page. Run `node --test tests.test.mjs` from your project.
+[The harness](testing.mjs) starts the extension in memory, draws its keys and dispatches actions
+without connecting to a Stream Deck.
 
 ```js
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { load } from "./testing.mjs";
 
-test("hello", async () => {
-  const ext = await load("./hello.mjs", { settings: { city: "north" } });
-  const key = ext.tile("hello", { chats: [{ id: "a", name: "api", lane: "turn" }] });
-  assert.equal(key.title, "HELLO");
-  assert.equal(await ext.press(key), "HI NORTH");
-  const week = ext.page("week", undefined, { city: "east" }); // a page, with the arguments .with gives it
-  assert.equal(await ext.press(week.key("TUESDAY")), "TUESDAY IN EAST");
-  ext.close();
+test("Tests opens a dashboard that can yield to a call", async () => {
+  const ext = await load("./tests.mjs");
+  try {
+    assert.equal(ext.tile("open").title, "Tests");
+    const p = ext.page("tests");
+    assert.equal(p.key("API").style, "dial");
+    assert.equal(p.key("Done").style, "meter");
+    await ext.press(p.key("Replay"));
+    ext.lifecycle("suspend", "tests", {}, "call");
+    ext.lifecycle("resume", "tests", {}, "call");
+    assert.equal(ext.page("tests").failed, false);
+  } finally {
+    ext.close();
+  }
 });
 ```
 
-A deck is the state as deckd sends it ([protocol](../../docs/protocol.md#state)), by its JSON names. A drawn key has
-`title`, `subtitle`, `icon`, `image`, `style`, `status`, and its `tap`, `hold` and `doubleTap`; `failed` is true when
-your code threw. `ext.press(key, { hold: true })` holds it; a press your code failed throws. Functions given to
-`every()` run when you call `ext.tick()`, not on a clock. `testing.d.mts` has the types.
-
-Test call handling with `ext.lifecycle("suspend", "overview", { service: "Worker" }, "call")` and the same
-arguments with `"resume"` on return. Use `"close"` when leaving a page. The harness keeps the extension's
-normal Easel client offline. Test a separate client with `new Easel(pathToYourTestExecutable)`.
+Pass a synthetic [state snapshot](../../docs/protocol.md#state) as the second argument of `ext.tile`
+or `ext.page`. Use `ext.press(key, { hold: true })` to simulate a hold and `ext.tick()` to fire
+`every()` callbacks. [Testing types](testing.d.mts) describe the full API. The harness keeps the
+extension's Easel client offline. To test RPC separately, pass a fake CLI path to `new Easel(path)`.
 
 ## Examples
 
@@ -399,6 +492,6 @@ normal Easel client offline. Test a separate client with `new Easel(pathToYourTe
   and a reading that can change in place. Run `node examples/cache.mjs > cache.png` to preview offline.
   Add `--draw` to publish the synthetic sample, then `--update` to change the miss timing.
 
-deckd's tests run it, as deckd runs it. `node --test sdk/typescript/*.test.mjs` runs this library's own tests.
+From the repository root, run `node --test sdk/typescript/*.test.mjs` for the SDK test suite.
 If you have TypeScript installed, run `tsc --strict --noEmit --target es2022 --module nodenext api.test.mts`
 from this folder to check the public declarations without additional packages.

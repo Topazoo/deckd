@@ -1,34 +1,33 @@
 # deckd
 
-[Install on macOS](#install) · [Console layout](docs/console.md) · [Draw with Claude Code or Codex](docs/easel.md#local-client-configuration) · [Build your own keys](EXTENDING.md)
+[Try the interactive demo](https://topazoo.github.io/deckd/) · [Install on macOS](#install) · [Connect Claude Code or Codex](docs/easel.md#local-client-configuration) · [Build a key](sdk/README.md)
 
-deckd runs an Elgato Stream Deck MK.2 as a live panel for development work on a Mac. It shows what needs you now
-and makes the usual next step one press:
+deckd turns a 15-key Elgato Stream Deck MK.2 into a live dashboard on a Mac. Tap a waiting Claude Code
+session to see what it needs. If the session left you a pull request, review its checks and hold to
+merge when the [merge gate](docs/commands.md) is enabled.
 
-![The home screen: three chats waiting on you, the commands they left, pull requests, AWS, Claude usage and the desk's apps](docs/media/home.png)
+![Console Home with five waiting chats, usage for two providers and live app counts](docs/media/console-home.png)
 
-- **Coding-agent chats** (Claude Code today): which chat is asking you something, waiting on a permission, stopped
-  on a usage limit or error, finished, or still working; a press brings its Terminal tab forward, and a hold runs a
-  command the chat left you in that chat. Both work with chats in macOS's Terminal app; a chat in another terminal
-  (iTerm2, Ghostty) shows its state, and a press on it says NO TERMINAL.
-- **Pull requests, Terraform plans and deployments**: checks, reviews, review-bot verdicts, Atlantis plans, and GitHub
-  Actions runs waiting for your approval; merge, apply or approve with a hold when they are ready.
-- **AWS**: sign-in state and a key per role, each opening the console in that role.
-- **Desktop apps**: browser tabs from one browser or several, a page each (Dia, Chrome, Brave, Edge, Vivaldi, Chromium
-  and Safari), Slack's unread badge and your channels, and calls in Zoom, and in Google Meet and Microsoft Teams in the
-  browser: mute and camera on home, and a page for the call with the hand, leaving, and sharing the screen in Zoom.
-  With Granola, the meeting notes app, the call's key says whether the call is recorded, and a hold starts a recording.
-- **Your own keys**: a script, or a small file in Python, TypeScript or Go, can add a key or a page, with pictures,
-  animations and gauges drawn from its own numbers: meters, dials, progress rings and vertical bars, such as an
-  equalizer across several keys.
+The [Console layout](docs/console.md) shown here uses sample data. Actual readings depend on your
+connected tools and permissions. Waiting counts Claude Code sessions. The Codex key shows recent
+threads. Weekly usage displays the two providers separately.
 
-deckd is not tied to Claude: Claude Code is its first and deepest integration, and each integration adds its own
-keys and pages. It is early software, used daily by its author, macOS only, and built for the 15-key MK.2.
+- **Draw on the keys.** Claude Code, Codex and your own programs can update [diagrams](docs/easel.md)
+  as you work. Tap a step to explore a prepared detail. A detected call takes priority.
+- **Control a meeting.** Zoom and supported browser calls in Meet and Teams use the same camera and
+  mic positions. The Mac input has a separate control during a call. Check [setup and permissions](docs/console.md#one-meeting-page).
+- **Open the right work.** Use [macros](docs/console.md#macros) to open failing checks with a prompt
+  ready to paste or to copy the logs command for a specific Docker container. Nothing submits the prompt for you.
+- **Make a layout.** Use [Python](sdk/python/README.md), [JavaScript or TypeScript](sdk/typescript/README.md),
+  [Go](EXTENDING.md) or [JSON-RPC](docs/protocol.md). A changing value can drive a dial, a progress ring or
+  bars across multiple buttons. deckd renders motion at up to 60 frames per second by default.
 
 ## What you see
 
-These examples show the classic layout with [sample data](#see-it-without-a-device).
-For the dashboard with **Waiting**, **Macros** and **Tools**, see [Console](docs/console.md).
+The remaining walkthrough shows **classic Home** with [sample data](#see-it-without-a-device).
+Use the [Console guide](docs/console.md) for the layout with Waiting, Macros and Tools.
+
+![Classic Home with three chat keys, pull requests, AWS and app controls](docs/media/home.png)
 
 ### Home
 
@@ -135,8 +134,7 @@ still copies the command.
 
 ![A hold the deck refuses: the merge waits for a review, so the key says why and nothing runs](docs/media/refused.gif)
 
-Holds run only what `gates` in your settings turns on: `merge`, `apply`, `run` and `deploy`. Without them, those keys
-show status and copy commands.
+The merge, apply, run and deploy holds require their matching [gates](docs/settings.md). Other holds, such as leaving a call, have their own rules.
 
 ## Requirements
 
@@ -147,10 +145,28 @@ show status and copy commands.
 
 ## Install
 
+### Mac installer
+
+[Download the signed, notarized installer](https://github.com/Topazoo/deckd/releases/download/v0.3.0/deckd-0.3.0-universal.pkg)
+for Apple silicon and Intel. Quit the Stream Deck app, open the package, then reopen the app and accept
+the deckd profile. The package installs for your Mac user only. On first launch, the plugin creates a
+Console layout if no settings exist. [Existing settings](docs/console.md#existing-settings) stay intact.
+
+The package includes a CLI inside the plugin. For commands in this guide, open Terminal and run the
+following once per shell session. Homebrew users can skip this step.
+
+```sh
+export PATH="$HOME/Library/Application Support/com.elgato.StreamDeck/Plugins/com.topazoo.deckd.sdPlugin/bin:$PATH"
+deckd --version
+```
+
+Use one installation method per Mac account. Both update the same plugin. For the tour scripts,
+[download the examples](https://github.com/Topazoo/deckd/releases/download/v0.3.0/deckd-examples.zip)
+or use the Homebrew copy below.
+
 ### Install with Homebrew
 
-For the dashboard in the demo, use a release with Console support (0.3.0 or later).
-Check the installed version before choosing a layout.
+Use [Homebrew](https://brew.sh/) for a CLI on your PATH and the matching SDKs, examples and guides.
 
 ```sh
 brew tap topazoo/deckd
@@ -248,12 +264,12 @@ share="$(brew --prefix topazoo/deckd/deckd)/share/deckd"
 ls "$share/sdk" "$share/examples/tour"
 ```
 
-Copy an example into your own project before editing it. Homebrew replaces package files on upgrade.
+Keep the tour and SDK folders together when copying examples. The tour scripts import the libraries using relative paths. Homebrew replaces package files on upgrade.
 
 ### Settings
 
 Settings live in `~/.config/deckd/config.json`. Every field is optional, and saving the file starts deckd again with
-them. [docs/settings.md](docs/settings.md) explains each one. The pictures on this page were drawn with these:
+them. [docs/settings.md](docs/settings.md) explains each one. Here is a partial example for classic Home. Only enable gates you plan to use.
 
 ```json
 {
@@ -272,14 +288,16 @@ The AWS page shows a key for each role only with `awsPortal` set too: your AWS a
 ### The home grid
 
 Home is a grid of tile names, a row for each row of keys. A tile is a named maker of keys: most make one key, and
-`chats` makes as many as it has places. This is the default:
+`chats` makes as many as it has places. Here is the classic grid with its optional tools enabled. Merge just the grid field into your existing settings.
 
 ```json
-"grid": [
-  ["chats", "chats", "chats", "allchats", "newchat"],
-  ["aws", "commands", "plans", "prs", "usage"],
-  ["slack", "browser", "mic", "camera", "more"]
-]
+{
+  "grid": [
+    ["chats", "chats", "chats", "allchats", "newchat"],
+    ["aws", "commands", "plans", "prs", "usage"],
+    ["slack", "browser", "mic", "camera", "more"]
+  ]
+}
 ```
 
 A tile named more than once (`chats`) fills each of its places, in reading order. With no `grid` in the settings, the
@@ -301,12 +319,14 @@ A page of your own pictures, each across a 3 x 3 square of keys, with PREVIOUS a
 animated GIF plays at its own speed, up to `frameRate`. MORE gets a key for it:
 
 ```json
-"gallery": {
-  "name": "Fun",
-  "items": [
-    { "name": "Aurora", "image": "https://pictures.example.com/aurora.gif" },
-    { "name": "Comet", "image": "~/Pictures/comet.gif" }
-  ]
+{
+  "gallery": {
+    "name": "Fun",
+    "items": [
+      { "name": "Aurora", "image": "https://pictures.example.com/aurora.gif" },
+      { "name": "Comet", "image": "~/Pictures/comet.gif" }
+    ]
+  }
 }
 ```
 
@@ -349,24 +369,26 @@ merge, an apply or a deployment approval a chat asks for goes the same way, afte
 
 ## Integrations
 
-Claude Code, Claude usage and GitHub are always on. Atlantis, AWS, browsers, Slack, docs and sites are tools you turn
-on in the settings; calls show while you are in one, and the calendar once its feed is in the Keychain.
+The classic layout includes Claude Code, Claude usage and GitHub. Console adds recent Codex threads, usage, Docker and a PR inbox. Set up each data source you want in [settings](docs/settings.md).
 [docs/integrations.md](docs/integrations.md) says what each reads and how, with the setup for Claude usage, calls and
 the calendar.
 
 ## See it without a device
 
-- `deckd preview` draws the deck in a browser page on 127.0.0.1: click for a tap, press and hold for a hold. Presses
-  run nothing (they are written to the log as dry runs) unless you start it with `-live`; `-live-extensions` runs
-  your extensions' own actions for real and keeps deckd's own dry runs.
+- `deckd preview` draws the deck in a browser page on 127.0.0.1: click for a tap, press and hold for a hold. By default, deckd logs presses as dry runs. The preview still starts configured extension processes.
+  Use `-live-extensions` to let trusted extensions handle presses, or `-live` for live actions.
 - `deckd frame -view commands -out deck.png` draws one page, as your Mac would show it now, as a picture (`-view` takes
   `home`, `chats`, `prs`, `commands`, `more`, `pr:<owner/repo#n>`, a page of your settings as `page:<name>` and the
   other pages).
 - `deckd snap -json` prints everything the deck has read (chats, pull requests, sources) as JSON.
 - `deckd doctor` checks the setup and says what is missing.
-- `go run ./cmd/deckd-media` draws this page's pictures again, from the invented scenes in `internal/media`. To show
+- `go run ./cmd/deckd-media` regenerates the classic and SDK pictures, from the invented scenes in `internal/media`. To show
   something new here, add a scene there. A test fails while a committed picture no longer matches what the code
   draws, on a Mac with the same fonts as the one that drew them (`docs/media/fonts.sha256`).
+
+For the Console images, set `DECKD_SUBPAGE_DIR` to an empty output folder and run
+`go test -count=1 -run '^TestConsoleSubpageExport$' ./internal/layout`. The Console images in this guide and the meeting guide use
+`home.png` and `meeting-live.png` from the synthetic fixtures.
 
 ## Working on deckd
 

@@ -2,16 +2,20 @@
 
 Console uses the standard 15-key deckd profile. It adds live dashboards, call controls and the Easel drawing service.
 
+![Console with sample waiting counts, weekly usage, apps and device controls](media/console-home.png)
+
 ## First install
 
-With [deckd 0.3.0 or later](../README.md#install) on your Mac, run `deckd install -console -yes`.
+The [Mac installer](../README.md#mac-installer) sets up Console on first launch when no settings exist.
+With [Homebrew](../README.md#install-with-homebrew), run `deckd install -console -yes` using deckd 0.3.0 or later.
 Quit and reopen the Stream Deck app. Accept the profile if prompted. The first key on Home
 should show **Waiting**. To try a drawing, open **Tools → Easel** and select **Night Shift**.
 If you've already saved drawings, look under **Examples**.
 
 Connect [Claude Code or Codex](easel.md#local-client-configuration) separately. For Meet and Teams,
 follow the [browser pairing steps](../README.md#permissions-macos-will-ask-for). If you already loaded
-the browser extension, reload it to pick up deckd calls 0.5.0.
+the browser extension, reload it to pick up deckd calls 0.5.0. When pairing, use **Meeting → Setup**
+in Console even if the browser refers to the classic Home screen.
 
 ## Existing settings
 
@@ -69,7 +73,7 @@ The smaller, static scenic fragments on short lists have no action. The list end
 
 ## Easel
 
-Open **Tools → Easel** for drawings from Claude and ChatGPT. Auto takes over Full or Reduced Home when a drawing with a purpose arrives. A gesture completes first. The newest waiting drawing can open when you return from a menu within two minutes. Manual puts drawings in the library. Off pauses incoming drawings. Tap a node to see the next layer. Pin keeps the current drawing open through the two-minute idle timeout. A tap on Back returns one level. Hold Back for Home. Refresh now lives in **Tools → Feeds**.
+Open **Tools → Easel** for drawings from connected local clients such as Claude Code and Codex. Auto takes over Full or Reduced Home when a drawing with a purpose arrives. A gesture completes first. The newest waiting drawing can open when you return from a menu within two minutes. Manual puts drawings in the library. Off pauses incoming drawings. Tap a node to see the next layer. Pin keeps the current drawing open through the two-minute idle timeout. A tap on Back returns one level. Hold Back for Home. Refresh now lives in **Tools → Feeds**.
 
 **Meetings take priority.** If a call starts on any Easel screen, including a pinned board, the deck opens Meeting. Back returns to your chosen Home. Incoming drawings and revisions stay in the library. Tools shows the saved count and **After call**. Once the call ends, open **Tools → Easel** to see them. Ending a call alone never triggers a drawing.
 
@@ -98,6 +102,8 @@ On picker pages, the first row explains the steps. Tap a target for a hint. Once
 The PR reference and check result flank the subject. The repository can be shortened to preserve the full number. Browser tiles show a tab count and cards retain the specific tab target. Slack uses the Mac badge, not a per-conversation unread API. Recent or linked items are labeled separately from verified unread evidence. Usage pairs a percentage with its next reset. A missing five-hour reading stays unknown. The core feed report in Tools covers the listed local sources. The separate inbox, Docker and usage observations retain their own freshness checks.
 
 ## One meeting page
+
+![A sample Meet call with the Mac input on and the call muted](media/console-call.png)
 
 Meet and Teams in supported browsers and Zoom on macOS use the same positions. The primary change for identical call data is the logo on Return. Each adapter supplies only the controls it can identify.
 

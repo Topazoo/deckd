@@ -51,8 +51,8 @@ A board response includes a `disposition`, alongside `visible`, `queued` and `re
 ## Local client configuration
 
 Enable [Console](console.md) or set `"easel": true` in your existing settings. The installer leaves
-your chat clients alone. With the Stream Deck app running, check the Homebrew executable and status.
-Use the absolute path printed here for MCP and hooks so they keep working across upgrades.
+your chat clients alone. If you used the [Mac installer](../README.md#mac-installer), add the bundled CLI to
+your PATH first. Homebrew already puts it there. With Stream Deck running, use the printed path for MCP and hooks.
 
 ```sh
 export DECKD_BIN="$(command -v deckd)"
@@ -69,7 +69,9 @@ claude mcp add --scope user --transport stdio deck_easel -- "$DECKD_BIN" easel m
 
 For automatic drawings, the [skill](../integrations/deck-easel/) and [rule](../integrations/deck-easel/rule.md)
 ship in `$(brew --prefix topazoo/deckd/deckd)/share/deckd/integrations/deck-easel`. Copy the whole folder,
-including its references, into each client's skills directory. Add the rule once.
+including its references, into each client's skills directory. For the Mac installer, get the same
+folder from the [SDK archive](https://github.com/Topazoo/deckd/releases/download/v0.3.0/deckd-0.3.0-sdk.zip).
+Add the rule once.
 
 | Client | Skills directory | Rule | Prompt hook settings |
 |---|---|---|---|
@@ -78,7 +80,14 @@ including its references, into each client's skills directory. Add the rule once
 
 Append this group to the `hooks.UserPromptSubmit` array in the matching file, preserving existing entries.
 Replace `/opt/homebrew/bin/deckd` with the path printed above if yours differs. Use `Claude` in
-place of `ChatGPT` for Claude Code.
+place of `ChatGPT` for Claude Code. If the path contains spaces, quote it inside the command string.
+For example, a Mac installer hook for Codex can use the following entry in the array. Use only one hook per client.
+
+```json
+{"hooks":[{"type":"command","command":"\"$HOME/Library/Application Support/com.elgato.StreamDeck/Plugins/com.topazoo.deckd.sdPlugin/bin/deckd\" easel hint ChatGPT","timeout":2}]}
+```
+
+For a typical Apple silicon Homebrew installation:
 
 ```json
 {"hooks":[{"type":"command","command":"/opt/homebrew/bin/deckd easel hint ChatGPT","timeout":2}]}
@@ -127,7 +136,7 @@ The same pipeline works offline in a terminal.
 deckd easel example night | deckd easel render > night.png
 ```
 
-The Night Shift example uses illustrative data. Find it in **Tools → Easel** or **Examples** when saved boards are present. It is built into the application and survives board expiry. Its input is editable with `easel example night`.
+The Night Shift example uses illustrative data. Find it in **Tools → Easel** or **Examples** when saved boards are present. It is built into the application and survives board expiry. Its input is editable with `deckd easel example night`.
 
 ### Keeping defaults consistent
 

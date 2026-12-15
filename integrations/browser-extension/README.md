@@ -1,7 +1,9 @@
-# deckd calls (browser extension)
+# deckd calls 0.5.0
 
-Google Meet, and Microsoft Teams on the web, run inside a browser tab, where macOS scripting cannot see their
-buttons. This extension reads a call's controls and can focus the meeting tab or operate a button when you use the deck.
+Use this extension with [deckd 0.3.0](../../README.md#install) for Google Meet and Microsoft Teams
+in Chromium browsers. It reads the available controls, brings the meeting tab forward and responds
+to your key presses. [Zoom and Safari](../../docs/integrations.md#calls) use separate Mac controls.
+The native Teams app is outside the scope of this extension.
 
 ## What it does and does not do
 
@@ -11,7 +13,7 @@ buttons. This extension reads a call's controls and can focus the meeting tab or
 - Sharing requires one visible, enabled button labeled **Present now** or **Stop presenting** in Meet,
   or **Share content** or **Stop sharing** in Teams. You choose the window or screen in the browser.
   The browser may require a manual click. The deck shows sharing only after the page offers to stop it.
-  With an ambiguous or missing control, the Meetings page opens the call so you can use its controls.
+  If the deck cannot identify a unique control, return to the call to share there.
 - To focus a call, the worker brings forward only the tab that reported the call and its containing window.
   It cannot be told a tab identifier or destination to open through the bridge.
 - It talks only to deckd on this Mac, over `ws://127.0.0.1:47391/meet`. deckd accepts that connection only from this
@@ -24,7 +26,8 @@ buttons. This extension reads a call's controls and can focus the meeting tab or
   pairing page shows six digits, a key on the deck shows the same six in amber, and a hold on that key pairs the
   browser. The extension keeps the key in its own storage, which web pages cannot read, and it never crosses the
   connection after pairing (`internal/bridge/pair.go` has the exchange).
-- It asks for one browser permission, storage, to keep that key: no tabs, no history, no other sites.
+- The [manifest](manifest.json) requests `storage` for pairing and loads a script on the four meeting
+  sites above. It requests no general tabs or history access. See the [data and permissions guide](../../docs/privacy.md).
 - It finds each button by the site's own id first, then by its English label. Meet's ids and mute attributes are the
   ones ChrisRegado/streamdeck-googlemeet (MIT) uses; Teams's hang-up button id is the one vivek-nexus/transcriptonic
   and screenpipe use. Teams's mic, camera and hand buttons have not been checked against a live Teams call yet. When
@@ -32,9 +35,9 @@ buttons. This extension reads a call's controls and can focus the meeting tab or
 
 ## Install (Dia, Chrome and other Chromium browsers)
 
-`deckd install -yes` writes this extension to `~/.deckd/browser-extension` (`deckd install -extension` writes only
-the extension, leaving the plugin alone). Load it in each browser you join calls from (Dia and Chrome are two
-browsers, and each pairs on its own):
+`deckd install -console -yes` and `deckd install -yes` write `~/.deckd/browser-extension`.
+Use `deckd install -extension` to refresh just that folder. With the Stream Deck app running and
+the deckd profile visible, repeat the steps below in each browser you use for meetings.
 
 1. Open the browser's extensions page: `dia://extensions` in Dia, `chrome://extensions` in Chrome.
 2. Turn on **Developer mode**.
@@ -42,24 +45,31 @@ browsers, and each pairs on its own):
    then choose the folder.
 4. Check that the id under "deckd calls" is `mfmmeepamehpdbhebaonjpgcnfgmabmf`. deckd refuses any other id but the
    Chrome Web Store copy's, `fkkacheaknlijmbenbdadndfkdhdgodn`.
-5. On its pairing page, click **Pair with deckd**. Look for the six digits on the home screen.
-   On the console layout the code appears in the middle of the bottom row, or in the Rescan
-   position on Meetings. Hold that key for one second only if both codes match.
+5. Click **Pair with deckd**. In Console, open **Meeting → Setup**. On classic Home, look at the
+   bottom-right key. Match the six digits to the browser and hold that key for one second.
+   The request expires after two minutes.
+6. Wait for **Paired** in the browser. Open a new meeting tab and check the call controls.
+   [Console](../../docs/console.md#one-meeting-page) has separate keys for the call mic and Mac input.
 
-The deck's call keys appear when you are in a Meet or Teams call in that browser and deckd is running. Join a call
-after pairing, or reload a call tab that was already open. After each `deckd install`, press the extension's reload
-button on the extensions page. If Meetings says **Reload extension**, the browser is still
-running the earlier worker. Reload **deckd calls** on the browser's extensions page, then
-refresh existing Meet or Teams tabs when convenient. **Reload call tab** means the worker
-is current and the page is still using an earlier script. Reloading a live call tab can
-interrupt the call, so do this between calls. Pairing survives these reloads. Until then
-the deck counts the call for overlap detection and blocks its controls.
+## After an upgrade
+
+Between calls, reload **deckd calls** on the browser's extensions page and refresh existing Meet
+or Teams tabs. Pairing survives these reloads. Refreshing an active tab can interrupt a call.
+
+| Console message | What to do |
+| --- | --- |
+| **Reload ext** | Reload the extension, then refresh the meeting tab. |
+| **Reload tab** | Refresh the meeting tab to pick up the current content script. |
+| **Pair request** | Open **Meeting → Setup** and verify the code on both screens. |
+
+An outdated worker or tab can still report a meeting. deckd counts that meeting when checking
+for overlapping calls and disables its unverified controls.
 
 A Meet tab's key that says OLD DECK EXTENSION means the browser runs a copy that could
-not pair; reload it and pair it again. `deckd doctor` lists the paired browsers and what it last saw, and
-`deckd unpair` forgets one. A browser learns it was forgotten at its next call: its toolbar button then shows PAIR
-and opens the pairing page. When a step fails, the extension's service worker console (the "service worker" link on the
-extensions page) says which, in lines that start with `deckd calls:`.
+not pair. Reload it and pair it again. `deckd doctor` reports the last connection.
+`deckd unpair` lists pairing IDs. To forget one browser, run `deckd unpair <id>` with its listed ID.
+Open the extension's toolbar button to pair again. For diagnostics, look for `deckd calls:` in the
+service worker console on the browser's extensions page.
 
 ## Icons and the Chrome Web Store
 

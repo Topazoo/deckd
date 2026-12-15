@@ -4,7 +4,10 @@ These four extensions run locally. The test results and meter readings are simul
 
 ## Try one
 
-Use this folder in the source tree, or find it after installing with Homebrew.
+The [examples download](https://github.com/Topazoo/deckd/releases/download/v0.3.0/deckd-examples.zip)
+works with the [Mac installer](../../README.md#mac-installer). It has a flat folder with the SDKs beside the scripts.
+In the source tree or Homebrew package, keep `examples/tour` beside its matching SDK tree.
+After installing with Homebrew you can find this folder by running the following command.
 
 ```sh
 echo "$(brew --prefix topazoo/deckd/deckd)/share/deckd/examples/tour"
@@ -23,7 +26,7 @@ In `~/.config/deckd/config.json`, add the example you want to your existing `ext
 }
 ```
 
-Replace one cell in your Home grid with the tile name below. For example, change `"consolefun"` to `"timer:open"` to put Focus where Fun was. If you have no custom grid, add `"place": {"timer:open": "blank"}` to use the first empty spot. Run `deckd doctor` to check the registration.
+Replace one cell in `grid` or `layouts.home` with the tile name below. For example, change `"consolefun"` to `"timer:open"` to put Focus where Fun was. If you have no custom grid, add `"place": {"timer:open": "blank"}` to use the first empty spot. Run `deckd doctor` to check the registration.
 
 | Tile | What to try |
 | --- | --- |

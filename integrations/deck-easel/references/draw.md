@@ -61,4 +61,4 @@ In the [orbital relay example](../examples/orbit-transfer.json), two colored bea
 
 The `value` mark redraws automatically. The stroke geometry stays in place. When a changed measurement must also move a shape, update the geometry and numbers in one new `deck_draw` with that same board ID.
 
-The local CLI can print editable examples with `deckd easel example release`, `architecture`, `flow`, `review` or `sketch`. Prefer MCP for publishing. Keep drawings display-only. A tap opens a node or panel. Never add commands, image files, URLs, raw logs, private reasoning or credentials to the drawing.
+The local CLI can print editable examples with `deckd easel example release`, `architecture`, `flow`, `review`, `sketch` or `night`. Prefer MCP for publishing. Keep drawings display-only. A tap opens a node or panel. Never add commands, image files, URLs, raw logs, private reasoning or credentials to the drawing.

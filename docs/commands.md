@@ -1,23 +1,49 @@
 # Commands a chat leaves you
 
-When a chat's reply ends with a command for you to run (a line starting with `! `), COMMANDS TO RUN lists it. A tap
-copies it with `! ` in front and brings its chat forward, to paste there and run with Return. With `run` in `gates`, a
-hold types it into that chat for you: the chat runs it in its own shell, sees what it printed and carries on. On
-home, a chat that waits on one such command runs it on a hold of its key; a chat that left several opens its own list
-on a tap, where each runs on a hold.
+Open **Tools → Commands** on [Console](console.md) or **Commands to run** on classic Home.
+deckd reads command offers from Claude Code replies. A line like `! git status` is one offer.
+Recent Codex threads and [Easel drawings](easel.md) cannot submit commands.
 
-Before it types, deckd reads the chat again, and types nothing unless all of these hold:
+Tap a command to copy it. If the chat has a Terminal tab, deckd includes the `! ` prefix and brings
+the tab forward. Review the line before pasting it. Without a tab, the key copies the plain command.
+A deployment key opens its GitHub run instead.
+
+## Choose which holds can act
+
+Holds that run commands are off by default. Add only the actions you want to `gates` in
+[`~/.config/deckd/config.json`](settings.md). For example, `"gates": ["merge"]` allows a one-second
+hold to merge an eligible PR. Check what is enabled with `deckd doctor`.
+
+| Gate | What a completed hold can do |
+| --- | --- |
+| `merge` | Merge a PR after checking the commit, CI and review state. |
+| `apply` | Apply an Atlantis plan. Also enable the `atlantis` tool. |
+| `deploy` | Approve a [pending GitHub deployment](#a-deployment-waiting-for-your-approval) you can review. |
+| `run` | Type a command into the originating Claude Code session. The shell runs it with your permissions. |
+
+`run` allows ordinary shell commands, including commands that change files. Check the full line
+in the chat before holding. A hold on a newly changed key is ignored for 1.5 seconds.
+[Console macros](console.md#macros) have their own controls. For example, **Fix CI** opens checks
+and copies a prompt for you to paste.
+
+## Run in Claude Code
+
+With `run` enabled, a hold can run the offered line in its original session so Claude sees the output.
+This needs macOS Terminal and permission to automate it. Before typing, deckd rereads the chat
+and checks all of the following.
 
 - the chat still asks for that exact command;
 - the chat waits at its prompt, and runs Claude Code 2.1.333 or later. Claude Code says idle; or its turn has ended
   and only background tasks still run in its shell (Claude Code says shell then, for as long as they run), with no
   `!` command you or the deck typed still running and none that finished in the last 5 seconds;
-- the command is one line of at most 1,500 characters, with no control characters;
+- the command is one line of at most 1,500 UTF-8 bytes, with no control characters;
 - Claude Code's own keys are in use (there is no `~/.claude/keybindings.json`);
 - the chat's Claude Code is the program in front on its Terminal tab.
 
 Anything you had typed at that chat's prompt is put aside first (Claude Code's ctrl+s) and comes back after the
-command runs. A command over several lines (a heredoc) is copied, not run.
+command runs. A multiline command such as a heredoc is available to copy only.
+
+## Merge a PR or apply a plan
 
 A merge or an apply a chat asked for goes into that chat too, so the chat sees it done, but only after the deck's own
 checks: the hold reads the PR again and checks it as the deck's own merge or apply would (CI, the review, the commit

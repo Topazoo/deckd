@@ -1,9 +1,13 @@
 # Settings
 
-Settings live in `~/.config/deckd/config.json`. Every field is optional. When you save the file, deckd stops and the
-Stream Deck app starts it again with the new settings; a save that does not read changes nothing, and MORE
-on home says SETTINGS ERROR until the file reads again (`bin/deckd doctor` says what is wrong). An example (all values
-invented):
+The plugin reads `~/.config/deckd/config.json`. Every field is optional. The CLI can also use
+`DECKD_CONFIG` to test a separate file. Keep the file and parent folder owned by you and protected
+from other users' writes. After an edit, deckd keeps the last working settings if it cannot read the
+new file. A valid change triggers a restart. Run `deckd doctor` to diagnose errors.
+
+For the layout in the demo, follow the [Console setup](console.md#existing-settings). The example
+below shows optional integrations for classic Home. Merge just the fields you need. Leave out
+`gates` unless you want to enable the corresponding actions.
 
 ```json
 {
@@ -26,7 +30,7 @@ invented):
 }
 ```
 
-`bin/deckd doctor` reports any setting it could not use and why.
+`deckd doctor` reports any setting it could not use and why.
 
 `browser` is the app links open in. `browsers` lists the browsers whose tabs the deck shows. With two or more, the
 home key is BROWSERS, and its page has a key for each one that is open, in the order `browsers` names them; that key
@@ -34,7 +38,7 @@ opens the browser's own tabs, the one you were on last first. A tap brings the t
 `browsers`, the deck shows the tabs of `browser`. Name a browser as its app does (`Google Chrome`) or in a word
 (`Chrome`, `Edge`, `Brave`).
 
-Keys for tools not every developer uses stay off until the settings turn them on: Atlantis, AWS, Slack, a browser's
+On classic Home the following tools stay off until configured: Atlantis, AWS, Slack, a browser's
 tabs, and docs and team-site links. A tool is on when `tools` names it (`"tools": ["atlantis", "aws"]`) or when its
 own settings are there (`atlantisUser` for Atlantis; `ssoSession`, `aws` or `awsPortal` for AWS; `slack`; `browser` or
 `browsers`; `docs`; `sites`). A tool that is off has no keys of its own, on home or on MORE, and the deck does not check AWS,
@@ -43,7 +47,7 @@ and TURN ON IN SETTINGS, and a tap opens this file. Atlantis's statuses on a pul
 one whose plan was not applied. With none on, home shows your chats, COMMANDS TO RUN, PRS TO MERGE, CLAUDE USED, MIC,
 CAMERA and MORE. Docs and team-site links, when on, are on the BROWSERS page and on MORE. An `atlantis apply` a chat
 leaves runs from the deck only with `atlantis` in `tools` and `apply` in `gates`; otherwise COMMANDS TO RUN lists it to
-copy. `bin/deckd doctor` lists which tools are on.
+copy. `deckd doctor` lists which tools are on.
 
 `gates` turns on the holds that change something: `merge` and `apply` for pull requests and plans, `run` for commands
 a chat leaves you, and `deploy` for approving a deployment a chat links to ([commands.md](commands.md#a-deployment-waiting-for-your-approval)). Without them, those keys show
@@ -51,8 +55,19 @@ status and copy commands, and run nothing.
 
 ## Every setting
 
+Console includes Easel. To keep your current layout and
+accept drawings, set `"easel": true` and optionally put `easel` in one cell. The [first-run preset](../app/console.json)
+uses an explicit grid. A custom `layouts.home` wins over `grid`. Neither is replaced when you upgrade.
+
+
 | Setting | What it does | When empty |
 | --- | --- | --- |
+| `console` | Enable Console services, meeting priority and Easel. For the 15-key dashboard also set the [Console grid](console.md#existing-settings). | off |
+| `easel` | Accept [drawings](easel.md) without requiring Console. Use the on-device Off mode to pause drawings while keeping Console. | off unless Console is enabled |
+| `consoleStill` | Suppress decorative Console motion including the GitHub orbit and browser stack. Readings continue to update. | off |
+| `consoleTimer` | Put a registered extension tile such as `timer:open` in Tools. Define its program in `extensions`. | no extra timer tile |
+| `codexRecent` | Set to `false` to disable local Codex recent thread discovery. Recent threads do not count towards Waiting. | on in Console |
+| `codexUsage` | Set to `false` to disable reading local Codex usage observations. | on in Console |
 | `grid` | Home as rows of tile names (`deckd doctor` lists the tiles; `link:<name>`, `script:<name>`, `app:<name>`, `page:<name>` and an extension's `<name>:<tile>` add your own). MORE's own keys may stand on home too (`awake`, `gallery`, `meetings`, `autoapprove`, `log`, `settings`); MORE then leaves them out | the default grid |
 | `layouts` | Screens laid out as rows of names, by screen: `"home"` as `grid` does (give one of the two), an extension's page as `"<extension>:<page>"`, and one of your `pages` as `"page:<name>"`, whose names are `back`, `title`, the page's own keys by name, `blank` for a key left empty, and `""` for a spot its other keys fill in reading order. A layout here wins over one in the extension's code; `deckd doctor` says where each comes from | the extension's own layout, else BACK, the title and the keys in reading order |
 | `place` | One key in the spot of one of deckd's, with no grid of your own: `{"hello:hello": "plans"}` puts your extension's key where PLANS is on the home deckd lays out (every spot of it, so `"chats"` takes all three), and `"blank"` the first empty spot; a key whose spot is not on home (its tool is off) takes the first empty one. With a `grid` of your own, write the name in the grid instead | none |
@@ -71,7 +86,7 @@ status and copy commands, and run nothing.
 | `aws` | The AWS page: `roles` (profile names, most used first), `accounts` (names for account ids), `roleDrop` (words left out of role names) and `links` (pages before the roles) | every profile on the SSO session |
 | `slack` | The SLACK page: `team` (the workspace id, `T...`) and `channels` (`name` and `id`, `C...`) | the page only opens Slack |
 | `calendarEmail` | Your address in the calendar feed, so meetings you declined stay off the deck (the feed's address lives in the Keychain, never here) | declined meetings show |
-| `callRow` | The home row (1 to 3) a call takes; `-1`: never | `0`: the bottom row |
+| `callRow` | The classic Home row (1 to 3) that a call can occupy. Use `-1` to disable this. Console uses its own meeting page. | `0`: the bottom row |
 | `docs` | Pages on the DOCS page, most used first, each a link as `links` takes (`name`, `url` or `path`, `icon` or `image`, `state`); in order, with NEXT when they do not fit | none |
 | `sites` | Pages pinned on the SITES page, after the ones your chats published or opened lately, each a link as `links` takes | only those from your chats |
 | `docsTitle`, `sitesTitle` | The words on the DOCS and SITES keys and atop their pages | DOCS and SITES |
@@ -83,13 +98,13 @@ status and copy commands, and run nothing.
 | `launchers` | What a launcher's key on NEW CHAT can begin from a copied link: `name`, `match` (a pattern the whole link must match), `dir` and `prompt` (`{link}` becomes the link). A launcher with no `match` starts its chat on a tap, with its `prompt` as it is. `launcher:<name>` puts one's key on home or a page | none |
 | `apps` | Apps a key may bring forward by name: each gets a key on MORE, and `app:<name>` puts one on home or a page (an app named that way is added). 1Password is always one, as a chat's key brings it forward while a commit waits to be signed. An app's key shows its Dock badge: `4 NEW` for a count, `NEW` for a dot | 1Password |
 | `awakeHours` | How long KEEP AWAKE keeps the Mac awake, 1 to 24 | 8 |
-| `frameRate` | The most frames a second a moving key is drawn at (a running action's turning circle, a GIF), 10 to 120. A key goes to the device only when its picture changes, so a still picture costs nothing and a GIF plays at its own pace up to this. While the Stream Deck app is behind, a moving key's frame is dropped, not queued. A lower rate saves power on battery; 10 keeps to Elgato's guideline for keys a plugin draws through its app | 60: on an MK.2, a gallery's nine keys and a circle at 60 looked smooth through the app |
+| `frameRate` | Animation ceiling from 10 to 120 FPS. Gauge values can arrive less often. Static images send no extra frames. The renderer drops frames if the Stream Deck app falls behind. Some animations use a lower limit. | 60 FPS |
 | `gallery` | A page of pictures to step through, each across a 3 x 3 square of keys, an animated GIF playing at its own speed, up to `frameRate`: `name` (the key on MORE and the title), `items` (each a `name` and an `image`: an https address, fetched once with `curl` and kept in `~/.deckd/gallery` while it is shown (a picture unused for 30 days is deleted as deckd starts), or a file) and `dir` (a folder's GIF, PNG and JPEG files too, in name order). The gallery stays on show until a press leaves it, where other pages go home a minute after the last press, except in a call, when home has the mute key | none |
-| `frameTest` | Puts FRAME RATE on MORE: four keys turning at 10, 20, 30 and 60 frames a second, to see on your own device which rate looks smooth | off |
+| `frameTest` | Puts FRAME RATE on MORE: five keys turning at 10, 20, 30, 60 and 120 frames a second, to see on your own device which rate looks smooth | off |
 | `usageUrl` | The page CLAUDE USED opens | Claude's usage settings |
 | `jiraKeys` | Your ticket projects: `"ACME"` finds ACME-1234 in a chat, and names a chat that has no better name | tickets are not looked for |
 | `labelDrop` | Words left out of the names the deck gives chats, such as your company's | none |
 | `repoDrop`, `repoShort` | Words dropped from repository names on keys, and shorter forms for others | names as they are |
 | `autoApprove` | Approves one colleague's pull requests that a review bot approved since their last commit, while a hold on the deck has it on, for `hours` (1 to 12, default 5): `name`, `author`, `owners`, `bot`, `marker` | off |
 
-`bin/deckd doctor` reports any setting it could not use, and why.
+`deckd doctor` reports any setting it could not use, and why.

@@ -1,61 +1,42 @@
 # The extension protocol
 
-An extension in any language is a program deckd runs for as long as it runs. It adds keys on home (tiles), pages
-and actions, as a Go extension does ([EXTENDING.md](../EXTENDING.md)), and deckd's rules hold for it the same way: a
-tap never changes anything, an action that changes something runs only from a completed hold with a receipt written
-first, and an extension that stops costs only its own keys.
+**deckd 0.3.0 speaks protocol 1.** A hosted extension is a local process that exchanges newline-delimited
+JSON-RPC 2.0 with deckd. One process can provide Home keys, pages and handlers. It can also send custom
+[Easel drawings](#easel-requests) over a separate local channel.
 
-In Python, JavaScript or TypeScript you need not write these messages: [`sdk/python`](../sdk/python/README.md) and
-[`sdk/typescript`](../sdk/typescript/README.md) do, and a key is a class or an object.
-This page is for another language, or a library of your own.
-[`examples/protocol/counter.py`](../examples/protocol/counter.py) speaks the protocol by hand: under 100 lines of
-Python with no library. It puts a count on a key; a tap opens its page, with ADD ONE (a tap) and RESET (a one-second
-hold).
-
-Words used here:
-
-- A **key** is one of the Stream Deck's 15 buttons, each a small screen. **Home** is the screen of keys deckd shows
-  first, laid out by the `grid` in your settings; a **page** is another screen of keys, which a key opens.
-- A **tile** is a name in the grid: the keys an extension puts in that place on home.
-- A **tap** is a short press; a **hold** is a press kept down for a set time, one second unless the key says
-  otherwise. Only a hold may change something.
-- A **receipt** is a line of JSON deckd writes to `~/.deckd/receipts.jsonl` before an action runs, and another after
-  it, with what it did.
+Use the [Python](../sdk/python/README.md) or [JavaScript and TypeScript](../sdk/typescript/README.md)
+SDKs for a ready-made client. For another language, see the [Ruby UTC clock](../examples/tour/utc.rb)
+or the [Python counter using only the standard library](../examples/protocol/counter.py).
+[Go extensions](../EXTENDING.md#your-own-deckd) can register keys directly in a custom build.
 
 ## Running one
 
-In your settings (`~/.config/deckd/config.json`):
+Start with the [tour guide](../examples/tour/README.md) for the examples installed by Homebrew.
+In a source checkout, copy `examples/protocol/counter.py` into `~/deck/`. Merge this entry into
+`~/.config/deckd/config.json` and put `counter:count` in one cell of `grid` or `layouts.home`.
 
 ```json
 {
   "extensions": {
     "counter": {
-      "command": ["/usr/bin/python3", "~/deck/counter.py"],
+      "command": ["python3", "~/deck/counter.py"],
       "settings": {"start": 10}
     }
-  },
-  "grid": [
-    ["chats", "chats", "chats", "allchats", "newchat"],
-    ["aws", "commands", "counter:count", "prs", "usage"],
-    ["slack", "browser", "mic", "camera", "more"]
-  ]
+  }
 }
 ```
 
-- The name, here `counter`, is lower-case letters, digits and dashes, at most 32. `script`, `link` and `deck` are taken:
-  deckd's own script keys and links are named `script:<name>` and `link:<name>` in the grid, and Go keys' presses
-  `deck:press` and `deck:hold`. An extension's tiles
-  are named after it the same way: `counter:count` is its tile `count`.
-- `command` is the program and its arguments, run without a shell; `~/` at the start of the program or of any
-  argument is your home folder. Name the program by its full path: the Stream Deck app starts deckd with a short
-  PATH. `command -v python3` in Terminal prints the full path.
-- `settings` is any JSON object. The extension gets it as it starts, in `initialize`.
-- deckd starts it in your home folder with its own environment, `DECKD_PROTOCOL=1` and
-  `DECKD_EXTENSION_NAME` set to the extension's name. When the executable path is available,
-  `DECKD_BIN` points to the running host's binary for [Easel requests](#easel-requests).
-- A change to the settings starts deckd again, and with it every extension.
+- Names match `^[a-z0-9][a-z0-9-]{0,31}$`. Extension names `script`, `link`, `app`, `page`,
+  `launcher`, `folder` and `deck` are reserved. Tile names in settings have the form `extension:tile`.
+- The host launches `command` in your home directory without a shell and expands leading `~/` in each
+  argument. Use an absolute interpreter path for a virtual environment.
+- The child inherits the host environment. It receives `DECKD_PROTOCOL=1`, `DECKD_EXTENSION_NAME`
+  and, when available, `DECKD_BIN` pointing to the host executable. Only run extensions you trust.
+- The optional `settings` object goes to the extension in `initialize`. Keep local settings out of published code.
 
-`deckd doctor` starts each extension once, reads its manifest and stops it. This example declares one call policy.
+`deckd doctor` starts each configured extension to read its manifest, then stops it.
+The following example shows what a client that declares a page policy and reports its SDK would print.
+The standard-library counter omits those optional fields.
 
 ```text
 ok   extension        counter: protocol 1, version 1.0.0; tiles count; pages count; actions add (go), reset (do); SDK 0.3.0; page lifecycle; call policies 1
@@ -69,9 +50,17 @@ difference alone does not prevent startup.
 
 ## Messages
 
-JSON-RPC 2.0, one message per line: a JSON object with no newline inside it, then a newline. deckd writes to the
-extension's standard input and reads its standard output. What it prints on standard error goes to deckd's log
-(`~/.deckd/deckd.log`), at most 20 lines a minute.
+Read requests and notifications from stdin. Write one JSON object per line to stdout and flush each line.
+Reserve stdout for protocol traffic. Send diagnostics to stderr. The host logs up to 20 lines per minute,
+each limited to 1 KiB, in `~/.deckd/deckd.log`.
+
+| Host limit | Value |
+| --- | --- |
+| Incoming line from an extension | 1 MiB. The host stops the process after 100 invalid lines. |
+| Handshake and action deadlines | 10 seconds for `initialize`, 30 seconds for `action/run` |
+| Output retained | First 120 keys per tile or page, up to 32 page instances per extension |
+| Subscribed state | Changed snapshots at most every 250 ms while visible |
+| Easel | 32 KiB per request on its separate channel |
 
 | Method | Sent by | Kind | What it carries | Answer |
 | --- | --- | --- | --- | --- |
@@ -92,7 +81,15 @@ extension receives error `-32601`.
 
 ### initialize
 
-The first message. Answer within 10 seconds.
+Start a session in this order.
+
+1. deckd sends an `initialize` request. The extension answers with its manifest and the matching request ID.
+2. After validating the manifest, deckd sends the `initialized` notification.
+3. Send the initial `tiles/set` notifications and listen for `state`, `page/open` and `action/run`.
+   A diagnostic run can go directly from manifest inspection to shutdown.
+
+Use `protocol` for compatibility and `capabilities` for optional features. The `deckd` field is a descriptive
+build string that can include revision and checksum information.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1,"deckd":"v0.3.0","capabilities":["pagePolicies","pageLifecycle","easelV1"],"name":"counter","settings":{"start":10},"tiles":[{"tile":"count","places":1}]}}
@@ -131,8 +128,14 @@ The Python and JavaScript SDKs return initialization error `-32602` if a request
 suspend/resume callback requires a missing capability. A custom client that depends on the same guarantees
 should also reject an unsupported host. Legacy show/hide callbacks can use open/close alone.
 
-After accepting the manifest, deckd sends `initialized`. Send keys only after registration. The host drops
-early messages and counts them toward the 100 invalid lines that stop an extension.
+The action names `open`, `copy`, `page` and `chat` belong to deckd. Use your own names for extension handlers.
+A notification sent before the manifest reply counts as an invalid line. The reader waits for registration
+before handling notifications that follow the reply. The counter example takes advantage of this ordering.
+For new clients, send initial keys when you receive the following notification.
+
+```json
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+```
 
 ### Keys: tiles/set and page/set
 
@@ -222,9 +225,13 @@ manifest's `layouts`, that page's `eq` fills the nine keys on the right.
 
 ### Pictures and animations
 
-deckd plays a key's animation itself, at up to the settings' frame rate (60 a second unless they say otherwise), so
-it is as smooth from Python as from Go; send its frames once and send them again only when they change. A key goes to
-the device only when its frame changes, so a still picture costs nothing.
+Send the frame list once and update it when the underlying artwork changes. The host schedules playback
+and interpolates gauge values. `frameRate` caps rendering at 60 FPS by default and accepts 10–120.
+A frame list has its own `fps` (1–120, default 10). Hardware and Stream Deck app load affect delivery.
+The host can skip frames when busy. A gauge can receive fresh measurements much less often.
+
+Each picture file is limited to 8 MiB and 1,024 pixels per side. A decoded animation may contain at most
+20 million pixels across all frames. A `frames` list can hold up to 960 equally sized pictures.
 
 ```json
 {"jsonrpc":"2.0","method":"tiles/set","params":{"tile":"build","keys":[{"face":{"frames":["/Users/you/deck/ring-01.png","/Users/you/deck/ring-02.png","/Users/you/deck/ring-03.png"],"fps":12,"words":"BUILD","state":"RUNNING","lane":"work"},"id":"build"}]}}
@@ -285,14 +292,17 @@ and the keys it names where it says, and the page's other keys in its `""` spots
 ### Easel requests
 
 Set `"easel": true` in the user's local deckd settings to enable drawings on an existing layout. The
-optional `"easel"` tile opens the library from the grid. The separate `"console": true` dashboard also
+optional `"easel"` tile opens the library from the grid. The [Console preset](console.md) also
 enables Easel. Page policies work independently of either setting.
 
 For an extension in another language, run the executable in `DECKD_BIN` with arguments `easel`, `rpc`.
 Pass one JSON object on the child process's standard input, capture its standard output and inherit
 `DECKD_EXTENSION_NAME`. Keep this traffic separate from your extension's JSON-RPC stream. The host
 assigns the board namespace. A standalone script without an extension name shares the Local namespace,
-so use an ID specific to your script.
+so use an ID specific to your script. For a standalone program running under Homebrew, set
+`export DECKD_BIN="$(command -v deckd)"` before starting it. Omit `source`, secrets and private data.
+Send a safe aggregate or a [timestamped sample](easel.md#measured-values). Live CloudWatch reads need
+separate approval on the device.
 
 ```json
 {"op":"draw","board":{"id":"demo","title":"Example","purpose":"Which check is active?","kind":"plan","nodes":[{"id":"collect","label":"Collect","state":"done"},{"id":"test","label":"Test","state":"active"}]}}
@@ -306,6 +316,14 @@ so use an ID specific to your script.
 | `follow` | Board `id`, cursor `after` and optional `seconds` from 1 to 15, default 8 |
 | `clear` | Board `id` |
 
+To change a reading, use the latest revision and the stable node ID path. For example, after the
+`demo` board above returns revision 1, send this object to `deckd easel rpc`.
+
+```json
+{"op":"patch","id":"demo","patch":{"revision":1,"path":["test"],"state":"done"}}
+```
+
+On a revision conflict, read `status` for the board and reconcile the change. A tap only navigates.
 Read the JSON result even on a nonzero exit. Inspect `ok`, `error` and `reason` for failures. For a
 published board, check `visible` and `disposition`. A board `waiting_for_home` may appear automatically.
 A `library_only` board stays available for manual viewing. Other dispositions include `visible`,
@@ -412,7 +430,7 @@ subscribed to it. Times are RFC 3339, and one that is not known is left out.
 | `mac` | the Mac itself |
 | --- | --- |
 | `micKnown` | the microphone's level has been read |
-| `micMuted` | its level is zero: no app hears you |
+| `micMuted` | True only when the known default input level is zero. This field does not report a separate hardware mute switch or the meeting mute. |
 | `awakeUntil` | kept awake (KEEP AWAKE) until then |
 
 ### action/run
@@ -439,8 +457,9 @@ per key, and a receipt written to `~/.deckd/receipts.jsonl` first.
 
 ### shutdown
 
-deckd sends `shutdown` when it stops. Answer `null`, then exit when your standard input closes. An extension that has
-not exited two seconds after its input closes is stopped, with any program it started.
+On an orderly stop, reply to `shutdown` with `null` and exit when stdin closes. The host waits up to
+two seconds for the reply, closes stdin, then allows up to two more seconds for the process to exit
+before stopping its process group. Handle EOF even if you never receive `shutdown`.
 
 ## When something goes wrong
 
@@ -457,6 +476,6 @@ not exited two seconds after its input closes is stopped, with any program it st
 - `deckd doctor` checks the settings and the grid and reads each extension's manifest.
 - `deckd preview` shows the deck in a browser page, with every action a dry run unless it was started with `-live`.
   `-live-extensions` runs your extensions' own actions for real and keeps deckd's own (merges, applies) dry runs.
-- Save your file and deckd starts the extension again with it; there is nothing to restart by hand.
+- Save a watched script named in `command` to reload it. Imported modules alone do not trigger a reload.
 - `deckd frame -view counter:count -out counter.png` draws a page of an extension to a picture; add `:<id>` for a
   page that shows one of many things.

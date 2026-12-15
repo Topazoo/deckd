@@ -1,10 +1,56 @@
 # deckd for Python
 
-Write Stream Deck keys for [deckd](../../README.md) in Python. A key is a class: what it shows are its attributes,
-and what a press does are its methods. A page is a class that holds its keys. `deckd.py` is one file, for Python 3.9
-or later (the one macOS has), with nothing else to install.
+Write a Stream Deck key as a Python class. Give it a value to display and a method to run on a press.
+A page groups keys into a 5 × 3 layout. For drawings that cross key boundaries, use the
+[Easel client](#draw-custom-easel-boards).
+
+## Start with a working timer
+
+Use Python 3.9+ and [deckd 0.3.0 or later](../../README.md#install) on macOS. The SDK uses the Python standard library.
+After installing with Homebrew, find the SDK and run the tour timer once from Terminal.
+
+```sh
+share="$(brew --prefix topazoo/deckd/deckd)/share/deckd"
+python3 "$share/examples/tour/timer.py"
+```
+
+A direct invocation prints the settings for that script and exits. **deckd starts the extension** when it reads
+your settings. Merge the printed entry into `extensions` in `~/.config/deckd/config.json`. For example, with the
+example path replaced by the absolute path printed above, the entry looks like this.
+
+```json
+{
+  "extensions": {
+    "timer": {"command": ["python3", "/path/to/share/deckd/examples/tour/timer.py"]}
+  }
+}
+```
+
+- In Console, replace `"consolefun"` with `"timer:open"` in `grid` or `layouts.home`. You can use any one cell.
+- On the classic Home without a custom grid, add `"place": {"timer:open": "blank"}` to use the first empty spot.
+
+Save and run `deckd doctor` to check registration. Open **Focus**, select **25** and tap **Start**.
+Hold **Reset** to restore the preset. For a browser test, `deckd preview -live-extensions` runs your extension
+handlers for real. Plain `deckd preview` dry-runs presses. Both start the configured extension processes.
+
+In a checkout, use the repository root as `share`. For your own scripts, copy the two SDK files into a project
+directory so Homebrew upgrades leave your edits alone.
+
+```sh
+mkdir -p ~/deck
+cp "$share/sdk/python/deckd.py" "$share/sdk/python/deckd_testing.py" ~/deck/
+cd ~/deck
+python3 -c 'import deckd; print(deckd.SDK_VERSION)'
+```
+
+Keep the SDK in sync with `deckd --version` when upgrading. Use the interpreter path from `command -v python3`
+in your config if your code needs a virtual environment. [Settings](../../docs/settings.md) take precedence over
+layouts in code.
 
 ## A key
+
+Save this as `hello.py` beside `deckd.py`. Run `python3 hello.py` for its configuration, then place
+`hello:hello` on Home. The first name identifies the extension, the second names the tile.
 
 ```python
 import deckd
@@ -21,42 +67,22 @@ class Hello(deckd.Key):
 deckd.run()
 ```
 
-Put `deckd.py` next to your file (take it from the release your deckd is, as `deckd doctor`'s version line says: a
-newer library may ask for what an older deckd does not have), then name your file in deckd's settings
-(`~/.config/deckd/config.json`) and its key in the grid:
+![The Hello key reports how many chats are waiting](../../docs/media/sdk-key.png)
 
-```json
-{
-  "extensions": {"hello": {"command": ["/usr/bin/python3", "~/deck/hello.py"]}},
-  "grid": [
-    ["chats", "chats", "chats", "allchats", "newchat"],
-    ["aws", "commands", "hello:hello", "prs", "usage"],
-    ["slack", "browser", "mic", "camera", "more"]
-  ]
-}
-```
-
-With those settings, the deck draws the HELLO key in the middle of home. The picture's other keys show a day with
-the AWS, Slack and browser tools on; with them off, as in the settings above, those keys say AWS IS OFF, SLACK IS OFF
-and BROWSER IS OFF, and a tap on one opens your settings ([settings.md](../../docs/settings.md)):
-
-![Home with the example's HELLO key in the middle, saying how many chats wait on you](../../docs/media/sdk-key.png)
-
-A change to the settings starts deckd again, with your file, and saving your file starts your extension again with
-it. `deckd doctor` says whether it started and what it adds. One key needs no grid of your own:
-`"place": {"hello:hello": "plans"}` in the settings puts it where PLANS is on the home deckd lays out (`"blank"`: the
-first empty spot), and `@deckd.tile(replaces=deckd.Plans)` asks for that spot from your code.
-A key that needs no spot on home can live on MORE: `@deckd.tile(more=True)` lists it there, after MORE's own keys.
-Once `deckd.run()` runs, `print()` writes to deckd's log (`~/.deckd/deckd.log`).
+`@deckd.tile` converts `FocusTimer` to `focus-timer`. Override that with `name="timer"`.
+On the classic layout, `more=True` also lists the key under More and `replaces=deckd.Plans` requests the Plans slot.
 
 ## A page
+
+Save this as `counter.py` and place `counter:count` on Home. Tap the number to open the page,
+tap **Add One**, then go back. The number on Home changes. A one-second hold resets it.
 
 ```python
 import deckd
 
 count = 0
 
-@deckd.page
+@deckd.page(on_call="yield")
 class Counter(deckd.Page):               # BACK and the title come first, then these keys, in order
     title = "COUNTER"
 
@@ -89,26 +115,24 @@ class Count(deckd.Key):
 deckd.run()
 ```
 
-A tap on the COUNTED key opens the page: BACK, COUNTER with its line, ADD ONE and RESET, and the rest empty.
+![Counter shows waiting chats, Add One and Reset](../../docs/media/sdk-page.png)
 
-![The example's COUNTER page: BACK, its title with how many chats wait, ADD ONE, and RESET on a hold](../../docs/media/sdk-page.png)
-
-More keys than fit get NEXT. A page goes home a minute after the last press; `stay = True` on the page keeps it on
-show until a press leaves it, for a dashboard or a timer. A page for one of many things is the page called with arguments: a key with
-`opens = Week(city="north")` opens the Week page, whose methods read `self.city`. A page's `keys(self, deck)` method
-may return keys made in code, `deckd.Key(title=..., on_press=...)`, after the ones declared inside it.
+Pages start with Back and the title. Extra keys spill onto the next page. Use `stay = True` to disable
+the idle return to Home. For dynamic rows, return a list of `deckd.Key(...)` objects from `keys(self, deck)`.
+Give each item an `id` that stays with the item as it moves. To open a specific record, use
+`opens = Report(suite="api")` and read `self.suite` on the registered `Report` page.
 
 ## A layout
 
-A page's `layout` puts its keys where you want them, three rows of five as the deck shows them, and `deckd.home`
-lays out home the same way. deckd's own keys are names, not strings.
+Replace `counter.py` with this example to put Reset on the bottom right. Each list represents a physical row.
+Swapping `AddOne` and `Reset` moves their handlers too, just like Start and Reset in the [tour timer](../../examples/tour/timer.py).
 
 ```python
 import deckd
 
 count = 0
 
-@deckd.page
+@deckd.page(on_call="yield")
 class Counter(deckd.Page):
     title = "COUNTER"
 
@@ -150,28 +174,23 @@ deckd.home([                             # home, in code
 deckd.run()
 ```
 
-![The COUNTER page laid out: BACK, the title and ADD ONE across the top, RESET on a hold in the bottom right](../../docs/media/sdk-layout.png)
+![Counter with Reset in the bottom-right corner](../../docs/media/sdk-layout.png)
 
-On a page: its own `Key` classes, `deckd.Back`, `deckd.Title`, `deckd.Blank` for a key left empty, and `None` for a
-spot its other keys fill in order. On home: `deckd.Chats`, `deckd.AllChats`, `deckd.NewChat`, `deckd.AWS`,
-`deckd.Commands`, `deckd.Plans`, `deckd.PRs`, `deckd.Usage`, `deckd.Slack`, `deckd.Browsers`, `deckd.Mic`,
-`deckd.Camera`, `deckd.More`, `deckd.Docs`, `deckd.Sites`, `deckd.Artifacts`, `deckd.Granola`, your tiles by their
-classes, `deckd.Named("focus:timer")` for any other key in the grid, and `None` for a key left empty. A layout that
-cannot be fails as your file loads. Underneath it is JSON, the same as the `layouts` in deckd's settings, and those
-win: a screen laid out there is laid out so, whatever the code says.
+On a page, `None` fills spaces with unplaced keys in order. `deckd.Blank` reserves an empty cell.
+On Home, `None` leaves a cell empty. Use built-in names such as `deckd.Mic`, your own tile classes,
+or `deckd.Named("timer:open")` for another extension's tile. Omit `deckd.home(...)` to keep your existing Home.
 
 ## Gauges
 
-A key can be a gauge drawn from any number your code keeps: a meter, a dial, a ring round a button, or vertical bars.
-Give it `progress` from 0 to 1 (a share: 42% is 0.42, and a number well over 1 is refused as most likely a percent),
-or `deckd.LOADING` while it cannot tell how far along it is, and deckd draws the rest.
+Use a fraction between 0 and 1 for `progress`. The same value can fill a meter, a dial or a ring around a button.
+Use `deckd.LOADING` while the total is unknown. This example uses fixed readings so you can see each style.
 
 ```python
 import deckd
 
 build = {"done": 42, "total": 100}
 
-@deckd.page
+@deckd.page(on_call="yield")
 class Gauges(deckd.Page):
     title = "GAUGES"
 
@@ -217,68 +236,45 @@ class Open(deckd.Key):
 deckd.run()
 ```
 
-![The example's GAUGES page: BUILD at 42%, DISK amber past its warning level, UPLOAD loading, and an equalizer across nine keys](../../docs/media/sdk-gauges.png)
+![Build progress, disk dial, upload indicator and a meter spanning nine keys](../../docs/media/sdk-gauges.png)
 
-deckd eases a gauge from one value to the next, so one that changes in steps still moves smoothly: call
-`deckd.refresh()` from your own thread when the numbers change, or give the key `refresh = 1`. A meter's `reading`
-takes the percent's place ("1.2 GB"), and `bars = [deckd.Bar("TESTS", 0.7), deckd.Bar("LINT", 1.0, status="done")]`
-gives it two rows instead. A `levels` key's `levels` are its bars from left to right; with `peaks = True` deckd keeps
-a cap at each bar's recent highest and lets it fall. Name a `levels` key over a rectangle of a layout, on a page or on
-home, and its bars stand across those keys. `colors` gives a gauge colours of its own, from empty to full, which deckd
-blends; `warn_at` and `alert_at` win over them.
+To feed a dial from your app, replace the fixed `progress` with a method like `Build.progress` above.
+Update the stored values when measurements arrive and call `deckd.refresh()` from your worker.
+deckd animates between readings at up to **60 FPS by default**. The `frameRate` setting controls rendering.
+Your data source can update much less often.
+
+Repeat the same `levels` or `picture` key across a rectangle to create one display.
+The [25-band meter](../../examples/tour/spectrum.py) samples a simulated signal 20 times per second,
+uses both bottom rows and stops its worker when the page disappears.
 
 ## What a key has
 
-Each is a value, or a method (taking `self`, and `deck` when it reads what deckd sees) that works the value out.
+Appearance fields can be constants or synchronous methods taking `self` and optionally `deck`.
+Return several changes together from `look()` as a dictionary. Prefix your own private helpers with `_`.
 
-| | |
+| Field | Behavior |
 | --- | --- |
-| `title`, `subtitle` | its words (two lines at most; deckd picks the size and never cuts a word) and its bottom line |
-| `id` | what the key is about, unique on its page: a tile's is its name, and a page key's is made from its title when not given (`MERGE #12` is `merge-12`). Give `id` to a key whose words change but whose subject does not, or the other way round: deckd ignores taps on a place for a moment when its key's id changes, so a press meant for one key never runs another's |
-| `icon` | one of deckd's icons by name, such as `plus-circle` (the files in `internal/render/icons`) |
-| `image` | a picture where the icon would go: a path (one that is not full, or `~/`, is next to your script), a `pathlib.Path`, an https address, SVG markup, PNG bytes or a Pillow image. An animated GIF plays at its own speed, and so does an animated Pillow image, sent as a GIF (256 colours; `deckd.Animation` keeps them all) |
-| `animation` | `deckd.Animation(frames, fps=12)`: pictures shown in turn, which deckd plays, so they are smooth however slow Python is |
-| `answer` | what a press that worked shows where the icon was, in place of deckd's check, with `on_press`'s word under it: a picture, or a `deckd.Animation` deckd plays from its first frame |
-| `style` | `"button"` (the default), `"number"` (title set large), `"note"` (information, no box), `"picture"` (an image or animation across the whole key), `"meter"`, `"dial"` or `"levels"` (gauges: see [Gauges](#gauges)); `"logo"` (the picture or icon large, about 96 px, the title as one line under it) |
-| `status` | the key's colour, which means a state: `"idle"` (the default), `"your-turn"`, `"decide"`, `"busy"`, `"stuck"`, `"done"`, `"alert"`, `"warning"` |
-| `dim`, `spin` | drawn at half brightness; its icon turning, for something running |
-| `progress` | a gauge, from 0 to 1, or `deckd.LOADING`: a `"meter"` or `"dial"` fills to it, a `"button"` draws it round its edge |
-| `reading`, `bars` | a meter's words in place of the percent (`"1.2 GB"`); its rows in place of its reading and bar, two at most: `[deckd.Bar("TESTS", 0.7)]` |
-| `warn_at`, `alert_at` | the gauge turns amber, then red, at or above these (0 to 1) |
-| `colors` | the gauge's own colours, `"#rrggbb"`, empty to full (bottom to top on levels), blended; `deckd.SPECTRUM` runs green to red |
-| `levels`, `segments`, `peaks` | a `"levels"` key's bars from 0 to 1, left to right; drawn as blocks, as an LED meter's; with a cap at each bar's recent highest |
-| `opens` | a tap opens one of your pages |
-| `link`, `copy` | a tap opens an https address, or puts text on the clipboard |
-| `chat` | a tap brings a chat's Terminal tab forward: a chat from `deck.chats`, or its `id` |
-| `on_press` | a tap runs it; it may return a word for the key, shown unless the press changed the key itself (then the change is the answer). It may be `async def`: deckd waits for it |
-| `on_hold` | a one-second hold runs it: for anything that changes something. deckd refuses it on a tap, whatever your code says. It may be `async def` too |
-| `on_double_tap` | two taps in a row run it, in place of `on_press` twice; it may return a word. deckd waits a moment after a tap on a key with one, so its `on_press` runs that much later |
-| `hold_for` | how long the hold takes, in seconds: 1 when not given, 5 at most |
-| `refresh` | draw the key again every so many seconds, for a key that shows time passing |
-| `look` | a method returning a dict of the above, for ones that change together (a timer's title, picture and colour) |
+| `title`, `subtitle`, `icon` | Main text, second line and a name in `deckd.ICONS` or your local icons directory |
+| `style` | `button`, `number`, `note`, `logo`, `picture`, `meter`, `dial` or `levels` |
+| `status` | `idle`, `your-turn`, `decide`, `busy`, `stuck`, `done`, `alert` or `warning` |
+| `dim`, `spin` | Dim the tile or rotate its icon |
+| `progress`, `reading`, `bars` | Normalized progress, custom reading or up to two meter rows such as `deckd.Bar("Tests", 0.7)` |
+| `colors`, `warn_at`, `alert_at` | Hex gradient with optional amber and red thresholds |
+| `levels`, `segments`, `peaks` | Values from 0 to 1, optional LED blocks and peak markers |
+| `image`, `animation`, `answer` | A picture, a sequence such as `deckd.Animation(frames, fps=12)` or artwork for a successful press |
+| `refresh` | Request a redraw after this many seconds for a clock or other changing value |
 
-A key's looks (`title`, `subtitle`, `icon` and the rest) are read on every draw, so they cannot be `async def`: one
-that is fails as the class is defined. Do slow work in `on_press`, `deckd.on_start` or `deckd.every`, keep the result,
-and return it from the look. A look given to `deckd.Key(...)` may be a function too (`title=lambda deck:
-f"{len(deck.chats)} CHATS"`), and a handler that takes `deck` gets it, as looks do. Your own attributes and methods on
-a key start with an underscore (`_fetch`); a name the key does not have fails as the class is defined, naming the
-nearest one it does. `deckd.ICONS` lists deckd's icons; a name not there is drawn when it is one of yours in
-`~/.config/deckd/icons`, and logged once with the nearest of deckd's. A chat's `status` is in the names keys take
-(`chat.status == "your-turn"`); `lane` keeps the protocol's.
+Choose one tap action per key. `opens` navigates to a page, `link` opens an HTTPS URL, `copy` sets the clipboard,
+`chat` focuses a chat and `on_press` runs code. `on_hold` takes one second by default, configurable up to five
+with `hold_for`. Adding `on_double_tap` delays a single tap briefly. A handler can return a short word for feedback.
 
-A tap does one thing: `opens`, `link`, `copy`, `chat` or `on_press`. A name that is not in the table fails as the class is
-defined, naming the ones that are. `deckd.png(width, height, pixels)` makes PNG bytes from RGBA pixels, enough to
-draw a picture in plain Python.
-
-Draw pictures at deckd's sizes: `deckd.KEY` (144) square for a whole key, `deckd.ICON` (58) for a button's picture, or
-`deckd.ICON_WITH_LINE` (46) when it has a bottom line, and `deckd.block(wide, tall)` for one across several keys and
-the gaps between them, (468, 468) for 3 x 3. A Stream Deck MK.2 shows a key at half those sizes, so keep lines at
-least 2 px wide. Pillow is not part of the Python macOS ships at `/usr/bin/python3`: to draw with it, name a Python
-that has it in your extension's command.
+For artwork, pass a file path, PNG bytes, SVG text or a Pillow image. `deckd.png(width, height, pixels)` accepts
+RGBA pixels. Draw at `deckd.KEY` (144 px), `deckd.ICON` (58 px), `deckd.ICON_WITH_LINE` (46 px) or
+`deckd.block(width_in_keys, height_in_keys)` for the full rectangle including gaps.
 
 ## What a key reads
 
-`deck`, which a key's methods get, holds what deckd sees: the same values deckd's own keys are drawn from.
+The optional `deck` argument supplies the latest snapshot. The call microphone and the Mac input are separate.
 
 ```python
 import deckd
@@ -296,7 +292,7 @@ class Meeting(deckd.Key):
 deckd.run()
 ```
 
-In a Meet call with the mic off and Granola recording, with the key in the middle of home:
+The center key reflects the microphone in Meet and the recording state in Granola.
 
 ![Home in a Meet call with the mic off and Granola recording: the example's key says MUTED and RECORDING](../../docs/media/sdk-reads.png)
 
@@ -320,66 +316,43 @@ Times are `datetime`s, or `None`. [The protocol](../../docs/protocol.md#state) s
 
 ## When keys are drawn
 
-Every key is drawn again when deckd's state changes, after any press, every `refresh` seconds for a key that has it,
-and when you call `deckd.refresh()` from a thread of your own; only keys that changed go to deckd.
-`@deckd.on_start` runs a function once `deckd.settings` holds your settings, before the first keys. `@deckd.every(60)`
-runs a function on a thread of its own every 60 seconds from then on, then draws the keys again: the place to fetch
-data from elsewhere. `on_start`, `every` and handlers may be `async def`; they share one event loop, so a client made
-in `on_start` still works in a press. In `deckd
-preview` a press runs none of your code (the key says DRY RUN), unless it was started with `-live` or
-`-live-extensions`. A key whose code raises shows TILE FAILED (a page, PAGE FAILED), and the traceback goes to deckd's
-log.
+deckd refreshes open pages and tiles on state changes, after presses and when you request a refresh.
+Use `@deckd.on_start` to read `deckd.settings`. Put slow work in a worker or `@deckd.every(60)`,
+which runs immediately and then every 60 seconds. The minimum interval for `every` is one second.
+Start hooks, scheduled work and press handlers support `async def` and share one event loop.
+Keep rendering methods synchronous and quick. During a hosted run, exceptions and `print()` output
+go to `~/.deckd/deckd.log`.
 
 ## Yield a page to meetings
 
-Declare call behavior at registration. This lets deckd protect the controls before the first update arrives from
-your script. A suspended page keeps its Python object and its declared keys. Drawing and refresh timers stop for
-that page. After the call, returning to the same page resumes it. Opening another page of the extension can close it
-instead. A call ending on its own never requests a page switch.
+`@deckd.page(on_call="yield")` lets deckd switch to call controls before your script sends its first frame.
+A suspended page keeps its instance and declared keys. The SDK stops page refreshes. Pause your own
+background work in the lifecycle callbacks, as in [spectrum.py](../../examples/tour/spectrum.py).
 
-```python
-import deckd
+| Callback | When to use it |
+| --- | --- |
+| `on_show` | Set up an instance the first time it opens |
+| `on_suspend` | Stop polling while a call owns the keys |
+| `on_resume` | Restart polling when the user returns to this page |
+| `on_hide` | Release resources when the page closes, even if previously suspended |
 
-@deckd.page(on_call="yield")
-class Backlog(deckd.Page):
-    title = "Queue"
-
-    def on_show(self):
-        self._visits = 1
-
-    def on_suspend(self, reason):
-        # Stop a subscription here if it is only useful while visible.
-        self._paused = reason
-
-    def on_resume(self):
-        self._visits += 1
-
-    def on_hide(self):
-        self._visits = 0
-
-    def keys(self, deck):
-        return [deckd.Key(title="Visits", subtitle=str(self._visits), style="note")]
-
-@deckd.tile
-class Queue(deckd.Key):
-    title = "Queue"
-    opens = Backlog
-
-deckd.run()
-```
-
-Callbacks are optional and may be `async def`. Name an argument `deck` for the latest state or `reason` for the
-host's reason, such as `"call"`. Keep handlers short. A page refresh does not run `on_show` again. The existing
-`stay` flag governs the idle timeout independently of `on_call`. The host handles transitions and cancels stale
-presses. The SDK rejects initialization with an explanation if a requested policy or suspend/resume hook needs a
-newer host. Existing pages still work on hosts without these features.
+These optional methods can be asynchronous and accept arguments named `deck` and `reason`.
+Returning to the same page resumes it. Ending a call alone does not reopen it. Another page can replace it.
 
 ## Draw custom Easel boards
 
-An Easel board can combine custom vector art, live values and tap targets across the ten drawing keys.
-[The queue demo](examples/easel_queue.py) plots a simulated burst, opens a comparison on tap and revises a label
-without moving the reader. Run `python3 examples/easel_queue.py` to inspect its JSON. Use `--render queue.png`
-for an offline preview or `--publish` to display the demo and apply one update.
+The [queue example](examples/easel_queue.py) draws a simulated burst with a tappable comparison.
+Render it without a device, account or live service.
+
+```sh
+export DECKD_BIN="$(command -v deckd)"
+python3 "$share/sdk/python/examples/easel_queue.py" --render queue.png
+```
+
+Hosted extensions receive `DECKD_BIN` automatically. For standalone scripts the SDK uses an explicit
+`deckd.Easel(executable="/path/to/deckd")` first, then `DECKD_BIN`, then `~/.deckd/bin/deckd`.
+Use the export above for Homebrew. This standalone example builds the graph from individual strokes
+and binds a live label to the lower-right key. Save it as `burst.py` beside `deckd.py`.
 
 ```python
 from pathlib import Path
@@ -392,7 +365,7 @@ shape = (deckd.sketch()
     .text(30, 14, "Peak")
     .arc(90, 30, 8, 130, 280, "amber", 2)
     .value(90, 30, "left")
-    .hotspot(1, 0, {"label": "Peak", "detail": "Demo arrivals exceeded capacity."})
+    .hotspot(1, 0, {"id": "peak", "label": "Peak", "detail": "Demo arrivals exceeded capacity."})
     .hotspot(4, 1, {"id": "left", "label": "Pending", "value": "360"}))
 
 board: deckd.Board = {
@@ -421,16 +394,21 @@ all built-in layouts, child panels, edges, route highlights, timestamped samples
 
 ### Publish and revise
 
-The next example continues with the board above. It writes to the device when ready.
+Enable Easel with `"easel": true` in settings or use the [Console preset](../../docs/console.md).
+Run `deckd easel status` after reopening the Stream Deck app. The [chat setup](../../docs/easel.md#local-client-configuration)
+is separate. Append the following to `burst.py` only when you want to send the drawing to the deck.
 
 ```python
 client = deckd.easel
-if client.status()["ready"]:
+status = client.status(board["id"])
+if status["ready"] and status.get("disposition") != "dismissed":
     result = client.draw(board)
-    latest = client.patch(board["id"], {
-        "revision": result["revision"], "path": ["left"], "value": "240",
-    })
-    print(latest.get("disposition"), latest["visible"])
+    if result.get("revision") and result.get("disposition") != "dismissed":
+        # Simulate the next reading. Keep the existing drawing and navigation.
+        result = client.patch(board["id"], {
+            "revision": result["revision"], "path": ["left"], "value": "240",
+        })
+    print(result.get("disposition"), result["visible"])
 ```
 
 | Method | Result |
@@ -447,47 +425,39 @@ Only `visible=True` indicates that a board is on screen. `waiting_for_home` can 
 Use `deckd.EaselError.response` for a structured rejection when available. After a conflicting patch, check
 `status(id)` and reconcile the revision.
 
-The built-in client uses the host's `DECKD_BIN`, falling back to `~/.deckd/bin/deckd` for standalone scripts.
-`deckd.Easel(executable="/path/to/deckd")` selects a specific build. The host scopes extension boards. Do not
-supply a source in the drawing. Keep standalone IDs distinct across local scripts. Calls are synchronous. Send
-updates from a worker or at a meaningful event, outside a drawing callback. Use `asyncio.to_thread` from async code.
-Keep secrets and personal information off the keys and omit raw logs. The SDK reports its version separately
-from your extension's version as `deckd.SDK_VERSION`.
-
+A tap only navigates. Send a safe aggregate or a [timestamped sample](../../docs/easel.md#measured-values).
+Keep tokens, personal data and raw logs off the keys. CloudWatch subscriptions require a separate hold on
+the device. Each extension gets its own scope. Omit `source` and give standalone boards distinct IDs.
+Call the client outside rendering methods. From async code use `asyncio.to_thread`.
 
 ## Testing your extension
 
-`deckd_testing.py`, next to `deckd.py`, runs your file in your own tests without deckd: it loads the file (its
-`deckd.run()` returns at once), starts it with your settings, draws a key for a deck you describe, and presses it.
+Run this from the directory containing the `counter.py` from [A page](#a-page) and both SDK files.
+The harness drives your real callbacks without a Stream Deck.
 
 ```python
 import deckd_testing
 
-def test_hello():
-    ext = deckd_testing.load("hello.py", settings={"city": "north"})
-    key = ext.tile("hello", deck={"chats": [{"id": "a", "name": "api", "lane": "turn"}]})
-    assert key.title == "HELLO" and key.subtitle == "1 CHATS WAIT"
-    assert ext.press(key) == "HI NORTH"
-    week = ext.page("week", city="east")      # a page, with the arguments a key's opens gives it
-    assert ext.press(week.key("TUESDAY")) == "TUESDAY IN EAST"
+ext = deckd_testing.load("counter.py")
+page = ext.page("counter")
+assert ext.press(page.key("ADD ONE")) == "ADDED"
+assert ext.tile("count").title == "1"
+ext.suspend("counter")
+page = ext.resume("counter")
+ext.press(page.key("RESET"), hold=True)
+assert ext.tile("count").title == "0"
+ext.close("counter")
 ```
 
-A deck is the state as deckd sends it ([protocol](../../docs/protocol.md#state)), by its JSON names. A drawn key has
-`title`, `subtitle`, `icon`, `image`, `style`, `status`, and its `tap`, `hold` and `double_tap`; `failed` is true when
-your code raised. `ext.press(key, hold=True)` holds it; a press your code failed raises. Functions given to
-`@deckd.every` run when you call `ext.tick()`, not on a clock.
-
-After `ext.page("backlog")`, exercise a meeting with `ext.suspend("backlog")`, `ext.resume("backlog")`
-and `ext.close("backlog")`. Pass the same page arguments each time. The test host leaves live Easel requests
-disabled. Mock the client in tests that need responses.
+Pass synthetic [state](../../docs/protocol.md#state) as `deck=` to `tile` or `page`.
+`ext.tick()` runs your scheduled jobs once. Mock live Easel calls in extension tests.
 
 ## Examples
 
-- [`examples/counter.py`](examples/counter.py): a count, a page, a tap and a hold.
-- [`examples/focus.py`](examples/focus.py): a focus timer drawn in plain Python, with an animation when the time is up.
-- [`examples/equalizer.py`](examples/equalizer.py): an equalizer across ten keys from a made-up signal, its numbers
-  sent twenty times a second, with a meter of how loud it is and peaks that deckd holds and lets fall.
+- [Tour widgets](../../examples/tour/README.md) with the timer, ten-key meter, TypeScript test dashboard and Ruby UTC clock
+- [Counter](examples/counter.py) with a starting value in settings
+- [Focus timer](examples/focus.py) with a custom animation
+- [Equalizer](examples/equalizer.py) with a pause button
+- [Queue sketch](examples/easel_queue.py) with a chart behind a tap and a live value
 
-- [`examples/easel_queue.py`](examples/easel_queue.py) draws a custom queue graph with tap details and a changing value.
-
-`python3 -m unittest test_deckd` runs this library's own tests.
+In a source checkout, run `python3 -m unittest test_deckd` from `sdk/python`.
