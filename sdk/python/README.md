@@ -4,10 +4,17 @@ Write a Stream Deck key as a Python class. Give it a value to display and a meth
 A page groups keys into a 5 × 3 layout. For drawings that cross key boundaries, use the
 [Easel client](#draw-custom-easel-boards).
 
+[First page](#a-page) · [Layouts](#a-layout) · [Gauges](#gauges) · [Calls](#yield-a-page-to-meetings) · [Testing](#testing-your-extension)
+
 ## Start with a working timer
 
 Use Python 3.9+ and [deckd 0.3.0 or later](../../README.md#install) on macOS. The SDK uses the Python standard library.
-After installing with Homebrew, find the SDK and run the tour timer once from Terminal.
+With the [Mac installer](../../README.md#mac-installer), follow its Terminal setup and download the
+[tour examples](../../examples/tour/README.md). Run `python3 timer.py` in the extracted folder.
+That bundle keeps `deckd.py` next to the scripts. For the testing helper and full SDK examples,
+use the matching source checkout or Homebrew SDK.
+
+With Homebrew, find the SDK and run the tour timer once from Terminal.
 
 ```sh
 share="$(brew --prefix topazoo/deckd/deckd)/share/deckd"
@@ -15,8 +22,8 @@ python3 "$share/examples/tour/timer.py"
 ```
 
 A direct invocation prints the settings for that script and exits. **deckd starts the extension** when it reads
-your settings. Merge the printed entry into `extensions` in `~/.config/deckd/config.json`. For example, with the
-example path replaced by the absolute path printed above, the entry looks like this.
+your settings. Merge the printed entry into `extensions` in `~/.config/deckd/config.json`.
+Replace the sample path below with the full path printed above.
 
 ```json
 {
@@ -33,8 +40,8 @@ Save and run `deckd doctor` to check registration. Open **Focus**, select **25**
 Hold **Reset** to restore the preset. For a browser test, `deckd preview -live-extensions` runs your extension
 handlers for real. Plain `deckd preview` dry-runs presses. Both start the configured extension processes.
 
-In a checkout, use the repository root as `share`. For your own scripts, copy the two SDK files into a project
-directory so Homebrew upgrades leave your edits alone.
+In a source checkout, set `share="$PWD"` at the repository root. For your own scripts, copy the two
+SDK files into a project directory so Homebrew upgrades leave your edits alone.
 
 ```sh
 mkdir -p ~/deck
@@ -292,7 +299,10 @@ class Meeting(deckd.Key):
 deckd.run()
 ```
 
-The center key reflects the microphone in Meet and the recording state in Granola.
+The center key shows Meet's mute state. This example labels Granola audio activity as RECORDING.
+That signal only means Granola is using the input. It does not verify that a recording was saved.
+The system field `deck.mac.mic_muted` reports a known zero input level. A separate hardware switch
+may mute a microphone even with positive gain.
 
 ![Home in a Meet call with the mic off and Granola recording: the example's key says MUTED and RECORDING](../../docs/media/sdk-reads.png)
 

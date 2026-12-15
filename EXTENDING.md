@@ -15,8 +15,9 @@ An **Easel board** draws across ten keys and opens more detail on a tap.
 
 ## An extension in any language
 
-[Install deckd](README.md#install). For Homebrew releases with the SDKs (0.3.0 or later), find the
-matching libraries and examples here. In a source checkout use the repository root as `share`.
+[Install deckd](README.md#install). With the Mac installer, download the [tour examples](examples/tour/README.md)
+and run `python3 timer.py` inside the extracted directory. For deckd 0.3.0 or later installed via Homebrew, find the matching
+libraries and examples below. From a checkout, set `share="$PWD"` at the repository root instead.
 
 ```sh
 deckd --version
@@ -229,8 +230,7 @@ var Notifications = deck.NewPage("unread", func(d deck.Deck, _ deck.Args) deck.P
 ```
 
 Then place it on home: the `grid` in your settings (`~/.config/deckd/config.json`) is three rows of five tile names.
-A grid replaces the default whole, so start from the default. This is the default with UNREAD in place of PLANS (a
-name repeated gets more places; `deckd doctor` lists the tile names):
+For a custom layout, replace one cell with `"unread"`. This classic grid shows Unread in place of Plans.
 
 ```json
 {
@@ -394,11 +394,11 @@ func MarkAllRead() string {
 }
 ```
 
-What deckd does around every press, whatever your code says:
+The host applies the following rules when dispatching presses.
 
 - `OnHold` never runs from a tap: a tap on such a key is refused with HOLD IT.
-- A receipt is written to `~/.deckd/receipts.jsonl` before `OnPress` or `OnHold` runs, and again after with the word
-  it returned. If the first receipt cannot be written, `OnHold` does not run.
+- The host tries to record receipts in `~/.deckd/receipts.jsonl` before and after dispatch. A failed start
+  receipt blocks `OnHold`. A tap can proceed even if logging fails.
 - Plain `deckd preview` dry-runs press handlers. `-live-extensions` enables extension actions, including Go handlers. `-live` also enables built-in actions.
 - A press that panics reports FAILED; a tile that panics shows TILE FAILED in red in its own place. The deck goes on.
 - The first press after the Mac was locked or idle for 10 minutes only wakes the deck.

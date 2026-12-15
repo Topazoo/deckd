@@ -60,7 +60,7 @@ indicator reads `oauthAccount.hasExtraUsageEnabled` from `~/.claude.json`.
   badge can cover several workspaces. With `slack.team` and the `consoleslack` tile on the visible
   layout, deckd can also read matching sidebar rows through Accessibility. A recent link alone
   does not establish that a message is unread.
-- **Spectrum** — In Console, open **Fun → Spectrum** and hold Start. Allow microphone access if
+- **Spectrum** — In Console, open **Fun → Spectrum** and hold **Start mic**. Allow microphone access if
   prompted. The audio meter processes input in memory. The [tour examples](../examples/tour/README.md)
   use simulated readings and need no microphone.
 

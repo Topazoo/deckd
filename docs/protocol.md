@@ -35,7 +35,7 @@ In a source checkout, copy `examples/protocol/counter.py` into `~/deck/`. Merge 
 - The optional `settings` object goes to the extension in `initialize`. Keep local settings out of published code.
 
 `deckd doctor` starts each configured extension to read its manifest, then stops it.
-The following example shows what a client that declares a page policy and reports its SDK would print.
+This sample report is for an extension that declares a page policy and reports its SDK.
 The standard-library counter omits those optional fields.
 
 ```text
@@ -59,7 +59,7 @@ each limited to 1 KiB, in `~/.deckd/deckd.log`.
 | Incoming line from an extension | 1 MiB. The host stops the process after 100 invalid lines. |
 | Handshake and action deadlines | 10 seconds for `initialize`, 30 seconds for `action/run` |
 | Output retained | First 120 keys per tile or page, up to 32 page instances per extension |
-| Subscribed state | Changed snapshots at most every 250 ms while visible |
+| Subscribed state | Up to four changed snapshots per second while visible |
 | Easel | 32 KiB per request on its separate channel |
 
 | Method | Sent by | Kind | What it carries | Answer |
@@ -316,7 +316,7 @@ separate approval on the device.
 | `follow` | Board `id`, cursor `after` and optional `seconds` from 1 to 15, default 8 |
 | `clear` | Board `id` |
 
-To change a reading, use the latest revision and the stable node ID path. For example, after the
+To update a node, use the latest revision and the stable node ID path. For example, after the
 `demo` board above returns revision 1, send this object to `deckd easel rpc`.
 
 ```json
@@ -401,7 +401,7 @@ subscribed to it. Times are RFC 3339, and one that is not known is left out.
 | --- | --- |
 | `installed` | it is on this Mac |
 | `canTell` | this Mac can say whether it records (macOS 14.2 and later) |
-| `recording` | one of its processes takes audio input |
+| `recording` | Granola is using audio input. This signal does not verify that a recording was saved. |
 | `since` | when that began |
 
 | `slack` | the Slack app |
@@ -435,8 +435,9 @@ subscribed to it. Times are RFC 3339, and one that is not known is left out.
 
 ### action/run
 
-deckd sends it only after its own checks: an action of effect `do` only from a completed hold, one press at a time
-per key, and a receipt written to `~/.deckd/receipts.jsonl` first.
+An action with effect `do` requires a completed hold and a start receipt in `~/.deckd/receipts.jsonl`.
+An action with effect `go` can run on a tap even if the receipt cannot be written. Declare external changes as
+`do`. The host enforces the declared effect at dispatch. The extension itself runs with your user's permissions.
 
 ```json
 {"jsonrpc":"2.0","id":7,"method":"action/run","params":{"kind":"reset","id":"north","text":"all","label":"reset the count","dryRun":false}}
@@ -466,7 +467,7 @@ before stopping its process group. Handle EOF even if you never receive `shutdow
 | What happens | What deckd does |
 | --- | --- |
 | It cannot start, exits, does not answer `initialize` in 10 seconds, or speaks another protocol | Its tiles show its name and STOPPED in red, and the log says why. deckd starts it again a second later, then after 2, 4 and so on up to a minute; after five stops in five minutes it stays stopped until deckd starts again, or until a file its `command` names changes |
-| A file its `command` names changes (the script you are editing, or a program you rebuilt) | deckd stops it and starts it again at once, as soon as the file has been quiet for half a second. That restart is not a stop: it counts toward nothing |
+| A watched script or executable in `command` changes | deckd stops it and starts it again at once, as soon as the file has been quiet for half a second. That restart is not a stop: it counts toward nothing |
 | A line that is not JSON-RPC 2.0 or is over 1 MiB, a message with a field deckd cannot read (a face `kind` it does not have, `holdMs` over 5000), a notification deckd does not take, or keys for a tile or page it did not name | Dropped, and logged the first time. After 100 of them deckd stops it |
 | A key that would not draw whole: an unknown icon, words too long | Logged once, and drawn as it is |
 | An action's effect changed since deckd started (for example, `go` before and `do` now) | That action is refused, RESTART DECKD, until deckd starts again |
@@ -477,5 +478,6 @@ before stopping its process group. Handle EOF even if you never receive `shutdow
 - `deckd preview` shows the deck in a browser page, with every action a dry run unless it was started with `-live`.
   `-live-extensions` runs your extensions' own actions for real and keeps deckd's own (merges, applies) dry runs.
 - Save a watched script named in `command` to reload it. Imported modules alone do not trigger a reload.
+  System and package manager paths such as `/opt/homebrew` are excluded. Edit a working copy.
 - `deckd frame -view counter:count -out counter.png` draws a page of an extension to a picture; add `:<id>` for a
   page that shows one of many things.
