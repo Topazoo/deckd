@@ -2,15 +2,43 @@ package actions
 
 import (
 	"errors"
-	"github.com/topazoo/deckd/internal/apps"
-	"github.com/topazoo/deckd/internal/layout"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/topazoo/deckd/internal/apps"
+	"github.com/topazoo/deckd/internal/config"
+	"github.com/topazoo/deckd/internal/layout"
 )
+
+// A real mute switch can be closed even with nonzero input gain. Exercise
+// the actual meeting tile and the same device-bound handler used by the app.
+func TestMeetingUnmuteWithLegacyBrowser(t *testing.T) {
+	now := time.Now()
+	f := fakeInput{m: apps.MacMic{Observed: now, DeviceID: "built-in", Known: true, Volume: 8, InputMute: "on", MuteWritable: true, GainWritable: true}}
+	in := layout.Input{Now: now, Cfg: &config.Config{Console: true, CallRow: -1}, Mem: layout.NewMemory(), View: layout.View{Name: "consolemeeting"}, Apps: apps.State{MacMic: f.m, Call: apps.Call{App: "meet", Joined: true, Err: apps.ReloadExtension}}}
+	p := layout.Layout(in)
+	if p[2].Tap == nil || p[2].Tap.Kind != "macMic" || p[14].Tap != nil {
+		t.Fatal("wrong target")
+	}
+	e := &Env{Cfg: in.Cfg, AwakePath: filepath.Join(t.TempDir(), "awake.json")}
+	for range 2 {
+		if got := e.consoleMic(*p[2].Tap, f.run); !got.OK {
+			t.Fatal(got)
+		}
+	}
+	if f.m.Volume != 8 || f.m.InputMute != "off" || !reflect.DeepEqual(f.writes, []string{"unmute"}) {
+		t.Fatalf("expected only one unmute: %+v", f)
+	}
+	in.Apps.MacMic = f.m
+	if layout.Layout(in)[2].Face.Name != "Mac mic on" {
+		t.Fatal("missing state feedback")
+	}
+}
 
 type fakeInput struct {
 	m      apps.MacMic

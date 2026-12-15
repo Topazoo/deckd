@@ -22,6 +22,9 @@ separate namespace per extension. Standalone scripts use Local unless given a di
 `DECKD_EXTENSION_NAME` matching an extension name. This prevents accidental ID collisions within
 one account. It does not isolate processes with the same OS user.
 
+For standalone Python, JavaScript, TypeScript or Go clients, run `export DECKD_BIN="$(command -v deckd)"`
+in the shell that starts your script. Hosted extensions get `DECKD_BIN` automatically.
+
 The SDKs use `deckd easel rpc` with one JSON request on stdin and one JSON response on stdout.
 Supported requests are `{"op":"status"}`, `{"op":"draw","board":{...}}`, `{"op":"patch","id":"…","patch":{...}}`,
 `{"op":"follow","id":"…","after":1,"seconds":8}` and `{"op":"clear","id":"…"}`. The command exits
@@ -47,20 +50,38 @@ A board response includes a `disposition`, alongside `visible`, `queued` and `re
 
 ## Local client configuration
 
-These are reproduction steps for a new Mac. Check existing registrations first. Use a matching CLI and plugin built as described in [the console guide](console.md). The CLI path below assumes a local installation in `~/.deckd/bin`.
+Enable [Console](console.md) or set `"easel": true` in your existing settings. The installer leaves
+your chat clients alone. With the Stream Deck app running, check the Homebrew executable and status.
+Use the absolute path printed here for MCP and hooks so they keep working across upgrades.
 
 ```sh
-~/.deckd/bin/deckd easel status
-codex mcp add deck_easel -- "$HOME/.deckd/bin/deckd" easel mcp ChatGPT
-claude mcp add --scope user --transport stdio deck_easel -- "$HOME/.deckd/bin/deckd" easel mcp Claude
+export DECKD_BIN="$(command -v deckd)"
+echo "$DECKD_BIN"
+"$DECKD_BIN" easel status
 ```
 
-Install the [skill directory](../integrations/deck-easel/) including its references under both `~/.codex/skills/deck-easel/` and `~/.claude/skills/deck-easel/`. Append the [short rule](../integrations/deck-easel/rule.md) once to `~/.codex/AGENTS.md` and put it in `~/.claude/rules/deck-easel.md`. The rule lets the assistant check readiness when a prompt hint is missing.
+In the same terminal, run the line for each client you use. Skip any existing `deck_easel` registration.
 
-Append a group under `hooks.UserPromptSubmit` in `~/.codex/hooks.json` and `~/.claude/settings.json`. Preserve all other groups. Replace the executable path with its absolute, shell-quoted path. Use ChatGPT for Codex and Claude for Claude Code.
+```sh
+codex mcp add deck_easel -- "$DECKD_BIN" easel mcp ChatGPT
+claude mcp add --scope user --transport stdio deck_easel -- "$DECKD_BIN" easel mcp Claude
+```
+
+For automatic drawings, the [skill](../integrations/deck-easel/) and [rule](../integrations/deck-easel/rule.md)
+ship in `$(brew --prefix topazoo/deckd/deckd)/share/deckd/integrations/deck-easel`. Copy the whole folder,
+including its references, into each client's skills directory. Add the rule once.
+
+| Client | Skills directory | Rule | Prompt hook settings |
+|---|---|---|---|
+| Codex | `~/.codex/skills/` | Append to `~/.codex/AGENTS.md` | `~/.codex/hooks.json` |
+| Claude Code | `~/.claude/skills/` | `~/.claude/rules/deck-easel.md` | `~/.claude/settings.json` |
+
+Append this group to the `hooks.UserPromptSubmit` array in the matching file, preserving existing entries.
+Replace `/opt/homebrew/bin/deckd` with the path printed above if yours differs. Use `Claude` in
+place of `ChatGPT` for Claude Code.
 
 ```json
-{"hooks":[{"type":"command","command":"/absolute/path/to/deckd easel hint ChatGPT","timeout":2}]}
+{"hooks":[{"type":"command","command":"/opt/homebrew/bin/deckd easel hint ChatGPT","timeout":2}]}
 ```
 
 - **Codex** requires review of the exact command in the CLI's [`/hooks` menu](https://developers.openai.com/codex/hooks/). A newly added command can be enabled and still be skipped until trusted. Open a fresh local session after registration. The [local MCP configuration](https://developers.openai.com/codex/mcp/) is shared on the same Codex host. The web client would need a separate remote connection.
@@ -103,7 +124,7 @@ Set `preview` to true on `deck_draw` to get a 414 × 171 PNG of the two drawing 
 The same pipeline works offline in a terminal.
 
 ```sh
-~/.deckd/bin/deckd easel example night | ~/.deckd/bin/deckd easel render > night.png
+deckd easel example night | deckd easel render > night.png
 ```
 
 The Night Shift example uses illustrative data. Find it in **Tools → Easel** or **Examples** when saved boards are present. It is built into the application and survives board expiry. Its input is editable with `easel example night`.
@@ -122,7 +143,7 @@ The local [skill](../integrations/deck-easel/SKILL.md), [user rule](../integrati
 | `deck_follow` | In a guided conversation, wait once for a navigation change using the last cursor as `after`. The default is eight seconds, bounded to 1–15. Taps do not launch another chat turn or authorize actions. |
 | `deck_clear` | Remove one board in the provider's namespace when asked. The on-deck library also has a one-second Clear all hold. |
 
-See the [worked JSON examples](../integrations/deck-easel/references/draw.md). For offline examples run `~/.deckd/bin/deckd easel example` to see IDs, then append an ID to print a drawing. CLI drawings use the Local namespace.
+See the [worked JSON examples](../integrations/deck-easel/references/draw.md). For offline examples run `deckd easel example` to see IDs, then append an ID to print a drawing. CLI drawings use the Local namespace.
 
 ### Layout limits
 
@@ -147,7 +168,7 @@ For independent local refresh, a `metric` specifies an existing profile, region,
 
 The local MCP process uses standard input and output and a user-only Unix socket in the private deckd state directory. Provider names prevent ordinary cross-client collisions. Other programs running as the same macOS user are within the trust boundary. The plugin does not save board payloads in its persistent memory or normal screenshot mirror. The display, Elgato editor and any screen capture can show them. Chat clients may retain tool calls in their own history. Common credentials and URLs are filtered, but arbitrary private text cannot be detected reliably. Omit personal data, credentials, raw logs and sensitive resource names.
 
-If nothing appears, check `~/.deckd/bin/deckd easel status`, then **Tools → Easel**. A queued board can be opened manually. Check hook trust, local server discovery and the selected profile separately. Preview has no hardware socket. To disable, select Off. For removal, remove only the deck_easel server entries, corresponding prompt hook groups, installed skill directories and easel guidance. Keep unrelated configuration intact.
+If nothing appears, check `deckd easel status`, then **Tools → Easel**. A queued board can be opened manually. Check hook trust, local server discovery and the selected profile separately. Preview has no hardware socket. To disable, select Off. For removal, remove only the deck_easel server entries, corresponding prompt hook groups, installed skill directories and easel guidance. Keep unrelated configuration intact.
 
 ## Source map
 

@@ -1,12 +1,24 @@
 # Live console on macOS
 
-This layout is opt-in. The standard profile still provides the fifteen key positions. The Go plugin supplies their images and press handlers. Keep the user's existing profile, browser pairings, settings and extensions.
+Console uses the standard 15-key deckd profile. It adds live dashboards, call controls and the Easel drawing service.
 
-## Build and configure
+## First install
 
-From the repository root on macOS with Go and the Apple SDK, run `./scripts/build-console-macos.sh`. The resulting `bin/deckd-console` includes the microphone purpose string for Spectrum. Use `bin/deckd-console bundle -out dist/release` for the plugin. The browser integration in this build requires deckd calls 0.5.0. Reload an already installed unpacked extension after updating its files. Earlier workers cannot verify the tab and prior control state. The console will display Reload ext or Reload tab if an outdated worker or page reports.
+With [deckd 0.3.0 or later](../README.md#install) on your Mac, run `deckd install -console -yes`.
+Quit and reopen the Stream Deck app. Accept the profile if prompted. The first key on Home
+should show **Waiting**. To try a drawing, open **Tools → Easel** and select **Night Shift**.
+If you've already saved drawings, look under **Examples**.
 
-Merge these fields into the existing config. Each tile can move independently.
+Connect [Claude Code or Codex](easel.md#local-client-configuration) separately. For Meet and Teams,
+follow the [browser pairing steps](../README.md#permissions-macos-will-ask-for). If you already loaded
+the browser extension, reload it to pick up deckd calls 0.5.0.
+
+## Existing settings
+
+`-console` creates a preset only if the settings file is missing. If you already have
+`~/.config/deckd/config.json`, keep your other settings and merge the fields below. You can move the
+tiles to suit your workflow. If you use `layouts.home`, put the three rows there instead of adding
+`grid`. To keep your current Home and add drawings alone, set `"easel": true` and skip the preset.
 
 ```json
 {
@@ -20,7 +32,7 @@ Merge these fields into the existing config. Each tile can move independently.
 }
 ```
 
-Set `consoleStill` to true to suppress the GitHub orbit, rotating browser stack and animated alerts. The same data keeps updating. Test a candidate config with `DECKD_CONFIG=/absolute/path/to/config.json bin/deckd-console preview`. Preview defaults to dry-run actions and leaves the call bridge port to the actual plugin. Keep its local URL private.
+Set `consoleStill` to true to suppress the GitHub orbit, rotating browser stack and animated alerts. The same data keeps updating. Test a candidate config with `DECKD_CONFIG=/absolute/path/to/config.json deckd preview`. Preview defaults to dry-run actions and leaves the call bridge port to the actual plugin. Keep its local URL private.
 
 ## Your local setup
 
@@ -32,7 +44,7 @@ The binaries and SDKs do not embed that directory.
 
 To place a timer in Tools, set `consoleTimer` to a registered extension tile such as `focus:timer`.
 The timer is optional. Keep your extension commands, credentials and grid under your own settings
-directory. To use only the Easel with a different grid, enable `easel` instead of `console`.
+directory.
 
 ## Reading the deck
 
@@ -89,12 +101,14 @@ The PR reference and check result flank the subject. The repository can be short
 
 Meet and Teams in supported browsers and Zoom on macOS use the same positions. The primary change for identical call data is the logo on Return. Each adapter supplies only the controls it can identify.
 
-| Back | Return or rescan | Calendar | Audio | Setup |
+| Back | Return or rescan | Mac mic in a call, Calendar otherwise | Audio | Setup |
 |---|---|---|---|---|
 | Granola | Transcribe | Decision | Action | Copy recap |
 | Leave | Raise hand | Share | Camera | Mic |
 
-The bottom-right Mic key only targets the displayed input. Outside a detected call it names the Mac input. In a call, a separate Mac mute warning never silently unmutes both. A hold on Mic does not navigate. Unknown capabilities or multiple calls disable the affected controls. Audio separates input gain and mute from output level and speaker mute.
+During a call, tap **Meeting → Mac muted** (top center) to unmute the Mac input. This key controls the default microphone for every app using it. The bottom-right **Call muted** key controls only the meeting. If both are muted, each needs a separate tap. Neither key navigates on hold.
+
+The top-center Mac control works even when the browser needs reloading or several calls are open. Under those conditions the app disables unverified meeting actions. A Mac mute warning on Home opens Meeting. Calendar remains available under Setup. Audio shows input gain, speaker volume and speaker mute separately. Outside a call the bottom-right key controls the Mac input.
 
 Hold Transcribe for one second to request a new Granola note with audio. Input active confirms Core Audio activity only. Granola handles stopping. The deck does not access note contents. Decision and Action create elapsed-time markers in memory. After a marked call, Review replaces Rescan, or the unused Leave position if the top slot is needed. The review expires after an hour, on replacement by a new session or on plugin restart. Claude and Codex copy prompt text for manual use. Neither sends it.
 

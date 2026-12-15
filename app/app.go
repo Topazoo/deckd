@@ -7,7 +7,8 @@
 //	deckd doctor                                             check the settings and what the deck needs
 //	deckd preview [-port 0] [-live] [-live-extensions]       the deck in a browser page on 127.0.0.1 (dry runs unless -live)
 //	deckd bundle [-out dist] [-native]                       build the plugin folder and the profile
-//	deckd install [-yes] [-from dist/...]                    copy the plugin into the Stream Deck app (built here if need be)
+//	deckd install [-yes] [-console] [-from dist/...]         copy this plugin and optionally seed a first Console layout
+//	deckd --version                                         report the build without starting a plugin
 //	deckd statusline                                         Claude Code's statusLine command: keep the usage figures for the deck
 //	deckd replay [-turn-debounce 20s]                        answer the replay harness on stdin and stdout
 //	                                                         (tools/replay/ADAPTER.md: replay.mjs --engine "deckd replay")
@@ -67,6 +68,10 @@ import (
 )
 
 func Main() {
+	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "version") {
+		fmt.Println("deckd", version.Self())
+		return
+	}
 	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
 		switch os.Args[1] {
 		case "easel":
@@ -464,16 +469,19 @@ func bundleCmd(args []string) int {
 	return 0
 }
 
-// install copies the built plugin folder into the Stream Deck app's plugins folder. Without -yes it only says what it
-// would do. With no -from and no dist folder here (a deckd installed by Homebrew, say), it first builds the plugin
-// around this binary in a folder of its own, as deckd bundle would, so one command sets the deck up. The app loads a
-// new plugin when it starts again; importing the profile is a double click on it.
+// Install the running binary unless the user explicitly picked another bundle.
+// A dist folder in the working directory may belong to an older checkout.
 func install(args []string) int {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
-	from := fs.String("from", filepath.Join("dist", bundle.PluginUUID+".sdPlugin"), "the built plugin folder; without one, this deckd builds it")
+	from := fs.String("from", "", "install a built plugin folder instead of the running deckd")
+	console := fs.Bool("console", false, "create the Console layout only if there are no settings yet")
 	yes := fs.Bool("yes", false, "really copy it")
 	extOnly := fs.Bool("extension", false, "write only the browser extension for Meet and Teams, not the plugin")
 	_ = fs.Parse(args) // ExitOnError: a bad flag exits with its message
+	if *console && *extOnly {
+		fmt.Fprintln(os.Stderr, "-console needs a plugin install, remove -extension")
+		return 1
+	}
 	ext := filepath.Join(stateDir(), bundle.ExtensionDir)
 	if *extOnly {
 		if err := bundle.Extension(ext); err != nil {
@@ -483,14 +491,13 @@ func install(args []string) int {
 		extensionSteps(ext)
 		return 0
 	}
-	given := false
-	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "from" })
 	to := pluginDir()
-	if _, err := os.Stat(filepath.Join(*from, "manifest.json")); err != nil {
-		if given {
+	if *from != "" {
+		if _, err := os.Stat(filepath.Join(*from, "manifest.json")); err != nil {
 			fmt.Fprintln(os.Stderr, "no built plugin at", *from, "(run deckd bundle first)")
 			return 1
 		}
+	} else {
 		tmp, err := os.MkdirTemp("", "deckd-install-")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -508,9 +515,18 @@ func install(args []string) int {
 		fmt.Println("built the plugin around this deckd:", self)
 	}
 	fmt.Printf("copy %s\n  to %s\nand write the browser extension for Meet and Teams to %s\n", *from, to, ext)
+	if *console {
+		fmt.Println("create the Console layout only if missing:", config.Path())
+	}
 	if !*yes {
 		fmt.Println("not copied: run again with -yes, then quit and reopen the Stream Deck app")
 		return 0
+	}
+	if *console {
+		if err := installConsole(config.Path()); err != nil {
+			fmt.Fprintln(os.Stderr, "Console settings:", err)
+			return 1
+		}
 	}
 	if err := os.RemoveAll(to); err != nil {
 		fmt.Fprintln(os.Stderr, err)

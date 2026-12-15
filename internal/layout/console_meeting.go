@@ -39,6 +39,38 @@ func meetingLive(c apps.Call) bool {
 	return !c.Multiple() && !c.NeedsReload() && c.App != "" && c.Joined
 }
 
+// An outdated browser can report presence without a valid control target.
+// Give the device its own seat even when no call action can be sent.
+func separateMacMic(c apps.Call) bool {
+	return c.Multiple() || c.Joined || c.NeedsReload() || (c.App != "" && c.Err != "" && c.Err != "NO MENU")
+}
+
+func systemMicMuted(in Input) bool {
+	return audioFresh(in) && (macMuted(in) || in.Apps.MacMic.InputMute == "on")
+}
+
+// Reuse the direction, freshness and input identity checks from Mac audio.
+// A positive gain alone does not prove the hardware mute switch is open.
+func meetingMacMic(in Input) Key {
+	k := macControl(in)
+	if k.Tap != nil && k.Tap.Kind == "macMic" {
+		switch {
+		case k.Tap.Text == "on":
+			k.Face.Name, k.Face.State, k.Face.Lane = "Mac muted", "Tap to unmute", face.Stall
+		case in.Apps.MacMic.InputMute == "off":
+			k.Face.Name, k.Face.State = "Mac mic on", "Tap to mute"
+		default:
+			k.Face.Name = "Mac gain"
+		}
+	} else if k.Tap == nil {
+		k.Face.Name = "Mac mic"
+		if systemMicMuted(in) {
+			k.Face.Name = "Mac muted"
+		}
+	}
+	return k
+}
+
 func reloadHint(c apps.Call) string {
 	if c.Err == apps.ReloadTab {
 		return "Reload tab"
@@ -99,6 +131,11 @@ func consoleMeetingKey(in Input) Key {
 		}
 	}
 	k.Face.Rec = granolaAudio(in)
+	if separateMacMic(c) && systemMicMuted(in) {
+		// This stays a navigation key. Never unmute from a tap meant to open Meeting.
+		k.Face.Icon, k.Face.Name = "mac-input-muted", "Mac muted"
+		k.Face.State, k.Face.Lane = "Mic controls", face.Stall
+	}
 	return k
 }
 
@@ -139,34 +176,33 @@ func unavailable(in Input, icon, title string) Key {
 // independent warning, never permission to turn on an input for every app.
 func consoleMicKey(in Input) Key {
 	c := in.Apps.Call
-	if c.Multiple() || c.NeedsReload() {
-		return unavailable(in, "microphone", "Call mic")
-	}
-	if !meetingLive(c) {
-		if c.Err != "" && c.App != "" && c.Err != "NO MENU" {
-			return unavailable(in, "microphone", "Call mic")
-		}
+	// An idle legacy browser worker can report a reload with no meeting at
+	// all. It must not disable the ordinary Mac input key on Home.
+	idleReload := c.NeedsReload() && c.App == "" && !c.Joined && !c.Multiple() &&
+		(in.View.Name == "home" || in.View.Name == "")
+	if !separateMacMic(c) || idleReload {
 		k := macControl(in)
+		if idleReload {
+			k = meetingMacMic(in)
+		}
 		if k.Tap != nil && k.Tap.Kind == "macMic" {
 			k.Tap.ID = "no-call"
 		}
 		return k
 	}
-	if c.Mic != "on" && c.Mic != "off" {
+	if !meetingLive(c) || c.Mic != "on" && c.Mic != "off" {
 		return unavailable(in, "microphone", "Call mic")
 	}
-	macBlocked := audioFresh(in) && (macMuted(in) || in.Apps.MacMic.InputMute == "on")
 	want := "off"
-	f := face.Key{Kind: face.Tile, Icon: "microphone", Name: "Mic on", State: "Tap to mute", Lane: face.OK}
+	f := face.Key{Kind: face.Tile, Icon: "microphone", Name: "Call mic on", State: "Tap to mute", Lane: face.OK}
 	if c.Mic == "off" {
 		want = "on"
 		f.Icon = "microphone-slash"
-		f.Name = "Muted"
+		f.Name = "Call muted"
 		f.State = "Tap to unmute"
 		f.Lane = face.Turn
 	}
-	if macBlocked {
-		f.Name = "Call mic " + c.Mic
+	if systemMicMuted(in) {
 		f.State = "Mac muted"
 		f.Lane = face.Warn
 	}
@@ -268,9 +304,14 @@ func consoleMeetingPage(in Input) [N]Key {
 	c := in.Apps.Call
 	k[0] = backKey()
 	k[0].Face.Name = "Back"
-	k[1], k[2] = meetingReturn(in), meetingCalendar(in)
+	k[1] = meetingReturn(in)
+	if separateMacMic(c) {
+		k[2] = meetingMacMic(in)
+	} else {
+		k[2] = meetingCalendar(in)
+	}
 	k[3] = hubKey("consoleaudio", "input-settings", "Audio", outputLabel(in), face.Quiet)
-	if audioFresh(in) && (macMuted(in) || in.Apps.MacMic.InputMute == "on") {
+	if !separateMacMic(c) && systemMicMuted(in) {
 		k[3].Face.State, k[3].Face.Lane = "Mac muted", face.Warn
 	}
 	k[4] = hubKey("callsetup", "gear", "Setup", "Apps + access", face.Quiet)

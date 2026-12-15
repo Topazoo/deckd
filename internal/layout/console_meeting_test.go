@@ -149,7 +149,7 @@ func TestConsoleMeetingMicNamesItsTarget(t *testing.T) {
 	for _, mic := range []string{"on", "off"} {
 		in.Apps.Call.Mic = mic
 		p := Layout(in)
-		if p[14].Tap == nil || p[14].Tap.Kind != "call" || p[14].Tap.ID != in.Apps.Call.ID() || p[14].Tap.Want == mic || p[14].Face.State != "Mac muted" || p[3].Face.State != "Mac muted" || p[14].Hold != nil {
+		if p[14].Tap == nil || p[14].Tap.Kind != "call" || p[14].Tap.ID != in.Apps.Call.ID() || p[14].Tap.Want == mic || p[14].Face.State != "Mac muted" || p[2].Face.Name != "Mac muted" || p[14].Hold != nil {
 			t.Fatal("system mute must never repurpose call mic")
 		}
 	}
@@ -168,6 +168,85 @@ func TestConsoleMeetingMicNamesItsTarget(t *testing.T) {
 	p = Layout(in)
 	if p[14].Tap == nil || p[14].Tap.Kind != "macMic" || p[14].Tap.ID != "no-call" || p[14].Tap.Text != "on" || p[14].Hold != nil {
 		t.Fatal("no call must explicitly label and control Mac input")
+	}
+}
+
+func TestMeetingSystemMicIsIndependent(t *testing.T) {
+	for _, c := range []apps.Call{
+		{App: "meet", Joined: true, Mic: "on"},
+		{App: "zoom", Joined: true, Mic: "off"},
+		{App: "teams", Joined: true},
+		{App: "meet", Joined: true, Err: apps.ReloadExtension},
+		{App: "teams", Joined: true, Err: apps.ReloadTab},
+		{App: "zoom", Joined: true, Err: "ACCESSIBILITY"},
+		apps.MultipleCalls(),
+		{Err: apps.ReloadExtension},
+	} {
+		in := meetingsInput(t)
+		in.Apps.Call = c
+		m := &in.Apps.MacMic
+		m.InputMute, m.MuteWritable, m.Volume = "on", true, 8
+		m.OutputKnown, m.OutputVolume = true, 63
+		p := Layout(in)
+		mac := p[2]
+		if mac.Face.Name != "Mac muted" || mac.Face.State != "Tap to unmute" || mac.Tap == nil || mac.Tap.Kind != "macMic" || mac.Tap.InputTarget != m.DeviceID || mac.Tap.Text != "on" || mac.Tap.ID == "no-call" || mac.Hold != nil || mac.DoubleTap != nil {
+			t.Fatalf("cannot restore input during %+v: %+v", c, mac)
+		}
+		if p[3].Tap == nil || p[3].Tap.View != "consoleaudio" || p[3].Face.State != "Output 63%" {
+			t.Fatal("unrelated audio controls lost")
+		}
+		if p[14].Tap != nil && (p[14].Tap.Kind != "call" || p[14].Tap.Text != "mic") {
+			t.Fatal("system action leaked to call key")
+		}
+		for _, i := range []int{2, 14} {
+			if _, over := render.DrawAt(p[i].Face, 72); len(over) > 0 {
+				t.Fatal(over)
+			}
+		}
+		m.InputMute = "off"
+		after := Layout(in)
+		if after[2].Face.Name != "Mac mic on" || after[2].Tap == nil || after[2].Tap.Text != "off" || after[2].Ident == mac.Ident {
+			t.Fatal("unmute readback not reflected")
+		}
+		m.Volume = 0
+		if muted := Layout(in)[2]; muted.Tap == nil || muted.Tap.Text != "on" {
+			t.Fatal("zero gain not recoverable")
+		}
+		m.GainWritable = false
+		if locked := Layout(in)[2]; locked.Tap != nil || locked.Face.Name != "Mac muted" || locked.Face.State != "Read only" {
+			t.Fatalf("read-only gain: %+v", locked)
+		}
+		m.Observed = in.Now.Add(-15 * time.Second)
+		if stale := Layout(in)[2]; stale.Tap == nil || stale.Tap.Kind != "refresh" {
+			t.Fatal("stale control wrote to audio")
+		}
+	}
+}
+
+func TestHomeRoutesToSystemMicWhenBrowserNeedsReload(t *testing.T) {
+	in := meetingsInput(t)
+	in.Cfg.Grid = proofGrid
+	in.Cfg.CallRow = -1
+	in.View = View{Name: "home"}
+	in.Apps.MacMic.InputMute = "on"
+	in.Apps.MacMic.MuteWritable = true
+	in.Apps.MacMic.Volume = 8
+	for _, reduced := range []bool{true, false} {
+		in.Mem.ReducedHome = reduced
+		in.Apps.Call = apps.Call{App: "meet", Joined: true, Err: apps.ReloadExtension}
+		h := Layout(in)
+		hub := h[6]
+		if reduced {
+			hub = h[7]
+		}
+		if hub.Face.Name != "Mac muted" || hub.Tap == nil || hub.Tap.View != "consolemeeting" || h[14].Tap != nil {
+			t.Fatalf("missing Mac input route (reduced=%v): %+v", reduced, hub)
+		}
+		in.Apps.Call = apps.Call{Err: apps.ReloadExtension}
+		k := Layout(in)[14]
+		if k.Tap == nil || k.Tap.Kind != "macMic" || k.Tap.Text != "on" || k.Tap.ID != "no-call" {
+			t.Fatalf("idle worker disabled Mac mic: %+v", k)
+		}
 	}
 }
 
