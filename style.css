@@ -129,3 +129,22 @@ footer{border-top:1px solid var(--edge);padding:25px 0;color:var(--muted);font-s
  :root{scroll-behavior:auto}
  *,*::after{animation:none!important;transition:none!important}
 }
+
+.minor{font-size:.56em;font-weight:530;color:var(--muted);letter-spacing:-.02em}
+.package .download{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;background:linear-gradient(140deg,#123141,#0c1927 84%);border-radius:18px;border:1px solid #2b4659;padding:clamp(25px,3vw,41px)}
+.download h3{font-size:29px;letter-spacing:-.04em}
+.download .cta{margin:24px 0 13px}
+.checksum,.alt{font-size:14px}
+.alt{margin-top:23px;border-top:1px solid #315064;padding-top:18px;width:100%}
+#homebrew{margin-top:38px;border-top:1px solid #324051;padding-top:25px;scroll-margin-top:18px}
+summary{color:var(--ice);font-size:19px;font-weight:600;letter-spacing:-.01em;cursor:pointer}
+.path-note{margin:15px 0 28px;max-width:790px}
+@media(max-width:800px){
+  #install .package{display:flex;flex-direction:column;gap:27px}
+  #install .package ol{display:block;order:2}
+  #install .package .download{order:1}
+  #install .package .download .cta{font-size:16px;gap:14px;padding:13px 17px}
+  #homebrew .setup{display:flex;flex-direction:column}
+  #homebrew .setup ol{display:contents}
+  .download .alt{margin-top:17px}
+}

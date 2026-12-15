@@ -68,3 +68,27 @@ button.addEventListener("click", async () => {
   }
   notice.textContent = copied ? "Copied. Paste in Terminal and press Return." : "Commands selected. Press ⌘C to copy.";
 });
+
+// Installation steps. Keep the clipboard identical to the visible commands.
+const installer = document.getElementById("mode");
+const fresh = document.getElementById("fresh");
+const upgrade = document.getElementById("upgrade");
+const installCommands = code.textContent;
+const updateCommands = ["brew update", "brew upgrade topazoo/deckd/deckd", "deckd install -console -yes"].join("\n");
+installer.hidden = false;
+for (const choice of [fresh, upgrade]) {
+  choice.addEventListener("click", () => {
+    fresh.setAttribute("aria-pressed",String(choice === fresh));
+    upgrade.setAttribute("aria-pressed",String(choice === upgrade));
+    code.textContent = choice === fresh ? installCommands : updateCommands;
+    notice.textContent = "";
+  });
+}
+
+const brewSteps = document.getElementById("homebrew");
+function revealInstall() {
+  if (location.hash === "#homebrew") brewSteps.open = true;
+}
+window.addEventListener("hashchange", revealInstall);
+document.querySelector('a[href="#homebrew"]').addEventListener("click",()=>{brewSteps.open=true});
+revealInstall();
